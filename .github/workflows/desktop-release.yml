@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   guard:
-    name: Refuse builds off main
+    name: Release preflight
     runs-on: ubuntu-latest
     # Two echoes and a ref comparison — 3 seconds on run 34. Without a cap even
     # this job falls back to GitHub's 6-hour default, and a runner that never
