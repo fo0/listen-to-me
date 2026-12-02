@@ -41,6 +41,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          # pip's download cache, so PySide6 and Pillow come off the runner
+          # cache instead of PyPI. Keyed on the two manifests the floors below
+          # are mirrored from: a bump there starts a fresh cache. It only
+          # caches downloads — pip still resolves the floors against the index
+          # on every run, so a cache hit does not freeze the tested versions.
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
       - name: Compile all sources
         run: python -m compileall -q src scripts
       - name: Install UI smoke-test dependencies
