@@ -95,6 +95,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          # pip's download cache for the full set below (requirements.txt plus
+          # PyInstaller and the OpenVINO / Parakeet extras declared in
+          # pyproject.toml), re-downloaded on every release until now. Only
+          # downloads are cached: pip resolves every requirement again on each
+          # run. The cache this job reads is scoped to main, and only runs on
+          # main can write one there — a pull request's cache stays on its own
+          # ref — so nothing a PR run stores reaches the exe this job ships.
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
 
       - name: Compute version and release metadata
         id: meta
