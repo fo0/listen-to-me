@@ -1772,6 +1772,10 @@ class SettingsWindow(QDialog):
             "most accurate setup that runs well; CPU, GPU or NPU keeps the engine on that "
             "device. Choosing one changes no engine setting — press Auto-configure for this PC."
         )
+        # The "Optimize for:" buddy label sits outside this row widget, and Qt
+        # only names a control from a buddy under the same parent: without this
+        # the combo reaches a screen reader on Windows with no name at all.
+        self.autoconfig_target_combo.setAccessibleName("Optimize for")
         elastic_combo(self.autoconfig_target_combo)
         th.addWidget(self.autoconfig_target_combo, 1)
         self.autoconfig_button = QPushButton("Auto-configure for this PC")
