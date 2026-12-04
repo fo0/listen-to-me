@@ -23,7 +23,7 @@ import time
 
 from . import APP_NAME, REPO_URL, __version__
 from . import assistant, autostart, netutil, portaudio, singleinstance
-from .audio import SAMPLE_RATE, Recorder
+from .audio import MAX_RECORDING_SECONDS, SAMPLE_RATE, Recorder
 from .choices import (
     LANGUAGES,
     SOURCE_MIC,
@@ -35,7 +35,14 @@ from .choices import (
     resolve_input_device,
     source_label,
 )
-from .config import Config, clamp_setting, config_dir, failed_takes_dir, log_path
+from .config import (
+    Config,
+    clamp_setting,
+    config_dir,
+    failed_takes_dir,
+    inserts_system_audio,
+    log_path,
+)
 from .failed_takes import FailedTakes, start_purge
 from .failed_takes_flow import (
     PURGE_INTERVAL_S,
@@ -121,8 +128,39 @@ def _still_busy_message(app) -> str:
     return still_transcribing_message(app._processing_elapsed(), retrying=retrying)
 
 
+def length_extension(max_seconds, step, ceiling: int = MAX_RECORDING_SECONDS) -> int:
+    """How many seconds a click on the max-length heads-up adds to a take
+    running at `max_seconds` — 0 when nothing can be added.
+
+    `step` is the cap the take was started with, so a dictation (300 s by
+    default) gets another five minutes and a recorded meeting (900 s) another
+    fifteen: the user already said how long a take of that source should run.
+    Bounded by the recorder's own memory ceiling, which a take never passes
+    however often it is extended. Garbage falls through to 0, never raises —
+    this runs inside the 100 ms poll like `length_warning_message`.
+    """
+    try:
+        cap = int(float(max_seconds))
+        add = int(float(step))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, min(add, int(ceiling) - cap))
+
+
+def _duration_words(seconds: int) -> str:
+    """`seconds` as a phrase for a sentence: "5 minutes", "1 minute", "90 seconds"."""
+    if seconds >= 60 and seconds % 60 == 0:
+        minutes = seconds // 60
+        return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    return f"{seconds} second{'s' if seconds != 1 else ''}"
+
+
 def length_warning_message(
-    elapsed: float, max_seconds, warn_seconds: float = _LENGTH_WARNING_SECONDS
+    elapsed: float,
+    max_seconds,
+    warn_seconds: float = _LENGTH_WARNING_SECONDS,
+    *,
+    extend_by: int = 0,
 ) -> str | None:
     """The heads-up for a take that has been running `elapsed` seconds, or
     None when none is due.
@@ -148,10 +186,19 @@ def length_warning_message(
     remaining = cap - float(elapsed)
     if not 0 < remaining <= warn_seconds:
         return None
-    return (
+    message = (
         f"{int(round(remaining))} seconds left of the {int(cap)} s maximum "
         "recording length — the recording stops by itself then."
     )
+    if extend_by > 0:
+        # The click on this notification is the way to keep going (see
+        # App._extend_take): stopping mid-sentence and starting a second take
+        # loses the words in between and splits one text into two insertions.
+        message += (
+            f" Click this notification to keep recording for up to "
+            f"{_duration_words(int(extend_by))} longer."
+        )
+    return message
 
 
 def silent_microphone_message(verdict: str, source: str = SOURCE_MIC) -> str | None:
@@ -1016,6 +1063,12 @@ class App:
         # for a cap that short, so there is no window with a wrong warning.
         self._source = SOURCE_MIC
         self._take_max_seconds = 0
+        # What a click on the max-length heads-up adds to the running take —
+        # the cap it was started with (see length_extension) — and that
+        # heads-up itself as (message, take id) while it can still be acted
+        # on, so the click is recognised by its text and tied to its take.
+        self._take_extend_step = 0
+        self._length_offer: tuple[str, int] | None = None
         # The configured device index the "recording from something else
         # instead" notice was last shown for, so a device that stays unplugged
         # does not repeat it before every single take. One marker per source:
@@ -1167,15 +1220,62 @@ class App:
         """
         if self._length_warned or self.state != STATE_RECORDING:
             return
+        extend_by = length_extension(self._take_max_seconds, self._take_extend_step)
         message = length_warning_message(
-            time.monotonic() - self._recording_started, self._take_max_seconds
+            time.monotonic() - self._recording_started,
+            self._take_max_seconds,
+            extend_by=extend_by,
         )
         if message is None:
             return
         # Latched before notifying, so a failure downstream cannot turn this
         # into one notification per poll tick for the rest of the take.
         self._length_warned = True
+        # Kept for the click on it (_extend_take): the text says which
+        # notification it is, the take id that it still belongs to this take.
+        self._length_offer = (message, self._recording_id) if extend_by else None
         self.notify(message)
+
+    def _extend_take(self, message) -> bool:
+        """A click on the max-length heads-up: keep the running take going.
+
+        The heads-up used to be all the user got — wrap the sentence up in
+        the closing seconds, or lose what is said past the cap. A meeting that
+        overruns or a dictation that is not done yet is exactly where neither
+        is wanted, so the notification offers more time and the click takes
+        it: the recorder's cap moves up by `length_extension`, the stream is
+        never interrupted, and a fresh heads-up comes before the new end.
+
+        Returns whether `message` was that offer — True also when it can no
+        longer be honoured (the take ended, or a later one is running; the
+        click then does nothing, like a click on "Recording cancelled.") —
+        and False for every other notification, which `_follow_notification`
+        then handles as before. One click per offer: it is cleared first.
+        """
+        offer = self._length_offer
+        if offer is None or message != offer[0]:
+            return False
+        self._length_offer = None
+        if self.state != STATE_RECORDING or offer[1] != self._recording_id:
+            log.info("max-length heads-up clicked after its take ended — nothing to extend")
+            return True
+        extend_by = length_extension(self._take_max_seconds, self._take_extend_step)
+        cap = self.recorder.extend(extend_by) if extend_by else None
+        if cap is None:
+            # The cap was reached between the heads-up and the click: the
+            # recorder has stopped and its auto-stop is already queued.
+            self.notify(
+                "Too late to keep recording — the maximum length was already reached."
+            )
+            return True
+        from .tray import format_duration
+
+        self._take_max_seconds = cap
+        # Armed again, so the new end gets its own heads-up (and offer).
+        self._length_warned = False
+        log.info("take %s extended by the user to %d s", self._recording_id, cap)
+        self.notify(f"Recording extended — it now stops by itself at {format_duration(cap)}.")
+        return True
 
     def _check_silent_microphone(self) -> None:
         """Warn once, while the take is still running, when the microphone has
@@ -1531,6 +1631,8 @@ class App:
             self._device_fallback_notified[source] = object()
         self._source = source
         self._take_max_seconds = cap
+        self._take_extend_step = cap
+        self._length_offer = None
         # Bump on every take so a lingering worker from a previous recording
         # sees a changed id and exits, even if this take has no worker. Before
         # the state change: _set_state re-enters RECORDING first, and a stale
@@ -1991,6 +2093,10 @@ class App:
                     force=True,
                 )
                 return
+            if source == SOURCE_SYSTEM and not inserts_system_audio(self.cfg):
+                if self._copy_system_transcript(full_text, kept):
+                    self.post("flash_text", full_text)
+                    return
             if live is not None:
                 # Flush what live typing still owes: text committed but not yet
                 # typed (a modifier was held), plus the transcript of the rest.
@@ -2148,6 +2254,35 @@ class App:
             return
         if on_clipboard:
             self._notify_copied(text)
+
+    def _copy_system_transcript(self, text: str, kept: bool) -> bool:
+        """Hand a system-audio transcript over on the clipboard instead of the
+        cursor (`system_audio.insert_at_cursor` off); True when nothing is
+        left for the caller to do.
+
+        A recorded meeting is transcribed minutes after it started, and by
+        then the cursor is in whatever the user moved on to — "Don't insert
+        this transcript" fixes that one take, this fixes it for every one.
+        The text leaves exactly as the history keeps it (no added space, no
+        dropped period: those shape what reaches a cursor).
+
+        A copy that fails must not lose the transcript: with the history
+        holding it, the user is pointed there; without, False lets the caller
+        insert it at the cursor after all — the place the user did not pick,
+        but the one that still has the text.
+        """
+        if self.injector.copy_to_clipboard(text):
+            self._notify_copied(text)
+            return True
+        if kept:
+            self.notify(
+                "Could not copy the system-audio transcript to the clipboard — it is "
+                "in Settings → History.",
+                force=True,
+            )
+            return True
+        log.warning("system-audio transcript not copied and not in the history — inserting it")
+        return False
 
     def _notify_copied(self, text: str) -> None:
         """Confirm a transcript that is now on the clipboard.
@@ -2733,7 +2868,10 @@ class App:
         """A click on a desktop notification: open the place it names (see
         notification_target). A message that names nowhere is left alone —
         opening a window on every click would turn "Recording cancelled." into
-        a window nobody asked for."""
+        a window nobody asked for. The max-length heads-up is the one
+        notification whose click acts on the take instead (see _extend_take)."""
+        if self._extend_take(message):
+            return
         target = notification_target(message)
         if target is None:
             return

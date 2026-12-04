@@ -17,8 +17,10 @@ Everything Listen To Me does, in detail. The short version is in the
   inserted as if you had pressed the hotkey again.
 - **A second hotkey records what the computer plays** — a call, a meeting, a
   video: the playback is transcribed by the same local model and inserted at
-  the cursor just like a dictation, with its own device, its own maximum
-  length (15 minutes by default) and its own assistant prompt. Off until you
+  the cursor just like a dictation — or, with _Insert the transcript at the
+  cursor_ unticked, copied to the clipboard instead, since a meeting's text
+  arrives when the cursor has long moved on — with its own device, its own
+  maximum length (15 minutes by default) and its own assistant prompt. Off until you
   set the hotkey (Settings → Audio → **System audio**), and also reachable
   from the tray menu and the floating icon's menu without one. The released
   Windows **exe records any output device with no setup at all** — it ships
