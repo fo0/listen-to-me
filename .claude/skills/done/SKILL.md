@@ -91,6 +91,7 @@ An ADR this work wrote or changed: its file over 8,000 chars (`wc -c`) → move 
 
 ### 7. Push
 
+- **Identity first** (`agent_docs/autonomy.md → Commit identity`): `git log --format='%an <%ae> | %cn <%ce>' HEAD --not --remotes=origin` lists the commits no remote branch holds yet. Every line carries `git config user.name` `<git config user.email>` on both sides; a `user.*` value this session wrote into a git config is removed first (`git config --show-origin --get-all user.email` names the file). A line that differs: rewrite with `git rebase -r -x 'git branch -r --contains HEAD | grep -q . || git commit --amend --no-edit --reset-author' $(git merge-base HEAD origin/<default branch>)`, which leaves every commit a remote holds untouched, and check again. A rebase that stops is aborted. Nothing is pushed until every line holds.
 - **Feature branch:** `git push` (use `git push -u origin <branch>` on first push)
 - **Main branch:** `git push origin <branch>` — only after all checks green
 - **Never force-push** unless user explicitly requests
