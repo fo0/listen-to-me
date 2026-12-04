@@ -14,6 +14,11 @@ changes at a glance.
 
 ### Added
 
+- **Keep recording past the maximum length.** The notification that warns 30
+  seconds before the maximum recording length now offers more time: click it
+  and the take carries on without a gap for as long again as its cap (5 more
+  minutes for a dictation by default, 15 for system audio), up to one hour in
+  total. The new end is announced the same way.
 - **Leave out the final period.** A new option under Settings → General →
   _Insert text by_ inserts a transcript without the period Whisper ends it
   with, so a dictated chat message or search term arrives as "See you at noon"
