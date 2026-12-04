@@ -7,6 +7,14 @@ cursor just like a dictation — same toggle/hold behaviour, its own device, its
 own maximum length (**900 s = 15 minutes** by default, because a recorded
 meeting is not a dictation) and its own assistant prompt.
 
+**The transcript can go to the clipboard instead.** A recorded meeting is
+transcribed minutes after it began, and by then the cursor is usually in some
+other window. Untick **Insert the transcript at the cursor** under Settings →
+Audio → **System audio** and every system-audio transcript is copied to the
+clipboard instead — a notification says so — for you to paste where it
+belongs; the history keeps it either way. The Stop entry in the tray and
+floating-icon menus then reads “Stop recording system audio (copy text)”.
+
 It is **off until you set the hotkey**: Settings → Audio → **System audio**.
 Without one, the source is still reachable from **Record system audio** in the
 tray menu and in the floating icon's right-click menu — enough for a single

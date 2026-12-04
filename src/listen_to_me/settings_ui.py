@@ -1579,6 +1579,10 @@ class SettingsWindow(QDialog):
             "most accurate setup that runs well; CPU, GPU or NPU keeps the engine on that "
             "device. Choosing one changes no engine setting — press Auto-configure for this PC."
         )
+        # The "Optimize for:" buddy label sits outside this row widget, and Qt
+        # only names a control from a buddy under the same parent: without this
+        # the combo reaches a screen reader on Windows with no name at all.
+        self.autoconfig_target_combo.setAccessibleName("Optimize for")
         elastic_combo(self.autoconfig_target_combo)
         th.addWidget(self.autoconfig_target_combo, 1)
         self.autoconfig_button = QPushButton("Auto-configure for this PC")
@@ -2215,6 +2219,15 @@ class SettingsWindow(QDialog):
             "transcribed in one go, so a very long cap costs RAM and a long wait at the end."
         )
         sys_form.addRow("Max recording length (s):", self.sys_max_seconds_spin)
+        self.chk_sys_insert = self._checkbox(
+            "Insert the transcript at the cursor",
+            self.cfg["system_audio"]["insert_at_cursor"],
+            "Off: the transcript of a system-audio recording is copied to the clipboard "
+            "instead, for you to paste where it belongs — a recorded meeting is "
+            "transcribed minutes later, when the cursor may be in another window. "
+            "History keeps it either way.",
+        )
+        sys_form.addRow("", self.chk_sys_insert)
 
         # Visible, not a tooltip: on a machine with no loopback device this
         # hint is the only thing between the user and a feature that looks
@@ -6900,6 +6913,7 @@ class SettingsWindow(QDialog):
                 "hotkey_mode": "hold" if self.rb_sys_hold.isChecked() else "toggle",
                 "device": self._selected_system_device(),
                 "max_seconds": int(self.sys_max_seconds_spin.value()),
+                "insert_at_cursor": self.chk_sys_insert.isChecked(),
             },
             "overlay": {
                 "enabled": self.chk_o_enabled.isChecked(),

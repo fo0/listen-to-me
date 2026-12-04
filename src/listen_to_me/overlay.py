@@ -46,10 +46,10 @@ from .keymap import hotkey_label
 from .tray import (
     _CANCEL_LABEL,
     _SYSTEM_START_LABEL,
-    _SYSTEM_STOP_LABEL,
     _apply_cancel_entry,
     fill_recent_menu,
     format_duration,
+    system_stop_label,
     transcribing_label,
 )
 from .voice_mic_widget import VoiceMicWidget
@@ -1274,7 +1274,7 @@ class Overlay:
             # the tray so the two menus can never name one take differently.
             recording_source = self._source() if state == "recording" else None
             if recording_source == SOURCE_SYSTEM:
-                toggle_label = _SYSTEM_STOP_LABEL
+                toggle_label = system_stop_label(self.app.cfg)
             elif recording_source == SOURCE_MIC:
                 toggle_label = "Stop recording (insert text)"
             else:

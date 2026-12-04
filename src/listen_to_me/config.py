@@ -163,6 +163,16 @@ DEFAULTS: dict = {
         # A longer cap than max_seconds above: a recorded meeting is not a
         # dictation.
         "max_seconds": 900,
+        # Where the transcript of such a take goes. true (default): inserted
+        # at the cursor, like a dictation. false: copied to the clipboard
+        # instead (and kept in the history as always), for a recorded meeting
+        # whose transcript arrives minutes later, when the cursor is in
+        # whatever window the user has moved on to — the persistent form of
+        # "Don't insert this transcript". An explicit choice of destination, so
+        # it copies even when clipboard_copy is "off"; a copy that fails falls
+        # back to the history, or to the cursor when the history did not keep
+        # it (App._copy_system_transcript).
+        "insert_at_cursor": True,
         # ESCAPE HATCH, not a feature switch. The frozen Windows build ships
         # its own portaudio.dll (#194, ADR-0010) because the one in the
         # sounddevice wheel enumerates no WASAPI loopback device; once ours is
@@ -494,6 +504,18 @@ _SENSITIVE_KEY_MARKERS = ("api_key", "token", "secret", "password")
 def _is_sensitive_key(key: str) -> bool:
     lowered = str(key).lower()
     return any(marker in lowered for marker in _SENSITIVE_KEY_MARKERS)
+
+
+def inserts_system_audio(cfg) -> bool:
+    """Whether a system-audio transcript goes to the cursor (the default) or
+    only to the clipboard — `system_audio.insert_at_cursor`. Anything but an
+    explicit off counts as on: the menus read this to name what their Stop
+    entry does, and an unreadable config must not turn either into a lie
+    about the default."""
+    try:
+        return cfg["system_audio"]["insert_at_cursor"] is not False
+    except Exception:
+        return True
 
 
 def _coerce(key: str, default, value):
