@@ -65,6 +65,7 @@ def system_stop_label(cfg) -> str:
     so the two can never promise different destinations."""
     return _SYSTEM_STOP_LABEL if inserts_system_audio(cfg) else _SYSTEM_STOP_COPY_LABEL
 
+
 # The cancel entry's two faces. While a take records it discards the take;
 # while one is transcribed the decode cannot be stopped, but its result can be
 # kept away from the cursor — by then the user may well be typing in another

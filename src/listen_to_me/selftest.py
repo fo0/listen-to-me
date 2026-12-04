@@ -83,8 +83,12 @@ def _config_defaults():
     system_audio = DEFAULTS["system_audio"]
     assert set(system_audio) == {
         "hotkey", "hotkey_mode", "device", "max_seconds", "bundled_portaudio",
+        "insert_at_cursor",
     }
     assert system_audio["hotkey"] == ""
+    # Inserted at the cursor like a dictation unless the user picks the
+    # clipboard: the source behaves the way it always did by default.
+    assert system_audio["insert_at_cursor"] is True
     assert system_audio["hotkey_mode"] in ("toggle", "hold")
     assert system_audio["device"] is None
     # A recorded meeting is not a dictation, so its cap is the longer one.
