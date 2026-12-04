@@ -16657,8 +16657,10 @@ def _gui_construction():
                 def validate(combo):
                     return combo == "<ctrl>+<alt>+m"
 
-            real_mute_hotkeys = _settings_module.Hotkeys
-            _settings_module.Hotkeys = _FakeMuteHotkeys
+            from listen_to_me import mute_target_row as _mute_row_module
+
+            real_mute_hotkeys = _mute_row_module.Hotkeys
+            _mute_row_module.Hotkeys = _FakeMuteHotkeys
             try:
                 window._add_target_row(
                     {
@@ -16714,7 +16716,7 @@ def _gui_construction():
                 window._remove_target_row(born_broken)
                 assert born_broken not in window._target_rows
             finally:
-                _settings_module.Hotkeys = real_mute_hotkeys
+                _mute_row_module.Hotkeys = real_mute_hotkeys
         finally:
             _settings_module.QMessageBox = real_remove_box
 
