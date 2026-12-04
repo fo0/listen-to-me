@@ -1523,6 +1523,146 @@ def _heads_up_click_keeps_the_take_going():
     assert ceiling.recorder.calls == []
 
 
+def _system_audio_transcript_can_go_to_the_clipboard():
+    """`system_audio.insert_at_cursor` off: a system-audio transcript lands on
+    the clipboard instead of the cursor, and the menus' Stop entry says so.
+
+    A recorded meeting is transcribed minutes after it began, when the cursor
+    is in whatever the user moved on to. Pinned through `App._process` on a
+    stub (the way `_implausible_take_inserts_nothing` drives it): the
+    microphone is never affected; the copy is announced and the history keeps
+    the text as always; "Don't insert this transcript" still wins; a copy that
+    fails points at the history — or, with the history off, inserts after all
+    rather than losing the transcript. The setting's reader treats anything
+    but an explicit off as the default, so a broken config cannot make a menu
+    promise the clipboard."""
+    import threading
+
+    from listen_to_me.app import App
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
+    from listen_to_me.config import Config, inserts_system_audio
+    from listen_to_me.tray import (
+        _SYSTEM_STOP_COPY_LABEL,
+        _SYSTEM_STOP_LABEL,
+        system_stop_label,
+    )
+
+    assert inserts_system_audio({"system_audio": {"insert_at_cursor": True}})
+    assert not inserts_system_audio({"system_audio": {"insert_at_cursor": False}})
+    for broken in ({}, {"system_audio": {}}, None, {"system_audio": None}):
+        assert inserts_system_audio(broken), repr(broken)
+    assert system_stop_label({"system_audio": {"insert_at_cursor": True}}) == _SYSTEM_STOP_LABEL
+    assert system_stop_label({"system_audio": {"insert_at_cursor": False}}) == (
+        _SYSTEM_STOP_COPY_LABEL
+    )
+    assert system_stop_label({}) == _SYSTEM_STOP_LABEL
+
+    class _Transcriber:
+        def ensure_loaded(self, notify=None, progress=None):
+            pass
+
+        def transcribe(self, audio, notify=None, progress=None):
+            return "Minutes of the weekly sync."
+
+    class _Injector:
+        def __init__(self, copies):
+            self.copies = copies
+            self.copied: list[str] = []
+
+        def copy_to_clipboard(self, text):
+            self.copied.append(text)
+            return self.copies
+
+    class _History:
+        def __init__(self):
+            self.stored: list[str] = []
+
+        def add(self, text):
+            self.stored.append(text)
+
+    class _App:
+        _process = App._process
+        _copy_system_transcript = App._copy_system_transcript
+        _notify_copied = App._notify_copied
+
+        def __init__(self, cfg, copies):
+            self.cfg = cfg
+            self.transcriber = _Transcriber()
+            self.injector = _Injector(copies)
+            self.history = _History()
+            self.inserted: list[str] = []
+            self.posts: list[tuple] = []
+            self.messages: list[tuple[str, bool]] = []
+            self._withhold = None
+            self._withhold_lock = threading.Lock()
+
+        def notify(self, message, force=False):
+            self.messages.append((message, force))
+
+        def post(self, kind, payload=None):
+            self.posts.append((kind, payload))
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def _insert_transcript(self, text):
+            self.inserted.append(text)
+
+    def _take(cfg, source, copies=True, withhold=None):
+        app = _App(cfg, copies)
+        app._process([0.0] * SAMPLE_RATE, None, source, withhold)
+        return app
+
+    text = "Minutes of the weekly sync."
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Config(path=Path(tmp) / "config.json")
+        cfg["filler_filter"] = False
+        assert cfg["system_audio"]["insert_at_cursor"] is True  # the default
+        # Default: both sources go to the cursor, nothing to the clipboard.
+        for source in (SOURCE_MIC, SOURCE_SYSTEM):
+            app = _take(cfg, source)
+            assert app.inserted == [text] and app.injector.copied == [], source
+
+        cfg["system_audio"]["insert_at_cursor"] = False
+        system = _take(cfg, SOURCE_SYSTEM)
+        assert system.inserted == [], "the transcript still went to the cursor"
+        assert system.injector.copied == [text]
+        assert system.history.stored == [text], "the history must keep it as always"
+        assert ("Copied to the clipboard: " + text, False) in system.messages, system.messages
+        assert ("flash_text", text) in system.posts
+        assert ("done", None) in system.posts
+        # The microphone is not this setting's business.
+        mic = _take(cfg, SOURCE_MIC)
+        assert mic.inserted == [text] and mic.injector.copied == []
+        # "Don't insert this transcript" keeps it off the clipboard as well.
+        held = threading.Event()
+        held.set()
+        withheld = _take(cfg, SOURCE_SYSTEM, withhold=held)
+        assert withheld.injector.copied == [] and withheld.inserted == []
+        # A copy that fails: the history has it, so it is named.
+        failed = _take(cfg, SOURCE_SYSTEM, copies=False)
+        assert failed.inserted == []
+        assert any(
+            force and "Settings → History" in message for message, force in failed.messages
+        ), failed.messages
+        # …and with the history off, inserted after all rather than lost.
+        cfg["history_enabled"] = False
+        lost = _take(cfg, SOURCE_SYSTEM, copies=False)
+        assert lost.inserted == [text], "a transcript nobody keeps was dropped"
+        cfg["history_enabled"] = True
+
+        # Stored and read back: a hand-edited 0 is a valid off, garbage the default.
+        assert cfg.save()
+        assert Config(path=cfg.path)["system_audio"]["insert_at_cursor"] is False
+        cfg.path.write_text(
+            '{"system_audio": {"insert_at_cursor": "no"}}', encoding="utf-8"
+        )
+        assert Config(path=cfg.path)["system_audio"]["insert_at_cursor"] is True
+        cfg.path.write_text('{"system_audio": {"insert_at_cursor": 0}}', encoding="utf-8")
+        assert Config(path=cfg.path)["system_audio"]["insert_at_cursor"] is False
+
+
 def _text_replacements():
     """The user's `find => replace` rules: whole-word and case-insensitive so
     one rule catches the word wherever it lands, the replacement verbatim so it
@@ -12852,7 +12992,11 @@ def _source_aware_controls_stop_their_take():
     from listen_to_me.overlay import Overlay
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
-    from listen_to_me.tray import _SYSTEM_START_LABEL, _SYSTEM_STOP_LABEL
+    from listen_to_me.tray import (
+        _SYSTEM_START_LABEL,
+        _SYSTEM_STOP_COPY_LABEL,
+        _SYSTEM_STOP_LABEL,
+    )
 
     qapp = _ensure_qapp()
     apply_theme(qapp)
@@ -12880,6 +13024,12 @@ def _source_aware_controls_stop_their_take():
             tray.set_state("recording")
             assert tray._act_toggle.text() == "Start recording"
             assert tray._act_system.text() == _SYSTEM_STOP_LABEL
+            # A transcript bound for the clipboard is not promised to the cursor.
+            stub.cfg["system_audio"]["insert_at_cursor"] = False
+            tray.set_state("recording")
+            assert tray._act_system.text() == _SYSTEM_STOP_COPY_LABEL
+            stub.cfg["system_audio"]["insert_at_cursor"] = True
+            tray.set_state("recording")
             # The entry that says "Stop" is the one whose click App accepts.
             stub.posts.clear()
             tray._act_system.trigger()
@@ -12944,6 +13094,11 @@ def _source_aware_controls_stop_their_take():
             stub.recording_source = SOURCE_SYSTEM
             overlay.set_state("recording")
             assert overlay._act_toggle.text() == _SYSTEM_STOP_LABEL
+            stub.cfg["system_audio"]["insert_at_cursor"] = False
+            overlay.set_state("recording")
+            assert overlay._act_toggle.text() == _SYSTEM_STOP_COPY_LABEL
+            stub.cfg["system_audio"]["insert_at_cursor"] = True
+            overlay.set_state("recording")
             # The start entry steps aside while a take runs: the entry above is
             # already the stop entry, and a second one would only earn App's
             # refusal — on a context menu hanging off a 64 px icon.
@@ -14937,6 +15092,8 @@ def _settings_window_edits_the_new_options():
         window.sys_hotkey_edit.setText("<ctrl>+<alt>+<shift>+<space>")
         window.rb_sys_hold.setChecked(True)
         window.sys_max_seconds_spin.setValue(1200)
+        assert window.chk_sys_insert.isChecked(), "the cursor is the default destination"
+        window.chk_sys_insert.setChecked(False)
         window.chk_a_sys_enabled.setChecked(True)
         window.a_sys_model_edit.setText("qwen2.5:14b")
         window.a_sys_prompt_edit.setPlainText("write the minutes")
@@ -14950,6 +15107,7 @@ def _settings_window_edits_the_new_options():
             "hotkey_mode": "hold",
             "device": None,
             "max_seconds": 1200,
+            "insert_at_cursor": False,
         }, values["system_audio"]
         assert values["assistant"]["system_audio"] == {
             "enabled": True,
@@ -14974,6 +15132,7 @@ def _settings_window_edits_the_new_options():
         window.sys_hotkey_edit.setText(window.cfg["system_audio"]["hotkey"])
         window.rb_sys_toggle.setChecked(True)
         window.sys_max_seconds_spin.setValue(window.cfg["system_audio"]["max_seconds"])
+        window.chk_sys_insert.setChecked(True)
         window.chk_a_sys_enabled.setChecked(False)
         # Stop after silence: "Off" at 0, collected as an int, part of the
         # unsaved-changes snapshot, and greyed out under a hold hotkey.
@@ -18892,6 +19051,10 @@ _LIGHT_CHECKS = [
     ("take is warned about its own cap", _take_is_warned_about_its_own_cap),
     ("recorder cap can be extended", _recorder_cap_can_be_extended),
     ("heads-up click keeps the take going", _heads_up_click_keeps_the_take_going),
+    (
+        "system-audio transcript can go to the clipboard",
+        _system_audio_transcript_can_go_to_the_clipboard,
+    ),
     ("text replacements", _text_replacements),
     ("replacement rules report what was skipped", _replacement_rules_report_what_was_skipped),
     ("replacement rules can be tried", _replacement_rules_can_be_tried),
