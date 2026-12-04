@@ -83,8 +83,12 @@ def _config_defaults():
     system_audio = DEFAULTS["system_audio"]
     assert set(system_audio) == {
         "hotkey", "hotkey_mode", "device", "max_seconds", "bundled_portaudio",
+        "insert_at_cursor",
     }
     assert system_audio["hotkey"] == ""
+    # Inserted at the cursor like a dictation unless the user picks the
+    # clipboard: the source behaves the way it always did by default.
+    assert system_audio["insert_at_cursor"] is True
     assert system_audio["hotkey_mode"] in ("toggle", "hold")
     assert system_audio["device"] is None
     # A recorded meeting is not a dictation, so its cap is the longer one.
@@ -1326,6 +1330,9 @@ def _take_is_warned_about_its_own_cap():
         def __init__(self, cap, elapsed, state=STATE_RECORDING):
             self.state = state
             self._take_max_seconds = cap
+            self._take_extend_step = cap
+            self._recording_id = 1
+            self._length_offer = None
             self._length_warned = False
             self._recording_started = time.monotonic() - elapsed
             # The microphone's cap, deliberately different from every `cap`
@@ -1369,6 +1376,295 @@ def _take_is_warned_about_its_own_cap():
         broken = _App(bad, 880)
         broken._check_length_warning()
         assert broken.messages == [], repr(bad)
+
+
+def _recorder_cap_can_be_extended():
+    """`Recorder.extend` moves the running take's cap up — never past the
+    memory ceiling, never for a take that is not running, and never once the
+    cap was reached (the stream has stopped by then and a moved cap would not
+    bring it back). No PortAudio needed: the stream is only checked for being
+    there, and the frame counters are what the callback compares."""
+    from listen_to_me.audio import MAX_RECORDING_SECONDS, SAMPLE_RATE, Recorder
+
+    rec = Recorder()
+    assert rec.extend(300) is None  # no take running
+    rec._stream = object()
+    rec._max_frames = 300 * SAMPLE_RATE
+    rec._frames = 280 * SAMPLE_RATE
+    assert rec.extend(300) == 600
+    assert rec._max_frames == 600 * SAMPLE_RATE
+    # Bounded by the ceiling the recorder already enforces at start().
+    assert rec.extend(10_000) == MAX_RECORDING_SECONDS
+    assert rec.extend(60) is None  # already at the ceiling
+    # Garbage and non-positive steps change nothing.
+    rec._max_frames = 300 * SAMPLE_RATE
+    for bad in (0, -5, None, "x", float("nan")):
+        assert rec.extend(bad) is None, repr(bad)
+    assert rec._max_frames == 300 * SAMPLE_RATE
+    # The cap was hit: the callback raised CallbackStop, too late to extend.
+    rec._frames = 300 * SAMPLE_RATE
+    assert rec.extend(300) is None
+    assert rec._max_frames == 300 * SAMPLE_RATE
+
+
+def _heads_up_click_keeps_the_take_going():
+    """The max-length heads-up offers more time, and a click on it takes it.
+
+    Pinned: the offer is the take's own cap again (five more minutes for a
+    dictation, fifteen for a meeting), bounded by the recorder's ceiling and
+    absent once the ceiling is reached; the click raises the recorder's cap,
+    re-arms the heads-up for the new end and confirms; one click per offer;
+    a click that arrives after its take ended — or during the next one —
+    extends nothing; every other notification still routes as before.
+    Borrowed unbound onto a stub like `_take_is_warned_about_its_own_cap`."""
+    import time
+
+    from listen_to_me.app import (
+        STATE_IDLE,
+        STATE_RECORDING,
+        App,
+        length_extension,
+        length_warning_message,
+    )
+    from listen_to_me.audio import MAX_RECORDING_SECONDS
+
+    assert length_extension(300, 300) == 300
+    assert length_extension(900, 900) == 900
+    assert length_extension(3300, 900) == MAX_RECORDING_SECONDS - 3300
+    assert length_extension(MAX_RECORDING_SECONDS, 300) == 0
+    for bad in (None, "many", float("nan"), float("inf")):
+        assert length_extension(bad, 300) == 0, repr(bad)
+        assert length_extension(300, bad) == 0, repr(bad)
+
+    plain = length_warning_message(280.0, 300)
+    offered = length_warning_message(280.0, 300, extend_by=300)
+    assert plain and "Click" not in plain
+    assert offered and offered.startswith(plain), offered
+    assert "Click this notification" in offered and "5 minutes" in offered, offered
+    assert "15 minutes" in length_warning_message(880.0, 900, extend_by=900)
+    assert "1 minute longer" in length_warning_message(280.0, 300, extend_by=60)
+    assert "90 seconds" in length_warning_message(280.0, 300, extend_by=90)
+
+    class _Recorder:
+        def __init__(self, answer=None):
+            self.calls: list[int] = []
+            self.answer = answer
+
+        def extend(self, seconds):
+            self.calls.append(seconds)
+            return self.answer
+
+    class _App:
+        _check_length_warning = App._check_length_warning
+        _extend_take = App._extend_take
+        _follow_notification = App._follow_notification
+
+        def __init__(self, cap, elapsed, answer=None):
+            self.state = STATE_RECORDING
+            self._take_max_seconds = cap
+            self._take_extend_step = cap
+            self._recording_id = 7
+            self._length_offer = None
+            self._length_warned = False
+            self._recording_started = time.monotonic() - elapsed
+            self._settings_window = None
+            self.cfg = {"max_seconds": 300}
+            self.recorder = _Recorder(answer)
+            self.messages: list[str] = []
+            self.opened = 0
+
+        def notify(self, message, force=False):
+            self.messages.append(message)
+
+        def _open_settings(self):
+            self.opened += 1
+
+    app = _App(300, 280, answer=600)
+    app._check_length_warning()
+    assert len(app.messages) == 1 and "Click this notification" in app.messages[0]
+    heads_up = app.messages[0]
+    app._follow_notification(heads_up)
+    assert app.recorder.calls == [300], app.recorder.calls
+    assert app._take_max_seconds == 600
+    assert app._length_warned is False, "the new end gets no heads-up"
+    assert app.messages[-1] == "Recording extended — it now stops by itself at 10:00."
+    assert app.opened == 0, "the click opened a window instead of extending"
+    # One click per offer.
+    app._follow_notification(heads_up)
+    assert app.recorder.calls == [300] and len(app.messages) == 2
+    # The new end is warned about again, with the offer again.
+    app._recording_started = time.monotonic() - 580
+    app._check_length_warning()
+    assert len(app.messages) == 3 and "600 s" in app.messages[-1]
+    assert "Click this notification" in app.messages[-1]
+
+    # A click after the take ended, or during the next take, extends nothing.
+    for change in ("ended", "next take"):
+        late = _App(300, 280, answer=600)
+        late._check_length_warning()
+        if change == "ended":
+            late.state = STATE_IDLE
+        else:
+            late._recording_id = 8
+        late._follow_notification(late.messages[0])
+        assert late.recorder.calls == [] and len(late.messages) == 1, change
+        assert late.opened == 0, change
+
+    # The recorder already hit its cap between the heads-up and the click.
+    too_late = _App(300, 280, answer=None)
+    too_late._check_length_warning()
+    too_late._follow_notification(too_late.messages[0])
+    assert too_late.messages[-1].startswith("Too late to keep recording"), too_late.messages
+    assert too_late._take_max_seconds == 300
+
+    # At the ceiling there is nothing to offer, so the heads-up offers nothing
+    # and a click on it is not taken for an extension.
+    ceiling = _App(MAX_RECORDING_SECONDS, MAX_RECORDING_SECONDS - 20, answer=None)
+    ceiling._check_length_warning()
+    assert ceiling.messages and "Click" not in ceiling.messages[0]
+    assert ceiling._length_offer is None
+    ceiling._follow_notification(ceiling.messages[0])
+    assert ceiling.recorder.calls == []
+
+
+def _system_audio_transcript_can_go_to_the_clipboard():
+    """`system_audio.insert_at_cursor` off: a system-audio transcript lands on
+    the clipboard instead of the cursor, and the menus' Stop entry says so.
+
+    A recorded meeting is transcribed minutes after it began, when the cursor
+    is in whatever the user moved on to. Pinned through `App._process` on a
+    stub (the way `_implausible_take_inserts_nothing` drives it): the
+    microphone is never affected; the copy is announced and the history keeps
+    the text as always; "Don't insert this transcript" still wins; a copy that
+    fails points at the history — or, with the history off, inserts after all
+    rather than losing the transcript. The setting's reader treats anything
+    but an explicit off as the default, so a broken config cannot make a menu
+    promise the clipboard."""
+    import threading
+
+    from listen_to_me.app import App
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
+    from listen_to_me.config import Config, inserts_system_audio
+    from listen_to_me.tray import (
+        _SYSTEM_STOP_COPY_LABEL,
+        _SYSTEM_STOP_LABEL,
+        system_stop_label,
+    )
+
+    assert inserts_system_audio({"system_audio": {"insert_at_cursor": True}})
+    assert not inserts_system_audio({"system_audio": {"insert_at_cursor": False}})
+    for broken in ({}, {"system_audio": {}}, None, {"system_audio": None}):
+        assert inserts_system_audio(broken), repr(broken)
+    assert system_stop_label({"system_audio": {"insert_at_cursor": True}}) == _SYSTEM_STOP_LABEL
+    assert system_stop_label({"system_audio": {"insert_at_cursor": False}}) == (
+        _SYSTEM_STOP_COPY_LABEL
+    )
+    assert system_stop_label({}) == _SYSTEM_STOP_LABEL
+
+    class _Transcriber:
+        def ensure_loaded(self, notify=None, progress=None):
+            pass
+
+        def transcribe(self, audio, notify=None, progress=None):
+            return "Minutes of the weekly sync."
+
+    class _Injector:
+        def __init__(self, copies):
+            self.copies = copies
+            self.copied: list[str] = []
+
+        def copy_to_clipboard(self, text):
+            self.copied.append(text)
+            return self.copies
+
+    class _History:
+        def __init__(self):
+            self.stored: list[str] = []
+
+        def add(self, text):
+            self.stored.append(text)
+
+    class _App:
+        _process = App._process
+        _copy_system_transcript = App._copy_system_transcript
+        _notify_copied = App._notify_copied
+
+        def __init__(self, cfg, copies):
+            self.cfg = cfg
+            self.transcriber = _Transcriber()
+            self.injector = _Injector(copies)
+            self.history = _History()
+            self.inserted: list[str] = []
+            self.posts: list[tuple] = []
+            self.messages: list[tuple[str, bool]] = []
+            self._withhold = None
+            self._withhold_lock = threading.Lock()
+
+        def notify(self, message, force=False):
+            self.messages.append((message, force))
+
+        def post(self, kind, payload=None):
+            self.posts.append((kind, payload))
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def _insert_transcript(self, text):
+            self.inserted.append(text)
+
+    def _take(cfg, source, copies=True, withhold=None):
+        app = _App(cfg, copies)
+        app._process([0.0] * SAMPLE_RATE, None, source, withhold)
+        return app
+
+    text = "Minutes of the weekly sync."
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Config(path=Path(tmp) / "config.json")
+        cfg["filler_filter"] = False
+        assert cfg["system_audio"]["insert_at_cursor"] is True  # the default
+        # Default: both sources go to the cursor, nothing to the clipboard.
+        for source in (SOURCE_MIC, SOURCE_SYSTEM):
+            app = _take(cfg, source)
+            assert app.inserted == [text] and app.injector.copied == [], source
+
+        cfg["system_audio"]["insert_at_cursor"] = False
+        system = _take(cfg, SOURCE_SYSTEM)
+        assert system.inserted == [], "the transcript still went to the cursor"
+        assert system.injector.copied == [text]
+        assert system.history.stored == [text], "the history must keep it as always"
+        assert ("Copied to the clipboard: " + text, False) in system.messages, system.messages
+        assert ("flash_text", text) in system.posts
+        assert ("done", None) in system.posts
+        # The microphone is not this setting's business.
+        mic = _take(cfg, SOURCE_MIC)
+        assert mic.inserted == [text] and mic.injector.copied == []
+        # "Don't insert this transcript" keeps it off the clipboard as well.
+        held = threading.Event()
+        held.set()
+        withheld = _take(cfg, SOURCE_SYSTEM, withhold=held)
+        assert withheld.injector.copied == [] and withheld.inserted == []
+        # A copy that fails: the history has it, so it is named.
+        failed = _take(cfg, SOURCE_SYSTEM, copies=False)
+        assert failed.inserted == []
+        assert any(
+            force and "Settings → History" in message for message, force in failed.messages
+        ), failed.messages
+        # …and with the history off, inserted after all rather than lost.
+        cfg["history_enabled"] = False
+        lost = _take(cfg, SOURCE_SYSTEM, copies=False)
+        assert lost.inserted == [text], "a transcript nobody keeps was dropped"
+        cfg["history_enabled"] = True
+
+        # Stored and read back: a hand-edited 0 is a valid off, garbage the default.
+        assert cfg.save()
+        assert Config(path=cfg.path)["system_audio"]["insert_at_cursor"] is False
+        cfg.path.write_text(
+            '{"system_audio": {"insert_at_cursor": "no"}}', encoding="utf-8"
+        )
+        assert Config(path=cfg.path)["system_audio"]["insert_at_cursor"] is True
+        cfg.path.write_text('{"system_audio": {"insert_at_cursor": 0}}', encoding="utf-8")
+        assert Config(path=cfg.path)["system_audio"]["insert_at_cursor"] is False
 
 
 def _text_replacements():
@@ -2632,10 +2928,12 @@ def _notifications_lead_to_the_place_they_name():
 
     class _App:
         _follow_notification = App._follow_notification
+        _extend_take = App._extend_take
         _open_history = App._open_history
 
         def __init__(self):
             self._settings_window = None
+            self._length_offer = None
             self.opened = self.logs = 0
 
         def _open_settings(self):
@@ -12106,6 +12404,8 @@ def _tray_lists_recent_transcripts():
                 tray_module._HISTORY_LINK_LABEL,
             ], labels
             assert tray._recent_menu.actions()[2].isSeparator()
+            # The way to the archive has its own access key, beside the digits.
+            assert tray._recent_menu.actions()[-1].text() == "Open &history…"
             stub.posts.clear()
             tray._recent_menu.actions()[-1].trigger()
             assert stub.posts == [("history",)], stub.posts
@@ -12698,7 +12998,11 @@ def _source_aware_controls_stop_their_take():
     from listen_to_me.overlay import Overlay
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
-    from listen_to_me.tray import _SYSTEM_START_LABEL, _SYSTEM_STOP_LABEL
+    from listen_to_me.tray import (
+        _SYSTEM_START_LABEL,
+        _SYSTEM_STOP_COPY_LABEL,
+        _SYSTEM_STOP_LABEL,
+    )
 
     qapp = _ensure_qapp()
     apply_theme(qapp)
@@ -12726,6 +13030,12 @@ def _source_aware_controls_stop_their_take():
             tray.set_state("recording")
             assert tray._act_toggle.text() == "Start recording"
             assert tray._act_system.text() == _SYSTEM_STOP_LABEL
+            # A transcript bound for the clipboard is not promised to the cursor.
+            stub.cfg["system_audio"]["insert_at_cursor"] = False
+            tray.set_state("recording")
+            assert tray._act_system.text() == _SYSTEM_STOP_COPY_LABEL
+            stub.cfg["system_audio"]["insert_at_cursor"] = True
+            tray.set_state("recording")
             # The entry that says "Stop" is the one whose click App accepts.
             stub.posts.clear()
             tray._act_system.trigger()
@@ -12790,6 +13100,11 @@ def _source_aware_controls_stop_their_take():
             stub.recording_source = SOURCE_SYSTEM
             overlay.set_state("recording")
             assert overlay._act_toggle.text() == _SYSTEM_STOP_LABEL
+            stub.cfg["system_audio"]["insert_at_cursor"] = False
+            overlay.set_state("recording")
+            assert overlay._act_toggle.text() == _SYSTEM_STOP_COPY_LABEL
+            stub.cfg["system_audio"]["insert_at_cursor"] = True
+            overlay.set_state("recording")
             # The start entry steps aside while a take runs: the entry above is
             # already the stop entry, and a second one would only earn App's
             # refusal — on a context menu hanging off a 64 px icon.
@@ -13733,6 +14048,9 @@ def _settings_engine_auto_configures_for_this_pc():
             assert target.parentWidget() is button.parentWidget()
             label = window._hw_form.labelForField(button.parentWidget())
             assert label.text() == "Optimize for:" and label.buddy() is target
+            # The buddy sits outside the combo's parent row, so Qt cannot name
+            # the combo from it — the name has to be set on the combo itself.
+            assert target.accessibleName() == "Optimize for", target.accessibleName()
             items = [target.itemText(row) for row in range(target.count())]
             assert items == ["Auto (recommended)", "CPU", "GPU", "NPU"], items
             assert target.currentData() == "auto" and stub.cfg["autoconfig_target"] == "auto"
@@ -14783,6 +15101,8 @@ def _settings_window_edits_the_new_options():
         window.sys_hotkey_edit.setText("<ctrl>+<alt>+<shift>+<space>")
         window.rb_sys_hold.setChecked(True)
         window.sys_max_seconds_spin.setValue(1200)
+        assert window.chk_sys_insert.isChecked(), "the cursor is the default destination"
+        window.chk_sys_insert.setChecked(False)
         window.chk_a_sys_enabled.setChecked(True)
         window.a_sys_model_edit.setText("qwen2.5:14b")
         window.a_sys_prompt_edit.setPlainText("write the minutes")
@@ -14796,6 +15116,7 @@ def _settings_window_edits_the_new_options():
             "hotkey_mode": "hold",
             "device": None,
             "max_seconds": 1200,
+            "insert_at_cursor": False,
         }, values["system_audio"]
         assert values["assistant"]["system_audio"] == {
             "enabled": True,
@@ -14820,6 +15141,7 @@ def _settings_window_edits_the_new_options():
         window.sys_hotkey_edit.setText(window.cfg["system_audio"]["hotkey"])
         window.rb_sys_toggle.setChecked(True)
         window.sys_max_seconds_spin.setValue(window.cfg["system_audio"]["max_seconds"])
+        window.chk_sys_insert.setChecked(True)
         window.chk_a_sys_enabled.setChecked(False)
         # Stop after silence: "Off" at 0, collected as an int, part of the
         # unsaved-changes snapshot, and greyed out under a hold hotkey.
@@ -18738,6 +19060,12 @@ _LIGHT_CHECKS = [
     ("CLI flags", _cli_flags),
     ("recording length warning", _recording_length_warning),
     ("take is warned about its own cap", _take_is_warned_about_its_own_cap),
+    ("recorder cap can be extended", _recorder_cap_can_be_extended),
+    ("heads-up click keeps the take going", _heads_up_click_keeps_the_take_going),
+    (
+        "system-audio transcript can go to the clipboard",
+        _system_audio_transcript_can_go_to_the_clipboard,
+    ),
     ("text replacements", _text_replacements),
     ("replacement rules report what was skipped", _replacement_rules_report_what_was_skipped),
     ("replacement rules can be tried", _replacement_rules_can_be_tried),

@@ -348,6 +348,34 @@ class Recorder:
         self._stream = stream
         log.info("recording started (device=%s, max=%ss)", device, max_seconds)
 
+    def extend(self, seconds: int) -> int | None:
+        """Raise the running take's length cap by `seconds`, never past
+        `MAX_RECORDING_SECONDS`; returns the new cap in whole seconds.
+
+        None when there is nothing to extend: no take is running, the cap was
+        already reached (the callback has raised `CallbackStop` by then and the
+        limit callback is on its way — a cap moved afterwards would not bring
+        the stream back) or the ceiling is already the cap. Checked and moved
+        under the lock the callback counts frames under, so the two can never
+        disagree about whether the limit was hit.
+        """
+        try:
+            step = int(seconds)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if step <= 0:
+            return None
+        ceiling = MAX_RECORDING_SECONDS * SAMPLE_RATE
+        with self._lock:
+            if self._stream is None or self._frames >= self._max_frames:
+                return None
+            if self._max_frames >= ceiling:
+                return None
+            self._max_frames = min(self._max_frames + step * SAMPLE_RATE, ceiling)
+            cap = self._max_frames // SAMPLE_RATE
+        log.info("recording cap raised to %ss", cap)
+        return cap
+
     def snapshot(
         self, max_frames: int | None = None, start_frame: int | None = None
     ) -> np.ndarray:
