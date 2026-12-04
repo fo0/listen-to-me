@@ -12404,6 +12404,8 @@ def _tray_lists_recent_transcripts():
                 tray_module._HISTORY_LINK_LABEL,
             ], labels
             assert tray._recent_menu.actions()[2].isSeparator()
+            # The way to the archive has its own access key, beside the digits.
+            assert tray._recent_menu.actions()[-1].text() == "Open &history…"
             stub.posts.clear()
             tray._recent_menu.actions()[-1].trigger()
             assert stub.posts == [("history",)], stub.posts
@@ -14046,6 +14048,9 @@ def _settings_engine_auto_configures_for_this_pc():
             assert target.parentWidget() is button.parentWidget()
             label = window._hw_form.labelForField(button.parentWidget())
             assert label.text() == "Optimize for:" and label.buddy() is target
+            # The buddy sits outside the combo's parent row, so Qt cannot name
+            # the combo from it — the name has to be set on the combo itself.
+            assert target.accessibleName() == "Optimize for", target.accessibleName()
             items = [target.itemText(row) for row in range(target.count())]
             assert items == ["Auto (recommended)", "CPU", "GPU", "NPU"], items
             assert target.currentData() == "auto" and stub.cfg["autoconfig_target"] == "auto"
