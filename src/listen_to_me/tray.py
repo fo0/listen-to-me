@@ -195,6 +195,39 @@ def add_history_link(menu: QMenu, app) -> None:
     action.triggered.connect(lambda: app.post("history"))
 
 
+def fill_recent_menu(menu: QMenu, app, logger: logging.Logger, surface: str) -> None:
+    """(Re-)build a "Recent transcripts" submenu from the history file.
+
+    The one body behind the tray's submenu and the floating icon's twin, so the
+    two cannot drift into two interpretations of the same list. `logger` and
+    `surface` ("tray" / "overlay") keep each caller's log line as it was.
+    """
+    menu.clear()
+    try:
+        entries = app.history.entries()[:_RECENT_LIMIT]
+    except Exception:
+        logger.exception("could not read the transcript history for the %s menu", surface)
+        failed = menu.addAction("Could not read the history")
+        failed.setEnabled(False)
+        add_history_link(menu, app)
+        return
+    if not entries:
+        empty = menu.addAction("No transcripts yet")
+        empty.setEnabled(False)
+        add_history_link(menu, app)
+        return
+    for number, entry in enumerate(entries, 1):
+        text = str(entry.get("text", ""))
+        action = menu.addAction(recent_entry_label(entry, number=number))
+        stamp = entry_timestamp(entry)
+        # The label is elided and stripped of its line breaks — the tooltip
+        # carries when it was dictated, which is how two similar-looking
+        # transcripts are told apart.
+        action.setToolTip(f"{stamp} — copy this transcript" if stamp else "Copy this transcript")
+        action.triggered.connect(lambda _checked=False, t=text: app.post("copy_text", t))
+    add_history_link(menu, app)
+
+
 def state_label(
     state: str, cfg, elapsed=None, paused: bool = False, source: str = SOURCE_MIC
 ) -> str:
@@ -512,34 +545,7 @@ class Tray:
         menu = self._recent_menu
         if menu is None:
             return
-        menu.clear()
-        try:
-            entries = self.app.history.entries()[:_RECENT_LIMIT]
-        except Exception:
-            log.exception("could not read the transcript history for the tray menu")
-            failed = menu.addAction("Could not read the history")
-            failed.setEnabled(False)
-            add_history_link(menu, self.app)
-            return
-        if not entries:
-            empty = menu.addAction("No transcripts yet")
-            empty.setEnabled(False)
-            add_history_link(menu, self.app)
-            return
-        for number, entry in enumerate(entries, 1):
-            text = str(entry.get("text", ""))
-            action = menu.addAction(recent_entry_label(entry, number=number))
-            stamp = entry_timestamp(entry)
-            # The label is elided and stripped of its line breaks — the tooltip
-            # carries when it was dictated, which is how two similar-looking
-            # transcripts are told apart.
-            action.setToolTip(
-                f"{stamp} — copy this transcript" if stamp else "Copy this transcript"
-            )
-            action.triggered.connect(
-                lambda _checked=False, t=text: self.app.post("copy_text", t)
-            )
-        add_history_link(menu, self.app)
+        fill_recent_menu(menu, self.app, log, "tray")
 
     def _fill_language_menu(self) -> None:
         """(Re-)build the "Dictation language" submenu from the current config.
