@@ -12106,6 +12106,8 @@ def _tray_lists_recent_transcripts():
                 tray_module._HISTORY_LINK_LABEL,
             ], labels
             assert tray._recent_menu.actions()[2].isSeparator()
+            # The way to the archive has its own access key, beside the digits.
+            assert tray._recent_menu.actions()[-1].text() == "Open &history…"
             stub.posts.clear()
             tray._recent_menu.actions()[-1].trigger()
             assert stub.posts == [("history",)], stub.posts
