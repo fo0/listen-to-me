@@ -1326,6 +1326,9 @@ def _take_is_warned_about_its_own_cap():
         def __init__(self, cap, elapsed, state=STATE_RECORDING):
             self.state = state
             self._take_max_seconds = cap
+            self._take_extend_step = cap
+            self._recording_id = 1
+            self._length_offer = None
             self._length_warned = False
             self._recording_started = time.monotonic() - elapsed
             # The microphone's cap, deliberately different from every `cap`
@@ -1369,6 +1372,155 @@ def _take_is_warned_about_its_own_cap():
         broken = _App(bad, 880)
         broken._check_length_warning()
         assert broken.messages == [], repr(bad)
+
+
+def _recorder_cap_can_be_extended():
+    """`Recorder.extend` moves the running take's cap up — never past the
+    memory ceiling, never for a take that is not running, and never once the
+    cap was reached (the stream has stopped by then and a moved cap would not
+    bring it back). No PortAudio needed: the stream is only checked for being
+    there, and the frame counters are what the callback compares."""
+    from listen_to_me.audio import MAX_RECORDING_SECONDS, SAMPLE_RATE, Recorder
+
+    rec = Recorder()
+    assert rec.extend(300) is None  # no take running
+    rec._stream = object()
+    rec._max_frames = 300 * SAMPLE_RATE
+    rec._frames = 280 * SAMPLE_RATE
+    assert rec.extend(300) == 600
+    assert rec._max_frames == 600 * SAMPLE_RATE
+    # Bounded by the ceiling the recorder already enforces at start().
+    assert rec.extend(10_000) == MAX_RECORDING_SECONDS
+    assert rec.extend(60) is None  # already at the ceiling
+    # Garbage and non-positive steps change nothing.
+    rec._max_frames = 300 * SAMPLE_RATE
+    for bad in (0, -5, None, "x", float("nan")):
+        assert rec.extend(bad) is None, repr(bad)
+    assert rec._max_frames == 300 * SAMPLE_RATE
+    # The cap was hit: the callback raised CallbackStop, too late to extend.
+    rec._frames = 300 * SAMPLE_RATE
+    assert rec.extend(300) is None
+    assert rec._max_frames == 300 * SAMPLE_RATE
+
+
+def _heads_up_click_keeps_the_take_going():
+    """The max-length heads-up offers more time, and a click on it takes it.
+
+    Pinned: the offer is the take's own cap again (five more minutes for a
+    dictation, fifteen for a meeting), bounded by the recorder's ceiling and
+    absent once the ceiling is reached; the click raises the recorder's cap,
+    re-arms the heads-up for the new end and confirms; one click per offer;
+    a click that arrives after its take ended — or during the next one —
+    extends nothing; every other notification still routes as before.
+    Borrowed unbound onto a stub like `_take_is_warned_about_its_own_cap`."""
+    import time
+
+    from listen_to_me.app import (
+        STATE_IDLE,
+        STATE_RECORDING,
+        App,
+        length_extension,
+        length_warning_message,
+    )
+    from listen_to_me.audio import MAX_RECORDING_SECONDS
+
+    assert length_extension(300, 300) == 300
+    assert length_extension(900, 900) == 900
+    assert length_extension(3300, 900) == MAX_RECORDING_SECONDS - 3300
+    assert length_extension(MAX_RECORDING_SECONDS, 300) == 0
+    for bad in (None, "many", float("nan"), float("inf")):
+        assert length_extension(bad, 300) == 0, repr(bad)
+        assert length_extension(300, bad) == 0, repr(bad)
+
+    plain = length_warning_message(280.0, 300)
+    offered = length_warning_message(280.0, 300, extend_by=300)
+    assert plain and "Click" not in plain
+    assert offered and offered.startswith(plain), offered
+    assert "Click this notification" in offered and "5 minutes" in offered, offered
+    assert "15 minutes" in length_warning_message(880.0, 900, extend_by=900)
+    assert "1 minute longer" in length_warning_message(280.0, 300, extend_by=60)
+    assert "90 seconds" in length_warning_message(280.0, 300, extend_by=90)
+
+    class _Recorder:
+        def __init__(self, answer=None):
+            self.calls: list[int] = []
+            self.answer = answer
+
+        def extend(self, seconds):
+            self.calls.append(seconds)
+            return self.answer
+
+    class _App:
+        _check_length_warning = App._check_length_warning
+        _extend_take = App._extend_take
+        _follow_notification = App._follow_notification
+
+        def __init__(self, cap, elapsed, answer=None):
+            self.state = STATE_RECORDING
+            self._take_max_seconds = cap
+            self._take_extend_step = cap
+            self._recording_id = 7
+            self._length_offer = None
+            self._length_warned = False
+            self._recording_started = time.monotonic() - elapsed
+            self._settings_window = None
+            self.cfg = {"max_seconds": 300}
+            self.recorder = _Recorder(answer)
+            self.messages: list[str] = []
+            self.opened = 0
+
+        def notify(self, message, force=False):
+            self.messages.append(message)
+
+        def _open_settings(self):
+            self.opened += 1
+
+    app = _App(300, 280, answer=600)
+    app._check_length_warning()
+    assert len(app.messages) == 1 and "Click this notification" in app.messages[0]
+    heads_up = app.messages[0]
+    app._follow_notification(heads_up)
+    assert app.recorder.calls == [300], app.recorder.calls
+    assert app._take_max_seconds == 600
+    assert app._length_warned is False, "the new end gets no heads-up"
+    assert app.messages[-1] == "Recording extended — it now stops by itself at 10:00."
+    assert app.opened == 0, "the click opened a window instead of extending"
+    # One click per offer.
+    app._follow_notification(heads_up)
+    assert app.recorder.calls == [300] and len(app.messages) == 2
+    # The new end is warned about again, with the offer again.
+    app._recording_started = time.monotonic() - 580
+    app._check_length_warning()
+    assert len(app.messages) == 3 and "600 s" in app.messages[-1]
+    assert "Click this notification" in app.messages[-1]
+
+    # A click after the take ended, or during the next take, extends nothing.
+    for change in ("ended", "next take"):
+        late = _App(300, 280, answer=600)
+        late._check_length_warning()
+        if change == "ended":
+            late.state = STATE_IDLE
+        else:
+            late._recording_id = 8
+        late._follow_notification(late.messages[0])
+        assert late.recorder.calls == [] and len(late.messages) == 1, change
+        assert late.opened == 0, change
+
+    # The recorder already hit its cap between the heads-up and the click.
+    too_late = _App(300, 280, answer=None)
+    too_late._check_length_warning()
+    too_late._follow_notification(too_late.messages[0])
+    assert too_late.messages[-1].startswith("Too late to keep recording"), too_late.messages
+    assert too_late._take_max_seconds == 300
+
+    # At the ceiling there is nothing to offer, so the heads-up offers nothing
+    # and a click on it is not taken for an extension.
+    ceiling = _App(MAX_RECORDING_SECONDS, MAX_RECORDING_SECONDS - 20, answer=None)
+    ceiling._check_length_warning()
+    assert ceiling.messages and "Click" not in ceiling.messages[0]
+    assert ceiling._length_offer is None
+    ceiling._follow_notification(ceiling.messages[0])
+    assert ceiling.recorder.calls == []
 
 
 def _text_replacements():
@@ -2632,10 +2784,12 @@ def _notifications_lead_to_the_place_they_name():
 
     class _App:
         _follow_notification = App._follow_notification
+        _extend_take = App._extend_take
         _open_history = App._open_history
 
         def __init__(self):
             self._settings_window = None
+            self._length_offer = None
             self.opened = self.logs = 0
 
         def _open_settings(self):
@@ -18736,6 +18890,8 @@ _LIGHT_CHECKS = [
     ("CLI flags", _cli_flags),
     ("recording length warning", _recording_length_warning),
     ("take is warned about its own cap", _take_is_warned_about_its_own_cap),
+    ("recorder cap can be extended", _recorder_cap_can_be_extended),
+    ("heads-up click keeps the take going", _heads_up_click_keeps_the_take_going),
     ("text replacements", _text_replacements),
     ("replacement rules report what was skipped", _replacement_rules_report_what_was_skipped),
     ("replacement rules can be tried", _replacement_rules_can_be_tried),

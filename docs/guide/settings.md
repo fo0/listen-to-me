@@ -83,7 +83,11 @@ are worth knowing:
 - **Before the maximum recording length ends a take**, a notification says how
   many seconds are left, so a long dictation can be wrapped up instead of being
   cut off mid-sentence. (Only when the configured cap is comfortably longer
-  than that warning — a deliberately short cap is not a surprise.)
+  than that warning — a deliberately short cap is not a surprise.) **Click that
+  notification to keep recording**: the take runs on without a gap for as long
+  again as its cap (another 5 minutes for a dictation at the default
+  `max_seconds`, another 15 for system audio), up to one hour in total, and
+  the new end gets its own warning.
 - **A quick tap records nothing.** A take shorter than 0.3 s is dropped, and in
   hold mode the notification says why: "Recording too short — nothing
   inserted. In hold mode, keep “Ctrl+Alt+Space” held down while you speak." —
