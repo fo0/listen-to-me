@@ -35,7 +35,7 @@ from PySide6.QtWidgets import QLabel, QMenu, QVBoxLayout, QWidget
 
 from .audio import SAMPLE_RATE, band_levels
 from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
-from .history import entry_timestamp, preview_text
+from .history import preview_text
 from .keymap import hotkey_label
 
 # From the tray on purpose, private constants included: the take clock, the
@@ -45,12 +45,10 @@ from .keymap import hotkey_label
 # thing to keep in step. (tray.py imports nothing from overlay.py — no cycle.)
 from .tray import (
     _CANCEL_LABEL,
-    _RECENT_LIMIT,
     _SYSTEM_START_LABEL,
     _apply_cancel_entry,
-    add_history_link,
+    fill_recent_menu,
     format_duration,
-    recent_entry_label,
     system_stop_label,
     transcribing_label,
 )
@@ -1504,7 +1502,7 @@ class Overlay:
         tooltip so two similar-looking dictations can be told apart, and the
         raw transcript — line breaks and single "&" intact — handed to the same
         `copy_text` event, and the same closing link to the History page
-        (`add_history_link`).
+        (`add_history_link`). Hence one shared body, `tray.fill_recent_menu`.
 
         A history that cannot be read says so instead of showing an empty list:
         an app that offers nothing looks exactly like one that stored nothing.
@@ -1513,31 +1511,7 @@ class Overlay:
         menu = self._recent_menu
         if menu is None:
             return
-        menu.clear()
-        try:
-            entries = self.app.history.entries()[:_RECENT_LIMIT]
-        except Exception:
-            log.exception("could not read the transcript history for the overlay menu")
-            failed = menu.addAction("Could not read the history")
-            failed.setEnabled(False)
-            add_history_link(menu, self.app)
-            return
-        if not entries:
-            empty = menu.addAction("No transcripts yet")
-            empty.setEnabled(False)
-            add_history_link(menu, self.app)
-            return
-        for number, entry in enumerate(entries, 1):
-            text = str(entry.get("text", ""))
-            action = menu.addAction(recent_entry_label(entry, number=number))
-            stamp = entry_timestamp(entry)
-            action.setToolTip(
-                f"{stamp} — copy this transcript" if stamp else "Copy this transcript"
-            )
-            action.triggered.connect(
-                lambda _checked=False, t=text: self.app.post("copy_text", t)
-            )
-        add_history_link(menu, self.app)
+        fill_recent_menu(menu, self.app, log, "overlay")
 
     def show_menu(self, global_pos) -> None:
         # Right before it becomes visible, not only on the last state change:
