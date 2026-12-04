@@ -2408,6 +2408,15 @@ class SettingsWindow(QDialog):
             "transcribed in one go, so a very long cap costs RAM and a long wait at the end."
         )
         sys_form.addRow("Max recording length (s):", self.sys_max_seconds_spin)
+        self.chk_sys_insert = self._checkbox(
+            "Insert the transcript at the cursor",
+            self.cfg["system_audio"]["insert_at_cursor"],
+            "Off: the transcript of a system-audio recording is copied to the clipboard "
+            "instead, for you to paste where it belongs — a recorded meeting is "
+            "transcribed minutes later, when the cursor may be in another window. "
+            "History keeps it either way.",
+        )
+        sys_form.addRow("", self.chk_sys_insert)
 
         # Visible, not a tooltip: on a machine with no loopback device this
         # hint is the only thing between the user and a feature that looks
@@ -7093,6 +7102,7 @@ class SettingsWindow(QDialog):
                 "hotkey_mode": "hold" if self.rb_sys_hold.isChecked() else "toggle",
                 "device": self._selected_system_device(),
                 "max_seconds": int(self.sys_max_seconds_spin.value()),
+                "insert_at_cursor": self.chk_sys_insert.isChecked(),
             },
             "overlay": {
                 "enabled": self.chk_o_enabled.isChecked(),
