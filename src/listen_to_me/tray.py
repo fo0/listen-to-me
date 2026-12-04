@@ -178,7 +178,9 @@ def recent_entry_label(
 # to a few transcripts — the History page is the archive — and the way there
 # from either icon was Settings…, then the sidebar: the one dictation that had
 # just scrolled off the list was the one that took the longest to reach.
-_HISTORY_LINK_LABEL = "Open history…"
+# "H" is its access key: the transcripts above it are keyed 1–5, so without
+# one the keyboard still had to arrow past all of them to get here.
+_HISTORY_LINK_LABEL = "Open &history…"
 
 
 def add_history_link(menu: QMenu, app) -> None:
