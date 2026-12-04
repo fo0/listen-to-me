@@ -14,6 +14,11 @@ changes at a glance.
 
 ### Added
 
+- **System-audio transcripts to the clipboard.** Settings → Audio → _System
+  audio_ → **Insert the transcript at the cursor** can now be switched off: a
+  recorded meeting's transcript is then copied to the clipboard instead of
+  being pasted into whatever window has the cursor by the time it is done. The
+  history keeps it either way. Saved as `system_audio.insert_at_cursor`.
 - **Keep recording past the maximum length.** The notification that warns 30
   seconds before the maximum recording length now offers more time: click it
   and the take carries on without a gap for as long again as its cap (5 more

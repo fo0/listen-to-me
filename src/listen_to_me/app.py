@@ -35,7 +35,14 @@ from .choices import (
     resolve_input_device,
     source_label,
 )
-from .config import Config, clamp_setting, config_dir, failed_takes_dir, log_path
+from .config import (
+    Config,
+    clamp_setting,
+    config_dir,
+    failed_takes_dir,
+    inserts_system_audio,
+    log_path,
+)
 from .failed_takes import FailedTakes, start_purge
 from .failed_takes_flow import (
     PURGE_INTERVAL_S,
@@ -2086,6 +2093,10 @@ class App:
                     force=True,
                 )
                 return
+            if source == SOURCE_SYSTEM and not inserts_system_audio(self.cfg):
+                if self._copy_system_transcript(full_text, kept):
+                    self.post("flash_text", full_text)
+                    return
             if live is not None:
                 # Flush what live typing still owes: text committed but not yet
                 # typed (a modifier was held), plus the transcript of the rest.
@@ -2243,6 +2254,35 @@ class App:
             return
         if on_clipboard:
             self._notify_copied(text)
+
+    def _copy_system_transcript(self, text: str, kept: bool) -> bool:
+        """Hand a system-audio transcript over on the clipboard instead of the
+        cursor (`system_audio.insert_at_cursor` off); True when nothing is
+        left for the caller to do.
+
+        A recorded meeting is transcribed minutes after it started, and by
+        then the cursor is in whatever the user moved on to — "Don't insert
+        this transcript" fixes that one take, this fixes it for every one.
+        The text leaves exactly as the history keeps it (no added space, no
+        dropped period: those shape what reaches a cursor).
+
+        A copy that fails must not lose the transcript: with the history
+        holding it, the user is pointed there; without, False lets the caller
+        insert it at the cursor after all — the place the user did not pick,
+        but the one that still has the text.
+        """
+        if self.injector.copy_to_clipboard(text):
+            self._notify_copied(text)
+            return True
+        if kept:
+            self.notify(
+                "Could not copy the system-audio transcript to the clipboard — it is "
+                "in Settings → History.",
+                force=True,
+            )
+            return True
+        log.warning("system-audio transcript not copied and not in the history — inserting it")
+        return False
 
     def _notify_copied(self, text: str) -> None:
         """Confirm a transcript that is now on the clipboard.

@@ -21,6 +21,7 @@ from .choices import (
     language_label,
     source_label,
 )
+from .config import inserts_system_audio
 from .history import entry_timestamp
 from .keymap import hotkey_label
 from .qtutil import busy_cursor, tray_icon
@@ -53,6 +54,16 @@ _PAUSED_LABEL = "Hotkey paused — switch it back on in this menu"
 # which of the two takes it ends.
 _SYSTEM_START_LABEL = "Record system audio"
 _SYSTEM_STOP_LABEL = "Stop recording system audio (insert text)"
+# …and what Stop says when that source's transcript goes to the clipboard
+# instead of the cursor (`system_audio.insert_at_cursor` off).
+_SYSTEM_STOP_COPY_LABEL = "Stop recording system audio (copy text)"
+
+
+def system_stop_label(cfg) -> str:
+    """The Stop entry for a running system-audio take, naming where its
+    transcript will go — the tray and the floating icon's menu both read it,
+    so the two can never promise different destinations."""
+    return _SYSTEM_STOP_LABEL if inserts_system_audio(cfg) else _SYSTEM_STOP_COPY_LABEL
 
 # The cancel entry's two faces. While a take records it discards the take;
 # while one is transcribed the decode cannot be stopped, but its result can be
@@ -804,7 +815,9 @@ class Tray:
         )
         if self._act_system is not None:
             self._act_system.setText(
-                _SYSTEM_STOP_LABEL if recording_source == SOURCE_SYSTEM else _SYSTEM_START_LABEL
+                system_stop_label(self.app.cfg)
+                if recording_source == SOURCE_SYSTEM
+                else _SYSTEM_START_LABEL
             )
         _apply_cancel_entry(self._act_cancel, state)
         # Re-read rather than left to the click that toggled it: App refuses to
