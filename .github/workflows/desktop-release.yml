@@ -403,6 +403,7 @@ jobs:
         with:
           name: ListenToMe-windows
           path: dist/ListenToMe.exe
+          retention-days: 7
 
       - name: Generate changelog
         id: changelog
