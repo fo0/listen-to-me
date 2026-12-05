@@ -60,6 +60,13 @@ changes at a glance.
   the history file while the window is open; `F5` now presses **Refresh** from
   anywhere on the page, search field included, and the button's tooltip names
   the key.
+- **A failed update check says when it failed.** Settings → Updates now reads
+  "Update check failed at 14:02: …", like the "Checked at" stamp on a
+  successful check, so a failure left on screen from hours ago no longer looks
+  like the current state.
+- **The floating icon's menu explains its last two silent entries.** **Copy
+  last transcript** and **Reset icon position** in the icon's right-click menu
+  now carry tooltips, like their tray twins and the other entries there.
 - **The tray's Microphone entry names the device in use.** Like **Dictation
   language**, the entry reads "Microphone: USB Headset" (or "Microphone: System
   default"), so checking the input before a call takes a glance instead of
