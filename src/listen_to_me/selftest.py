@@ -11929,6 +11929,14 @@ def _overlay_menu_follows_the_state():
             overlay._act_hide.trigger()
             assert stub.posts == [("hide_overlay",)], stub.posts
             assert "Settings → Overlay" in overlay._act_hide.toolTip()
+            # The two entries beside it say what they do before the click, as
+            # their tray twins do — and still post what they always posted.
+            assert "clipboard" in overlay._act_copy.toolTip()
+            assert "bottom right" in overlay._act_reset.toolTip()
+            stub.posts.clear()
+            overlay._act_copy.trigger()
+            overlay._act_reset.trigger()
+            assert stub.posts == [("copy_last",), ("reset_overlay_position",)], stub.posts
 
             # The icon's own tooltip says so too, re-rendered by the
             # refresh_status App calls after the toggle — a pause is no state
