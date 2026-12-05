@@ -17308,6 +17308,19 @@ def _gui_construction():
         # would flood a screen reader (BACKLOG #72).
         assert window.update_check_button.accessibleDescription() == voiced
 
+        # A failed check carries the minute it failed, like the verdict does:
+        # left on screen, an old network hiccup read as the current state.
+        import re
+
+        window._on_update_check_failed("the server did not answer in time.")
+        failed = window.update_status.text()
+        assert re.fullmatch(
+            r"Update check failed at \d{2}:\d{2}: the server did not answer in time\.",
+            failed,
+        ), failed
+        assert window.update_status.property("role") == "error"
+        assert window.update_check_button.accessibleDescription() == failed
+
         # Idle guard: a hotkey press still queued in App is applied before the
         # state is read, so a test can't take the microphone/listener while a
         # recording is starting behind it.
