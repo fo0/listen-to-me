@@ -11929,6 +11929,14 @@ def _overlay_menu_follows_the_state():
             overlay._act_hide.trigger()
             assert stub.posts == [("hide_overlay",)], stub.posts
             assert "Settings → Overlay" in overlay._act_hide.toolTip()
+            # The two entries beside it say what they do before the click, as
+            # their tray twins do — and still post what they always posted.
+            assert "clipboard" in overlay._act_copy.toolTip()
+            assert "bottom right" in overlay._act_reset.toolTip()
+            stub.posts.clear()
+            overlay._act_copy.trigger()
+            overlay._act_reset.trigger()
+            assert stub.posts == [("copy_last",), ("reset_overlay_position",)], stub.posts
 
             # The icon's own tooltip says so too, re-rendered by the
             # refresh_status App calls after the toggle — a pause is no state
@@ -17299,6 +17307,19 @@ def _gui_construction():
         # The ticks stay off the accessible description: one per 256 KB chunk
         # would flood a screen reader (BACKLOG #72).
         assert window.update_check_button.accessibleDescription() == voiced
+
+        # A failed check carries the minute it failed, like the verdict does:
+        # left on screen, an old network hiccup read as the current state.
+        import re
+
+        window._on_update_check_failed("the server did not answer in time.")
+        failed = window.update_status.text()
+        assert re.fullmatch(
+            r"Update check failed at \d{2}:\d{2}: the server did not answer in time\.",
+            failed,
+        ), failed
+        assert window.update_status.property("role") == "error"
+        assert window.update_check_button.accessibleDescription() == failed
 
         # Idle guard: a hotkey press still queued in App is applied before the
         # state is read, so a test can't take the microphone/listener while a

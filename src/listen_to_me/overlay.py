@@ -574,7 +574,15 @@ class Overlay:
         # "Cancel recording" while a take records, "Don't insert this
         # transcript" while one is transcribed — the tray's entry, same states.
         self._act_cancel = self._menu.addAction(_CANCEL_LABEL, lambda: app.post("cancel"))
-        self._menu.addAction("Copy last transcript", lambda: app.post("copy_last"))
+        # Same wording as the tray's entry: the floating icon's menu is the one
+        # some users have instead of the tray, and its entries left them to
+        # guess from the label alone.
+        self._act_copy = self._menu.addAction(
+            "Copy last transcript", lambda: app.post("copy_last")
+        )
+        self._act_copy.setToolTip(
+            "Put the text of the most recent recording back on the clipboard."
+        )
         # …and the ones before it, exactly as in the tray menu. Reaching the
         # second-newest transcript from here meant opening Settings and walking
         # the sidebar to History — and someone working from the floating icon
@@ -611,7 +619,13 @@ class Overlay:
         # Right here as well as on the Overlay settings page: the icon you want
         # to move back is the one you are already right-clicking, and reaching
         # the settings page means finding the icon or the tray first.
-        self._menu.addAction("Reset icon position", lambda: app.post("reset_overlay_position"))
+        self._act_reset = self._menu.addAction(
+            "Reset icon position", lambda: app.post("reset_overlay_position")
+        )
+        self._act_reset.setToolTip(
+            "Move this icon back to the bottom right of the main screen — for "
+            "when it sits half off screen or somewhere hard to reach."
+        )
         # Its own event rather than the tray's toggle: hiding is all this entry
         # can mean, and App says where the icon comes back from.
         self._act_hide = self._menu.addAction(

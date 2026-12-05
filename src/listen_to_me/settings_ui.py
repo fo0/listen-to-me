@@ -5337,7 +5337,12 @@ class SettingsWindow(QDialog):
         self._update_busy = False
         self._end_update_check()
         self._disable_install_button("The update check failed — run “Check now” again.")
-        self._set_update_status(f"Update check failed: {message}", error=True)
+        # Stamped like the verdict: a failure left on screen from a network
+        # hiccup hours ago otherwise reads as the current state of the check.
+        # The time leads, because the message's own punctuation varies.
+        self._set_update_status(
+            f"Update check failed at {time.strftime('%H:%M')}: {message}", error=True
+        )
 
     def _set_update_status(self, text: str, *, error: bool = False) -> None:
         """Show an update check / download status and voice it on the
