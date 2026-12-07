@@ -4,7 +4,7 @@ Offloaded from `CLAUDE.md` (context budget). Setup hints, platform quirks and ru
 
 ## Platform
 
-- **Windows-first.** `injector.py`, `autostart.py`, `config.py` and `_beep` branch per `sys.platform`. Linux/macOS paths exist and must stay coherent — when you touch one branch, check the others still make sense.
+- **Windows-first.** `injector.py`, `autostart.py`, `config.py` and `sounds.play` (the recording start/stop cue) branch per `sys.platform`. Linux/macOS paths exist and must stay coherent — when you touch one branch, check the others still make sense.
 - **Config location** comes from `config.py → config_dir()`: `%APPDATA%\ListenToMe` on Windows, `$XDG_CONFIG_HOME/listen-to-me` (or `~/.config/listen-to-me`) elsewhere. Logs and `history.json` live next to `config.json`.
 
 ## Single instance

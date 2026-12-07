@@ -1650,7 +1650,13 @@ class App:
         self._silence_frame = 0  # the recorder counts this take's frames from 0
         self._clock_seconds = -1  # the next poll renders this take's 0:00
         self._set_state(STATE_RECORDING)
-        self._beep("start")
+        # Not for a system-audio take: the loopback device records what the
+        # computer plays, so the start cue (up to ~0.75 s) would land in the
+        # take itself, masking its first words and inviting Whisper to
+        # transcribe the tone. The overlay and tray still show the state;
+        # the stop cue plays after recorder.stop() and is safe for both.
+        if source != SOURCE_SYSTEM:
+            self._beep("start")
         ocfg = self.cfg["overlay"]
         # The overlay preview may run for both sources — it only shows text.
         #

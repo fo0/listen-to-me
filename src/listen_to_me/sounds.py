@@ -36,8 +36,7 @@ _CLASSIC_MS = 120
 
 class Note(NamedTuple):
     at: float  # offset into the cue, seconds
-    hz: float  # pitch at the start of the note
-    to_hz: float  # pitch at its end — equal to hz for a steady tone
+    hz: float  # pitch
     length: float  # seconds, release included
     decay: float  # exponential decay time constant, seconds
     partials: tuple[tuple[float, float], ...] = ((1.0, 1.0),)  # (ratio, amplitude)
@@ -62,7 +61,7 @@ G4, E4, C4, A4 = 392.0, 329.63, 261.63, 440.0
 
 
 def _strum(notes: tuple[float, ...], gap: float, **kw) -> tuple[Note, ...]:
-    return tuple(Note(i * gap, hz, hz, **kw) for i, hz in enumerate(notes))
+    return tuple(Note(i * gap, hz, **kw) for i, hz in enumerate(notes))
 
 
 STYLES: dict[str, Style] = {
@@ -99,12 +98,10 @@ def _render(notes: tuple[Note, ...], peak_level: float) -> bytes:
         first = int(n.at * RATE)
         length = int(n.length * RATE)
         norm = sum(a for _, a in n.partials)
-        ratio = n.to_hz / n.hz
-        phase = 0.0
+        step = 2.0 * math.pi * n.hz / RATE
         for i in range(length):
             t = i / RATE
-            # Exponential glide: equal steps in pitch, not in Hz.
-            phase += 2.0 * math.pi * n.hz * ratio ** (i / length) / RATE
+            phase = step * i
             env = math.exp(-t / n.decay) * _fade(t, n.attack) * _fade(n.length - t, n.release)
             sample = sum(a * math.sin(r * phase) for r, a in n.partials) / norm
             buf[first + i] += sample * env

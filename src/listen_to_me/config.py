@@ -13,7 +13,6 @@ import time
 from pathlib import Path
 
 from . import sounds
-
 from .choices import default_mute_targets
 
 log = logging.getLogger(__name__)
