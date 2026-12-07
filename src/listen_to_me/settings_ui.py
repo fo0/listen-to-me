@@ -1253,7 +1253,7 @@ class SettingsWindow(QDialog):
         mv.setSpacing(2)
         self.rb_toggle = QRadioButton("Toggle — press once to start, press again to stop")
         self.rb_toggle.setToolTip("One press starts the recording, the next press stops it and inserts the text.")
-        self.rb_hold = QRadioButton("Hold (push-to-talk) — record only while the keys are held down")
+        self.rb_hold = QRadioButton("Hold (push-to-talk) — record while keys are held")
         self.rb_hold.setToolTip("Recording runs while the full combination is held and stops the moment you release it.")
         mode_group = QButtonGroup(self)
         mode_group.addButton(self.rb_toggle)
@@ -3623,7 +3623,7 @@ class SettingsWindow(QDialog):
                 checked_at = str(getattr(self.app, "update_checked_at", "") or "")
                 self._apply_release_list(
                     list(cached),
-                    complete=True,
+                    complete=bool(getattr(self.app, "update_history_complete", True)),
                     checked_at=checked_at,
                     notify_app=False,
                 )
@@ -4902,6 +4902,7 @@ class SettingsWindow(QDialog):
         # swapping the exe after the user dismissed the dialog would surprise.
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
+            self._report_progress(None, 0, 0)
         # Same for a running assistant test: its worker would otherwise come
         # back to a status label on a closed page. Detaching costs nothing —
         # nothing was recorded, inserted or written.
@@ -4931,7 +4932,7 @@ class SettingsWindow(QDialog):
         gen = self._hw_gen
         self._set_hw_buttons_enabled(False)
         for label in (self.hw_cuda_label, self.hw_ov_label, self.hw_model_label):
-            set_status_feedback(label, "Checking…")
+            set_status_feedback(label, "Checking…", default_role="")
         snapshot = self._diag_snapshot()
 
         def work():
@@ -5002,6 +5003,7 @@ class SettingsWindow(QDialog):
                 success=text.startswith("✓"),
                 warning=text.startswith("⚠"),
                 error=text.startswith("✗"),
+                default_role="",
             )
         self._refresh_runtime_status()
         self._refresh_autoconfig_targets(result)
@@ -5349,10 +5351,12 @@ class SettingsWindow(QDialog):
         banner_text = QVBoxLayout()
         banner_text.setSpacing(2)
         self.update_banner_title = QLabel("Check for updates")
+        self.update_banner_title.setTextFormat(Qt.TextFormat.PlainText)
         self.update_banner_title.setStyleSheet("font-size: 11pt; font-weight: 700;")
         elastic_label(self.update_banner_title)
         banner_text.addWidget(self.update_banner_title)
         self.update_status = self._hint("Not checked yet.", elastic=True, selectable=True)
+        self.update_status.setTextFormat(Qt.TextFormat.PlainText)
         banner_text.addWidget(self.update_status)
         banner_top.addLayout(banner_text, 1)
 
@@ -5512,7 +5516,7 @@ class SettingsWindow(QDialog):
         )
 
     def _set_update_banner_headline(self, text: str, *, error: bool = False) -> None:
-        set_status_feedback(self.update_banner_title, text, error=error)
+        set_status_feedback(self.update_banner_title, text, error=error, default_role="")
 
     def _render_update_bullets(self, release) -> None:
         """Render up to 5 concise release highlights in the top banner."""
@@ -6071,6 +6075,7 @@ class SettingsWindow(QDialog):
     def _cancel_update_download(self) -> None:
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
+            self._report_progress(None, 0, 0)
         # Feedback right away; the worker confirms via download_cancelled.
         self.update_cancel_button.setEnabled(False)
         self._set_update_status("Cancelling download…")
@@ -7838,6 +7843,19 @@ class SettingsWindow(QDialog):
         self._download_model()
         return True
 
+    def _confirm_abort_update_download(self) -> bool:
+        """Ask before cancelling an active update download on window close."""
+        if self._force_close or not self._update_downloading:
+            return True
+        confirm = QMessageBox.question(
+            self,
+            APP_NAME,
+            "A download is still in progress. Cancel the download and close?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return confirm == QMessageBox.StandardButton.Yes
+
     def _save(self) -> None:
         if not self._apply_values():
             return
@@ -7845,6 +7863,8 @@ class SettingsWindow(QDialog):
         # now would run _cancel_diagnostics and throw it away. Only that one —
         # a diagnostic that was already running must not block Save.
         if self._offered_download:
+            return
+        if not self._confirm_abort_update_download():
             return
         self.accept()
 
@@ -7858,7 +7878,6 @@ class SettingsWindow(QDialog):
                 self.footer_status,
                 "Settings applied ✓",
                 success=True,
-                auto_clear_ms=3000,
             )
             self._footer_status_timer.start()
 
@@ -7914,16 +7933,8 @@ class SettingsWindow(QDialog):
     def reject(self) -> None:
         """Cancel / Esc / the window's close button: confirm before aborting an
         active update download or silently discarding edits."""
-        if not self._force_close and self._update_downloading:
-            confirm = QMessageBox.question(
-                self,
-                APP_NAME,
-                "A download is still in progress. Cancel the download and close?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if confirm != QMessageBox.StandardButton.Yes:
-                return
+        if not self._confirm_abort_update_download():
+            return
         if not self._force_close and self._is_dirty():
             box = QMessageBox(self)
             box.setWindowTitle(APP_NAME)

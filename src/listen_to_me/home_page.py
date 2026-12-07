@@ -386,6 +386,7 @@ class HomePage(QWidget):
         alert_row.setContentsMargins(0, 0, 0, 0)
         alert_row.setSpacing(10)
         self._alert_label = QLabel("")
+        self._alert_label.setTextFormat(Qt.TextFormat.PlainText)
         elastic_label(self._alert_label, min_chars=16)
         alert_row.addWidget(self._alert_label, 1)
         self._alert_action = QPushButton("")
@@ -594,6 +595,7 @@ class HomePage(QWidget):
 
     def _open_whats_new(self) -> None:
         dialog = WhatsNewDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.exec()
 
     def _on_alert_action(self) -> None:
@@ -897,27 +899,34 @@ class HomePage(QWidget):
             caps = pretty_keys(sys_hotkey)
             parts.append(f"System audio: {'+'.join(caps) if caps else sys_hotkey}")
         try:
-            if bool(self.cfg["assistant"]["enabled"]):
+            asst = self.cfg["assistant"]
+            asst_on = bool(asst.get("enabled")) if isinstance(asst, dict) else False
+            sys_asst = asst.get("system_audio") if isinstance(asst, dict) else None
+            if not asst_on and isinstance(sys_asst, dict):
+                asst_on = bool(sys_asst.get("enabled"))
+            if asst_on:
                 parts.append("Assistant: On")
         except Exception:
             pass
         try:
-            if bool(self.cfg["live_typing"]) and self.cfg["backend"] != "parakeet":
+            if bool(self.cfg["live_typing"]) and self.cfg["backend"] == "faster-whisper":
                 parts.append("Live typing: On")
         except Exception:
             pass
         try:
-            targets = self.cfg["mute_targets"]
-            if isinstance(targets, list):
-                active_mutes = sum(
-                    1
-                    for t in targets
-                    if isinstance(t, dict)
-                    and t.get("enabled")
-                    and str(t.get("hotkey") or "").strip()
-                )
-                if active_mutes:
-                    parts.append(f"Mute apps: {active_mutes}")
+            integ = self.cfg["integrations"]
+            if isinstance(integ, dict) and bool(integ.get("mute_while_recording")):
+                targets = integ.get("targets")
+                if isinstance(targets, list):
+                    active_mutes = sum(
+                        1
+                        for t in targets
+                        if isinstance(t, dict)
+                        and t.get("enabled")
+                        and str(t.get("hotkey") or "").strip()
+                    )
+                    if active_mutes:
+                        parts.append(f"Mute apps: {active_mutes}")
         except Exception:
             pass
         if parts:

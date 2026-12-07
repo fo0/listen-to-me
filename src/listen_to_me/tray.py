@@ -569,6 +569,16 @@ class Tray:
         # A notification that names a place ("Settings → Audio", "see the log
         # file") opens it when clicked, instead of being a dead end.
         self._icon.messageClicked.connect(self._on_message_clicked)
+        # Refresh tray icon contrast when the OS switches Light/Dark mode,
+        # even if the Settings window has never been opened.
+        try:
+            qapp = QApplication.instance()
+            if qapp is not None:
+                qapp.styleHints().colorSchemeChanged.connect(
+                    lambda _scheme: self.refresh_theme()
+                )
+        except Exception:
+            log.debug("could not watch OS colorSchemeChanged for tray", exc_info=True)
         self._icon.show()
         if not QSystemTrayIcon.isSystemTrayAvailable():
             log.warning(

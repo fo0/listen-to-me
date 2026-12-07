@@ -210,6 +210,8 @@ def elastic_label(*labels, min_chars: int = 24) -> None:
 
 
 def _set_label_role(label, role: str) -> None:
+    gen = int(label.property("_feedbackGen") or 0) + 1
+    label.setProperty("_feedbackGen", gen)
     if label.property("role") != role:
         label.setProperty("role", role)
         # A dynamic property only restyles once the style re-polishes.
@@ -233,6 +235,7 @@ def set_status_feedback(
     warning: bool = False,
     success: bool = False,
     auto_clear_ms: int = 0,
+    default_role: str = "hint",
 ) -> None:
     """Write `text` into a status label with semantic styling and optional
     auto-clear for transient notices (success/hint).
@@ -248,17 +251,19 @@ def set_status_feedback(
     elif success:
         role = "success"
     else:
-        role = "hint"
+        role = default_role
     _set_label_role(label, role)
     label.setText(text)
-    gen = int(label.property("_feedbackGen") or 0) + 1
-    label.setProperty("_feedbackGen", gen)
+    gen = int(label.property("_feedbackGen") or 0)
     if auto_clear_ms > 0 and text and not error and not warning:
         def _clear() -> None:
             try:
-                if label.property("_feedbackGen") == gen:
+                if (
+                    label.property("_feedbackGen") == gen
+                    and label.property("role") not in ("error", "warning")
+                ):
                     label.setText("")
-                    _set_label_role(label, "hint")
+                    _set_label_role(label, default_role)
             except RuntimeError:
                 pass
 

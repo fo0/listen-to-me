@@ -127,6 +127,8 @@ def make_label_with_info(
     label = QLabel(text, container)
     if buddy is not None:
         label.setBuddy(buddy)
+        if not buddy.accessibleName():
+            buddy.setAccessibleName(text.rstrip(":").strip())
     row.addWidget(label)
     row.addWidget(
         InfoButton(

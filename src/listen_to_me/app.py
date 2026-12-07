@@ -1104,6 +1104,7 @@ class App:
         self.available_update: Release | None = None
         self.available_releases: list[Release] = []
         self.update_checked_at: str = ""
+        self.update_history_complete: bool = True
 
     def post(self, kind: str, payload=None) -> None:
         """Thread-safe: queue an event for the main loop."""
@@ -1527,10 +1528,14 @@ class App:
         elif kind == "updates":
             self._open_updates()
         elif kind == "update_check_result":
-            releases, checked_at = (
-                payload if isinstance(payload, tuple) and len(payload) == 2 else ([], "")
-            )
-            self.record_update_check(releases, checked_at)
+            if isinstance(payload, tuple) and len(payload) == 3:
+                releases, checked_at, complete = payload
+            elif isinstance(payload, tuple) and len(payload) == 2:
+                releases, checked_at = payload
+                complete = True
+            else:
+                releases, checked_at, complete = [], "", True
+            self.record_update_check(releases, checked_at, complete=bool(complete))
             if self.available_update is not None:
                 self.notify(
                     f"Update available: {self.available_update.tag} — open Updates to review and install."
@@ -2940,7 +2945,13 @@ class App:
             except Exception:
                 log.debug("could not open the history page", exc_info=True)
 
-    def record_update_check(self, releases: list[Release], checked_at: str = "") -> None:
+    def record_update_check(
+        self,
+        releases: list[Release],
+        checked_at: str = "",
+        *,
+        complete: bool = True,
+    ) -> None:
         """Store the latest release check on App and push it to open UI surfaces.
 
         Main-thread safe: updates ``available_releases``, ``update_checked_at``
@@ -2952,6 +2963,7 @@ class App:
         items = list(releases or [])
         self.available_releases = items
         self.update_checked_at = str(checked_at or "")
+        self.update_history_complete = bool(complete)
         newer = [r for r in items if updater.is_newer(r.tag, __version__)]
         newer.sort(key=lambda r: r.version, reverse=True)
         self.available_update = newer[0] if newer else None
@@ -2986,13 +2998,13 @@ class App:
         try:
             from . import updater
 
-            releases = updater.fetch_releases(
+            releases, complete = updater.fetch_release_history(
                 include_prerelease=bool(self.cfg["include_prereleases"])
             )
         except Exception:
             log.debug("startup update check failed", exc_info=True)
             return
-        self.post("update_check_result", (releases, time.strftime("%H:%M")))
+        self.post("update_check_result", (releases, time.strftime("%H:%M"), complete))
 
     def _hide_overlay(self) -> None:
         """"Hide floating icon" on the icon's own right-click menu.
