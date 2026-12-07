@@ -185,6 +185,41 @@ class VoiceMicWidget(QWidget):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._on_tick)
 
+        self._ring_size: tuple[int, int] = (0, 0)
+        self._build_initial_ring()
+
+    def _build_initial_ring(self) -> None:
+        """Populate an initial ring path and gradient so painting before the
+        first timer tick (or immediately after resize) still draws the ring."""
+        w = self.width() or int(_REFERENCE_SIZE)
+        h = self.height() or int(_REFERENCE_SIZE)
+        self._ring_size = (w, h)
+        size = min(w, h) or _REFERENCE_SIZE
+        size_scale = size / _REFERENCE_SIZE
+        cx, cy = w / 2.0, h / 2.0
+        base_r = size * 0.275
+        amp_scale = 3.0 * size_scale
+        points = _ring_points(cx, cy, base_r, amp_scale, 0.0, 0.0, 0.0)
+        self._ring_path = _smooth_closed_path(points)
+        if not self._gradient_stops:
+            c_low = QColor.fromHslF((self._palette_low[0] % 360) / 360.0, 0.75, 0.52)
+            c_mid = QColor.fromHslF((self._palette_mid[0] % 360) / 360.0, 0.75, 0.52)
+            c_high = QColor.fromHslF((self._palette_high[0] % 360) / 360.0, 0.75, 0.52)
+            self._gradient_stops = [
+                (0.0, c_low),
+                (0.28, c_low),
+                (0.38, c_mid),
+                (0.61, c_mid),
+                (0.71, c_high),
+                (0.92, c_high),
+                (1.0, c_low),
+            ]
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if (self.width(), self.height()) != self._ring_size:
+            self._build_initial_ring()
+
     def sizeHint(self) -> QSize:
         return QSize(160, 160)
 
@@ -295,6 +330,7 @@ class VoiceMicWidget(QWidget):
 
         points = _ring_points(cx, cy, base_r, amp_scale, bulk_rotation, t, self._phase_jitter)
         self._ring_path = _smooth_closed_path(points)
+        self._ring_size = (self.width(), self.height())
         self._shimmer_deg = t * 40.0
 
         hue_low = _cycle_hue(self._palette_low, t, 19.0)
@@ -366,11 +402,19 @@ class VoiceMicWidget(QWidget):
         width = max(3.0, size * 0.055)
         rect = QRectF(cx - track_r, cy - track_r, track_r * 2, track_r * 2)
 
-        track = QPen(QColor(255, 255, 255, 46))
+        # Dark-alpha backing keeps the track visible over bright white windows
+        # while staying subtle on dark desktops.
+        backing = QPen(QColor(20, 22, 30, 110))
+        backing.setWidthF(width + 2.0)
+        backing.setCapStyle(Qt.PenCapStyle.FlatCap)
+        painter.setPen(backing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(rect)
+
+        track = QPen(QColor(255, 255, 255, 68))
         track.setWidthF(width)
         track.setCapStyle(Qt.PenCapStyle.FlatCap)
         painter.setPen(track)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(rect)
 
         arc = QPen(QColor(COLORS["app"]))
@@ -425,27 +469,44 @@ class VoiceMicWidget(QWidget):
         painter.scale(self._scale, self._scale)
         painter.translate(-cx, -cy)
 
-        glow_r = size * 0.325
-        glow = QRadialGradient(QPointF(cx, cy), glow_r)
+        glow_r = size * 0.34
+        halo = QRadialGradient(QPointF(cx, cy), glow_r)
+        halo.setColorAt(0.0, QColor(15, 18, 28, 36))
+        halo.setColorAt(0.62, QColor(15, 18, 28, 22))
+        halo.setColorAt(0.88, QColor(15, 18, 28, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(QPointF(cx, cy), glow_r, glow_r)
+
+        glow = QRadialGradient(QPointF(cx, cy), size * 0.325)
         glow.setColorAt(0.0, QColor(255, 255, 255, 71))
         glow.setColorAt(0.45, QColor(255, 255, 255, 26))
         glow.setColorAt(0.72, QColor(255, 255, 255, 0))
-        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(glow)
-        painter.drawEllipse(QPointF(cx, cy), glow_r, glow_r)
+        painter.drawEllipse(QPointF(cx, cy), size * 0.325, size * 0.325)
 
         if self._ring_path is not None and self._gradient_stops:
+            ring_width = max(2.0, size * 0.019)
+            # Subtle dark backing stroke keeps the coloured ring crisp over
+            # bright white applications without looking heavy on dark ones.
+            outline = QPen(QColor(16, 18, 24, 88))
+            outline.setWidthF(ring_width + 2.0)
+            outline.setCapStyle(Qt.PenCapStyle.RoundCap)
+            outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(outline)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(self._ring_path)
+
             gradient = QConicalGradient(QPointF(cx, cy), self._shimmer_deg)
             for pos, color in self._gradient_stops:
                 gradient.setColorAt(_clamp01(pos), color)
             pen = QPen()
             pen.setBrush(gradient)
-            pen.setWidthF(max(2.0, size * 0.019))
+            pen.setWidthF(ring_width)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setOpacity(0.92)
+            painter.setOpacity(0.95)
             painter.drawPath(self._ring_path)
             painter.setOpacity(1.0)
 

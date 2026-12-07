@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from .choices import mute_preset_note
 from .hotkeys import Hotkeys
-from .qtutil import guard_wheel
+from .qtutil import elastic_combo, guard_wheel
 
 # The settings window's logger, as before the split — the log file prints
 # logger names.
@@ -41,6 +41,7 @@ class MuteTargetRow(QGroupBox):
 
     def __init__(self, data: dict, capture_hotkey, on_remove):
         super().__init__()
+        self.setProperty("compact", True)
         self._capture_hotkey = capture_hotkey
         self._on_remove = on_remove
 
@@ -90,6 +91,7 @@ class MuteTargetRow(QGroupBox):
             "• Toggle mute: the key is tapped to mute at start and again to "
             "unmute at stop."
         )
+        elastic_combo(self.mode_combo)
         guard_wheel(self.mode_combo)  # rows are created after the window's sweep
         form.addRow("Mode:", self.mode_combo)
 
@@ -97,7 +99,8 @@ class MuteTargetRow(QGroupBox):
         kh = QHBoxLayout(key_row)
         kh.setContentsMargins(0, 0, 0, 0)
         self.hotkey_edit = QLineEdit(str(data.get("hotkey", "")))
-        self.hotkey_edit.setPlaceholderText("e.g. <ctrl>+<alt>+m")
+        self.hotkey_edit.setClearButtonEnabled(True)
+        self.hotkey_edit.setPlaceholderText("e.g. <ctrl>+<shift>+m")
         # The form row's label buddies the containing widget, not this field —
         # it is named per app in _sync_accessible_names, like every other
         # control this row repeats.
@@ -159,14 +162,19 @@ class MuteTargetRow(QGroupBox):
 
         # What the key combination alone can't tell you: most of these apps
         # only listen for their mute keybind while they have focus, which would
-        # make this target a silent no-op. Looked up by name, so a custom or
-        # renamed entry simply shows nothing.
-        note = mute_preset_note(str(data.get("name", "")))
-        if note:
-            hint = QLabel(note)
-            hint.setProperty("role", "hint")  # muted styling, see theme.py
-            hint.setWordWrap(True)
-            outer.addWidget(hint)
+        # make this target a silent no-op. Looked up by name live, so typing or
+        # renaming an app updates or hides the hint immediately.
+        self._preset_note = QLabel("")
+        self._preset_note.setProperty("role", "hint")  # muted styling, see theme.py
+        self._preset_note.setWordWrap(True)
+        outer.addWidget(self._preset_note)
+        self.name_edit.textChanged.connect(self._sync_preset_note)
+        self._sync_preset_note()
+
+    def _sync_preset_note(self, *_args) -> None:
+        note = mute_preset_note(self.name_edit.text())
+        self._preset_note.setText(note)
+        self._preset_note.setVisible(bool(note))
 
     def _sync_accessible_names(self, *_args) -> None:
         """Name this row and its repeated controls after the app they act on.

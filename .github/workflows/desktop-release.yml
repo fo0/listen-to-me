@@ -453,6 +453,7 @@ jobs:
             --name ListenToMe \
             --icon build/icon.ico \
             --add-binary "$PORTAUDIO_DLL;." \
+            --add-data "CHANGELOG.md;." \
             --collect-all faster_whisper \
             --collect-all ctranslate2 \
             --collect-all onnxruntime \

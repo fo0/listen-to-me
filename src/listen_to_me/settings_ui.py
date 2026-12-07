@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -148,6 +149,7 @@ from .qtutil import (
     guard_wheel,
     keep_return_in_field,
     set_status_error,
+    set_status_feedback,
     tab_after,
     text_rows_height,
 )
@@ -161,7 +163,7 @@ from .system_audio import (
     outputs_without_loopback,
     system_audio_help,
 )
-from .widgets import HotkeyCaptureDialog
+from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info
 
 log = logging.getLogger(__name__)
 
@@ -194,6 +196,7 @@ class _UpdateSignals(QObject):
     checked = Signal(list, bool)
     check_failed = Signal(str)
     progress = Signal(int, int)  # bytes done, total (0 = unknown)
+    verifying = Signal()
     downloaded = Signal(str)  # path to the downloaded exe
     download_failed = Signal(str)
     download_cancelled = Signal()
@@ -239,6 +242,14 @@ _HOTKEY_TEST_TIMEOUT_MS = 10_000
 # Status line under the Engine page's model/transcription test buttons while
 # nothing runs — restored whenever a "please wait" note is cleared.
 _DIAG_STATUS_IDLE = "Both buttons use the values currently entered — no Save needed."
+_DIAG_CANCEL_ACTIVE_TIP = "Stop the running model download / transcription test."
+_DIAG_CANCEL_IDLE_TIP = "No model download or transcription test is currently running."
+_A_CANCEL_ACTIVE_TIP = (
+    "Stop waiting for the endpoint's answer and hand the button back. "
+    "The request itself cannot be recalled once sent — it is left to "
+    "run out on its own and its answer is discarded."
+)
+_A_CANCEL_IDLE_TIP = "No connection test is currently running."
 # Shown on the page that is NOT running the diagnostic: its test buttons are
 # disabled meanwhile, and a greyed-out button with no reason reads as broken.
 _DIAG_BUSY_NOTE = "Another test is still running — it has to finish first."
@@ -432,6 +443,10 @@ class SettingsWindow(QDialog):
         body.setSpacing(0)
         outer.addLayout(body, 1)
 
+        # Leading "search" QActions on search/find QLineEdits so theme switches
+        # can recolor them alongside the sidebar/footer glyphs.
+        self._search_actions: list = []
+
         body.addWidget(self._build_sidebar())
 
         self.stack = QStackedWidget()
@@ -445,6 +460,7 @@ class SettingsWindow(QDialog):
         self._usig.checked.connect(self._on_update_check_done)
         self._usig.check_failed.connect(self._on_update_check_failed)
         self._usig.progress.connect(self._on_update_progress)
+        self._usig.verifying.connect(self._on_update_verifying)
         self._usig.downloaded.connect(self._on_update_downloaded)
         self._usig.download_failed.connect(self._on_update_download_failed)
         self._usig.download_cancelled.connect(self._on_update_download_cancelled)
@@ -458,8 +474,11 @@ class SettingsWindow(QDialog):
         self._releases_newer_count = 0
         self._release_installed_row: int | None = None
         self._releases_listed = 0
+        self._prev_releases_snapshot: tuple | None = None
         self._update_busy = False
+        self._update_downloading = False
         self._updates_auto_checked = False
+        self._recording_update_check = False
         self._update_download_label = ""  # version named in the progress lines
 
         # Assistant connection test, wired before the Assistant page is built
@@ -674,8 +693,8 @@ class SettingsWindow(QDialog):
         # than hiding behind the version, so where it leads needs no hover.
         self.repo_button = QPushButton("GitHub")
         self.repo_button.setProperty("link", True)
-        self.repo_button.setIcon(glyph_icon("link", colors["muted"], ACCENT, size=14))
-        self.repo_button.setIconSize(QSize(14, 14))
+        self.repo_button.setIcon(glyph_icon("link", colors["muted"], active_color=ACCENT, size=16))
+        self.repo_button.setIconSize(QSize(16, 16))
         self.repo_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.repo_button.setToolTip(f"Open the project page on GitHub — {REPO_URL}")
         self.repo_button.setAccessibleName("Open the project page on GitHub")
@@ -692,8 +711,10 @@ class SettingsWindow(QDialog):
         # an older release worth a look).
         self.releases_button = QPushButton("Releases")
         self.releases_button.setProperty("link", True)
-        self.releases_button.setIcon(glyph_icon("download", colors["muted"], ACCENT, size=14))
-        self.releases_button.setIconSize(QSize(14, 14))
+        self.releases_button.setIcon(
+            glyph_icon("download", colors["muted"], active_color=ACCENT, size=16)
+        )
+        self.releases_button.setIconSize(QSize(16, 16))
         self.releases_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.releases_button.setToolTip(f"Open the releases page on GitHub — {RELEASES_URL}")
         self.releases_button.setAccessibleName("Open the releases page on GitHub")
@@ -703,8 +724,8 @@ class SettingsWindow(QDialog):
         footer.addSpacing(10)
         self.footer_status = QLabel("")
         self.footer_status.setProperty("role", "hint")
-        footer.addWidget(self.footer_status)
-        footer.addStretch(1)
+        elastic_label(self.footer_status, min_chars=12)
+        footer.addWidget(self.footer_status, 1)
         # "Close", not "Cancel": this is the app's main window, and the app
         # keeps running in the tray afterwards — "Cancel" reads like undoing
         # something. Unsaved edits are still confirmed (see reject()).
@@ -793,12 +814,12 @@ class SettingsWindow(QDialog):
         footer.addWidget(save)
         outer.addLayout(footer)
 
-        # Fades the "Settings applied ✓" footer note; restarted per Apply so a
-        # quick second Apply isn't wiped early by the first one's timeout.
+        # Fades transient footer notices (e.g. "Settings applied ✓") after 3 s;
+        # errors and warnings stay sticky.
         self._footer_status_timer = QTimer(self)
         self._footer_status_timer.setSingleShot(True)
-        self._footer_status_timer.setInterval(2500)
-        self._footer_status_timer.timeout.connect(lambda: self.footer_status.setText(""))
+        self._footer_status_timer.setInterval(3000)
+        self._footer_status_timer.timeout.connect(self._clear_footer_status)
 
         # Wheel-scrolling a page must never edit a value it happens to pass
         # over: every combo/spin box only reacts to the wheel once focused.
@@ -823,18 +844,88 @@ class SettingsWindow(QDialog):
         except Exception:
             log.debug("colorSchemeChanged signal unavailable", exc_info=True)
 
+        # Pre-populate Updates badge / view from startup check cache when present.
+        cached_releases = getattr(app, "available_releases", None)
+        available_update = getattr(app, "available_update", None)
+        checked_at = str(getattr(app, "update_checked_at", "") or "")
+        if cached_releases or available_update is not None:
+            self.set_available_update(
+                available_update,
+                releases=list(cached_releases) if cached_releases else None,
+                checked_at=checked_at,
+            )
+
         # Baseline for the unsaved-changes guard — taken after every page is
         # built, so "dirty" means the user actually changed something.
         self._saved_snapshot = self._collect()
 
     # ------------------------------------------------------ page helpers
 
+    def _add_search_icon(self, edit: QLineEdit) -> None:
+        """Attach a leading search glyph to `edit` and track it for theme updates."""
+        from .theme import tokens
+
+        action = edit.addAction(
+            glyph_icon("search", tokens()["muted"], size=16),
+            QLineEdit.ActionPosition.LeadingPosition,
+        )
+        self._search_actions.append(action)
+
+    def _refresh_brand_logo(self) -> None:
+        """Render the sidebar brand logo with contrast suited to the active theme."""
+        from .icons import mic_image
+        from .qtutil import pil_to_pixmap
+        from .theme import is_dark
+
+        pixmap = pil_to_pixmap(mic_image("app", 64, light_bg=not is_dark()))
+        pixmap.setDevicePixelRatio(2)  # 32 logical px, crisp on hidpi
+        self._brand_logo.setPixmap(pixmap)
+
+    def _clear_footer_status(self) -> None:
+        """Clear transient footer feedback while leaving errors/warnings sticky."""
+        if self.footer_status.property("role") not in ("error", "warning"):
+            set_status_feedback(self.footer_status, "")
+
+    def set_available_update(
+        self,
+        release,
+        releases: list | None = None,
+        checked_at: str = "",
+    ) -> None:
+        """Update the sidebar Updates badge, Home alert bar, and cached Updates view."""
+        row = self._nav_row.get("Updates")
+        if row is not None:
+            item = self.nav.item(row)
+            if item is not None:
+                if release is not None:
+                    tag = getattr(release, "tag", "") or getattr(release, "title", "") or str(release)
+                    item.setText("Updates  •")
+                    item.setToolTip(f"Update available: {tag}")
+                else:
+                    item.setText("Updates")
+                    item.setToolTip("")
+        home = getattr(self, "home", None) or getattr(self, "home_page", None)
+        if home is not None and hasattr(home, "set_available_update"):
+            try:
+                home.set_available_update(release, checked_at)
+            except Exception:
+                log.debug("could not update Home page available-update banner", exc_info=True)
+        if (
+            releases is not None
+            and not self._update_busy
+            and not self._recording_update_check
+        ):
+            self._updates_auto_checked = True
+            self._apply_release_list(
+                list(releases),
+                complete=bool(getattr(self.app, "update_history_complete", True)),
+                checked_at=checked_at,
+                notify_app=False,
+            )
+
     def _build_sidebar(self) -> QWidget:
         """The branded sidebar: app logo + name on top, the nav list below.
         Creates self.nav; the caller fills it with sections and pages."""
-        from .icons import mic_image
-        from .qtutil import pil_to_pixmap
-
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
         sv = QVBoxLayout(sidebar)
@@ -845,11 +936,9 @@ class SettingsWindow(QDialog):
         bh = QHBoxLayout(brand)
         bh.setContentsMargins(16, 16, 12, 10)
         bh.setSpacing(10)
-        logo = QLabel()
-        pixmap = pil_to_pixmap(mic_image("idle", 64))
-        pixmap.setDevicePixelRatio(2)  # 32 logical px, crisp on hidpi
-        logo.setPixmap(pixmap)
-        bh.addWidget(logo)
+        self._brand_logo = QLabel()
+        self._refresh_brand_logo()
+        bh.addWidget(self._brand_logo)
         names = QVBoxLayout()
         names.setSpacing(0)
         brand_name = QLabel(APP_NAME)
@@ -871,6 +960,7 @@ class SettingsWindow(QDialog):
         self.settings_search_edit.setClearButtonEnabled(True)
         self.settings_search_edit.setAccessibleName("Find a setting")
         self.settings_search_edit.setToolTip("Type part of an option's name, then pick it or press Enter.")
+        self._add_search_icon(self.settings_search_edit)
         sr.addWidget(self.settings_search_edit)
         sv.addWidget(search_row)
 
@@ -976,7 +1066,8 @@ class SettingsWindow(QDialog):
 
     @staticmethod
     def _page(title: str) -> tuple[QWidget, QVBoxLayout]:
-        """A scrollable page with a heading; returns (page, content layout)."""
+        """A scrollable page without a redundant title heading (the active
+        sidebar item already names the page); returns (page, content layout)."""
         page = QWidget()
         wrap = QVBoxLayout(page)
         wrap.setContentsMargins(0, 0, 0, 0)
@@ -991,13 +1082,39 @@ class SettingsWindow(QDialog):
 
         inner = QWidget()
         layout = QVBoxLayout(inner)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(14)
-        heading = QLabel(title)
-        heading.setProperty("role", "title")
-        layout.addWidget(heading)
+        layout.setContentsMargins(20, 14, 20, 16)
+        layout.setSpacing(12)
         scroll.setWidget(inner)
         return page, layout
+
+    @staticmethod
+    def _with_beta_badge(widget: QWidget, info_tooltip: str | None = None) -> QWidget:
+        """Place a subtle BETA pill (and optional InfoButton) beside `widget`."""
+        row = QWidget()
+        hl = QHBoxLayout(row)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        hl.addWidget(widget)
+        badge = QLabel("BETA")
+        badge.setProperty("role", "beta")
+        badge.setToolTip("Experimental feature — behavior may change in future releases.")
+        hl.addWidget(badge)
+        if info_tooltip:
+            hl.addWidget(InfoButton(info_tooltip, accessible_name="More information", parent=row))
+        hl.addStretch(1)
+        return row
+
+    @staticmethod
+    def _with_info(widget: QWidget, tooltip: str, *, accessible_name: str = "More information") -> QWidget:
+        """Place a compact keyboard-focusable InfoButton beside `widget`."""
+        row = QWidget()
+        hl = QHBoxLayout(row)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        hl.addWidget(widget)
+        hl.addWidget(InfoButton(tooltip, accessible_name=accessible_name, parent=row))
+        hl.addStretch(1)
+        return row
 
     @staticmethod
     def _card(title: str) -> tuple[QGroupBox, QFormLayout]:
@@ -1050,12 +1167,16 @@ class SettingsWindow(QDialog):
 
     @staticmethod
     def _status_value(text: str) -> QLabel:
-        """A wrapping, selectable value label for the status card — device
-        names and error messages can be long, and selectable text lets the
-        user copy an error into a search. Always elastic: every value on the
-        card comes from a probe and can be a path or a driver error."""
+        """A wrapping, keyboard- and mouse-selectable value label for the status
+        card — device names and error messages can be long, and selectable text
+        lets the user copy an error into a search. Always elastic: every value on
+        the card comes from a probe and can be a path or a driver error."""
         label = QLabel(text)
-        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        label.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         elastic_label(label)
         return label
 
@@ -1103,10 +1224,20 @@ class SettingsWindow(QDialog):
         self.hotkey_edit.setAccessibleName("Global hotkey")
         hk.addWidget(self.hotkey_edit, 1)
         pick = QPushButton("Change…")
+        pick.setAccessibleName("Change dictation hotkey")
         pick.setToolTip("Records the next key combination you press — no typing needed.")
         pick.clicked.connect(self._pick_hotkey)
         hk.addWidget(pick)
-        form.addRow("Global hotkey:", hotkey_row)
+        form.addRow(
+            make_label_with_info(
+                "Global hotkey:",
+                "Starts and stops microphone dictation from any application. "
+                "A second hotkey for recording system audio (calls, meetings, videos) "
+                "lives under Audio → System audio (empty = off).",
+                buddy=self.hotkey_edit,
+            ),
+            hotkey_row,
+        )
         # An error style, not one more grey note: the wizard already validates
         # this same value inline, while here it only surfaced as a modal at Save.
         self._hotkey_error = self._hint("")
@@ -1115,16 +1246,6 @@ class SettingsWindow(QDialog):
         self._general_form = form
         self.hotkey_edit.textChanged.connect(self._refresh_hotkey_error)
         self._refresh_hotkey_error()
-        # There are two recording hotkeys now, and only one of them is on this
-        # page — someone looking for "the other one" would otherwise have to
-        # guess which page hides it. Deliberately a pointer, not a second
-        # field: the system-audio hotkey belongs next to the device and the
-        # length cap it shares a card with (Audio page).
-        form.addRow("", self._hint(
-            "A second hotkey records what the computer plays instead of the "
-            "microphone — it lives with the rest of that source under Audio → "
-            "System audio, where an empty hotkey means it is off."
-        ))
 
         modes = QWidget()
         mv = QVBoxLayout(modes)
@@ -1132,7 +1253,7 @@ class SettingsWindow(QDialog):
         mv.setSpacing(2)
         self.rb_toggle = QRadioButton("Toggle — press once to start, press again to stop")
         self.rb_toggle.setToolTip("One press starts the recording, the next press stops it and inserts the text.")
-        self.rb_hold = QRadioButton("Hold (push-to-talk) — record only while the keys are held down")
+        self.rb_hold = QRadioButton("Hold (push-to-talk) — record while keys are held")
         self.rb_hold.setToolTip("Recording runs while the full combination is held and stops the moment you release it.")
         mode_group = QButtonGroup(self)
         mode_group.addButton(self.rb_toggle)
@@ -1190,18 +1311,21 @@ class SettingsWindow(QDialog):
             "and any copy on the clipboard keep the period.",
         )
         iv.addWidget(self.chk_drop_period)
-        self.chk_live_typing = self._checkbox(
-            "Type while you speak (live, experimental)",
-            self.cfg["live_typing"],
+        live_typing_tip = (
             "Start typing stable parts of the transcript at the cursor while the recording "
             "is still running, instead of inserting everything at the end. Types plain text "
             "only — never Enter/Tab and never a Ctrl/Alt/Win combination (typing pauses while "
             "such a key is held). Already-typed words are final: they are never corrected, and "
             "the assistant post-processing is skipped. Words typed live use the faster preview "
             "decoding, so their accuracy can be slightly lower. faster-whisper backend only; "
-            "with a hold (push-to-talk) hotkey it needs a modifier-free key such as F9.",
+            "with a hold (push-to-talk) hotkey it needs a modifier-free key such as F9."
         )
-        iv.addWidget(self.chk_live_typing)
+        self.chk_live_typing = self._checkbox(
+            "Type while you speak (live)",
+            self.cfg["live_typing"],
+            live_typing_tip,
+        )
+        iv.addWidget(self._with_beta_badge(self.chk_live_typing, info_tooltip=live_typing_tip))
         # Why the box is greyed out (backend) or why live typing would stay
         # off with the hotkey entered (hold mode + a modifier / typable key):
         # App skips the feature for such a take with nothing but a log line,
@@ -1311,22 +1435,32 @@ class SettingsWindow(QDialog):
         network = QGroupBox("Network")
         nv = QVBoxLayout(network)
         nv.setSpacing(4)
-        self.chk_insecure_ssl = self._checkbox(
-            "Ignore SSL certificate errors (corporate proxy) — insecure",
-            self.cfg["insecure_ssl"],
+        ssl_tip = (
             "Skip TLS certificate verification for every connection: model downloads, "
             "the assistant and updates. Only enable behind a corporate proxy that "
             "intercepts HTTPS with its own (self-signed) certificate — connections are "
             "then encrypted but no longer authenticated. Updates are included, and an "
-            "update replaces the program file, so only enable this in a network you trust.",
+            "update replaces the program file, so only enable this in a network you trust."
         )
-        nv.addWidget(self.chk_insecure_ssl)
-        nv.addWidget(self._hint(
-            "⚠ Only for corporate proxies that intercept HTTPS with their own certificate. "
-            "Connections stay encrypted but are no longer authenticated. This includes "
-            "updates: the downloaded program file that replaces this one is then no "
-            "longer proven to come from GitHub."
-        ))
+        self.chk_insecure_ssl = self._checkbox(
+            "Ignore SSL certificate errors (corporate proxy) — insecure",
+            self.cfg["insecure_ssl"],
+            ssl_tip,
+        )
+        nv.addWidget(
+            self._with_info(
+                self.chk_insecure_ssl,
+                ssl_tip,
+                accessible_name="About ignoring SSL certificate errors",
+            )
+        )
+        ssl_warn = self._hint("", elastic=True)
+        set_status_feedback(
+            ssl_warn,
+            "⚠ Disables TLS certificate verification for all connections, including updates.",
+            warning=True,
+        )
+        nv.addWidget(ssl_warn)
         layout.addWidget(network)
 
         reset = QGroupBox("Reset")
@@ -1350,9 +1484,7 @@ class SettingsWindow(QDialog):
         rh.addStretch(1)
         rv.addWidget(reset_row)
         rv.addWidget(self._hint(
-            "Starts over with the guided setup you saw on the very first launch — "
-            "the way back when a setting has been changed past the point of "
-            "remembering what it was. History and downloaded models stay."
+            "Restores all default settings and reopens the setup wizard. History and downloaded models stay."
         ))
         layout.addWidget(reset)
 
@@ -1366,16 +1498,21 @@ class SettingsWindow(QDialog):
         self.backend_combo = QComboBox()
         self.backend_combo.addItems([label for _, label in BACKENDS])
         self._select_combo(self.backend_combo, backend_label(self.cfg["backend"]))
-        self.backend_combo.setToolTip(
-            "The transcription engine. faster-whisper accelerates on NVIDIA GPUs (CUDA); "
-            "OpenVINO accelerates on Intel GPUs and NPUs and needs the optional "
-            "openvino-genai package (pip install openvino-genai); Parakeet is a "
-            "non-Whisper engine (NVIDIA Parakeet TDT, 25 languages) that transcribes "
-            "many times faster and needs the optional onnx-asr package "
-            '(pip install "onnx-asr[cpu,hub]"). The portable Windows build ships '
-            "both optional packages already."
+        backend_tip = (
+            "The transcription engine. faster-whisper accelerates on NVIDIA GPUs via "
+            "CUDA 12 (cuBLAS only — falls back to CPU automatically if missing); "
+            "OpenVINO accelerates on Intel GPUs and NPUs with pre-converted "
+            "OpenVINO/whisper-…-ov models (needs openvino-genai from source); "
+            "Parakeet runs NVIDIA Parakeet TDT (25 languages, auto-detected) via "
+            "ONNX Runtime (needs onnx-asr from source). The portable Windows build "
+            "ships all optional packages already."
         )
-        form.addRow("Backend:", self.backend_combo)
+        self.backend_combo.setToolTip(backend_tip)
+        elastic_combo(self.backend_combo)
+        form.addRow(
+            make_label_with_info("Backend:", backend_tip, buddy=self.backend_combo),
+            self.backend_combo,
+        )
 
         # Read-only on purpose: when this combo was editable (for custom model
         # ids), accidental typing was saved verbatim as the model id and only
@@ -1403,6 +1540,7 @@ class SettingsWindow(QDialog):
         self.language_combo.setToolTip(
             "The language you dictate in. Fixing it improves accuracy and speed over auto-detect."
         )
+        elastic_combo(self.language_combo)
         form.addRow("Spoken language:", self.language_combo)
         # Text swapped by _on_backend_changed: greying these fields out without
         # saying why would just look broken.
@@ -1517,15 +1655,7 @@ class SettingsWindow(QDialog):
         self._engine_form = form
         layout.addWidget(engine)
         layout.addWidget(self._hint(
-            "Running on the GPU (CUDA) needs the NVIDIA CUDA 12 libraries "
-            "(cuBLAS + cuDNN). If they're missing, transcription switches to the "
-            "CPU automatically — see the Help page for how to enable the GPU. "
-            "The OpenVINO backend accelerates on Intel GPUs and NPUs instead; "
-            "models are fetched pre-converted from Hugging Face (OpenVINO/whisper-…-ov). "
-            "The Parakeet backend runs NVIDIA's Parakeet TDT model (not Whisper): "
-            "many times faster, 25 languages with automatic detection — or "
-            "primeline's German fine-tune of it, for German only. The model "
-            "preset, language, initial prompt and VAD options don't apply to it."
+            "NVIDIA GPUs use CUDA 12 (cuBLAS) and fall back to CPU automatically if unavailable — see Help for details."
         ))
 
         status, sform = self._card("Detected hardware && model status")
@@ -1592,7 +1722,7 @@ class SettingsWindow(QDialog):
         # only names a control from a buddy under the same parent: without this
         # the combo reaches a screen reader on Windows with no name at all.
         self.autoconfig_target_combo.setAccessibleName("Optimize for")
-        elastic_combo(self.autoconfig_target_combo)
+        elastic_combo(self.autoconfig_target_combo, min_chars=14)
         th.addWidget(self.autoconfig_target_combo, 1)
         self.autoconfig_button = QPushButton("Auto-configure for this PC")
         self.autoconfig_button.setAutoDefault(False)
@@ -1667,9 +1797,7 @@ class SettingsWindow(QDialog):
         # The default path itself is in the field's placeholder, not repeated
         # here: two copies of a long path drift and widen the page.
         fv.addWidget(self._hint(
-            "Models are fetched from Hugging Face on first use and stored here. "
-            "Leave the field empty for the default Hugging Face cache — its path "
-            "is the greyed-out text in the field."
+            "Leave empty for the default Hugging Face cache (shown as placeholder above)."
         ))
         layout.addWidget(folder)
 
@@ -1698,9 +1826,7 @@ class SettingsWindow(QDialog):
         self.diag_cancel_button = QPushButton("Cancel")
         self.diag_cancel_button.setAutoDefault(False)
         self.diag_cancel_button.setEnabled(False)
-        self.diag_cancel_button.setToolTip(
-            "Stop the running model download / transcription test."
-        )
+        self.diag_cancel_button.setToolTip(_DIAG_CANCEL_IDLE_TIP)
         self.diag_cancel_button.clicked.connect(self._cancel_diagnostic)
         tools_row.addWidget(self.diag_cancel_button)
         tools_row.addStretch(1)
@@ -1708,6 +1834,9 @@ class SettingsWindow(QDialog):
         self.diag_progress = QProgressBar()
         self.diag_progress.setTextVisible(False)
         self.diag_progress.setVisible(False)
+        self.diag_progress.setToolTip(
+            "Progress of the active model download or transcription test."
+        )
         # Standalone bars have no form-row label to borrow a name from, so a
         # screen reader would announce a bare "progress bar" with no idea what
         # is running. (The Audio page's level bar sits in a labelled row.)
@@ -1735,10 +1864,15 @@ class SettingsWindow(QDialog):
         pv.addWidget(self.initial_prompt_window_hint)
         self.initial_prompt_edit.textChanged.connect(self._refresh_prompt_window_hint)
         self._refresh_prompt_window_hint()
-        pv.addWidget(self._hint(
-            "Biases recognition towards these words — it is not an instruction "
-            "prompt. Use the Assistant page for rewriting/cleanup."
-        ))
+        pv.addWidget(
+            self._with_info(
+                self._hint("Vocabulary bias only — use Assistant for rewriting or cleanup."),
+                "Names, acronyms and spellings Whisper should prefer (e.g. “Kubernetes, "
+                "PostgreSQL, Jira”). Only roughly the last 223 tokens are read; put the "
+                "most important terms last.",
+                accessible_name="About initial prompt",
+            )
+        )
         layout.addWidget(prompt)
 
         # Deliberately its own card, not a second field in the prompt box
@@ -1795,12 +1929,14 @@ class SettingsWindow(QDialog):
         self.replacements_edit.textChanged.connect(self._refresh_replacements_try)
         self.replacements_try_edit.textChanged.connect(self._refresh_replacements_try)
         self._refresh_replacements_try()
-        rv.addWidget(self._hint(
-            "Applied to every finished transcript, in order, after the assistant — "
-            "so a word this speaker always gets wrong is corrected before the text "
-            "reaches the cursor. An empty right-hand side deletes the word. Not "
-            "applied while live typing is on: that text is already at the cursor."
-        ))
+        rv.addWidget(
+            self._with_info(
+                self._hint("Applied in order after Assistant; skipped during live typing."),
+                "One rule per line: heard => written. Case-insensitive on whole words; "
+                "an empty right-hand side deletes the word. Lines starting with # are comments.",
+                accessible_name="About text replacements",
+            )
+        )
         layout.addWidget(replacements)
 
         # Its own card for the same reason the replacements above are one:
@@ -1862,24 +1998,15 @@ class SettingsWindow(QDialog):
         # toggle.
         self.chk_filler.toggled.connect(self._refresh_filler_enabled)
         self._refresh_filler_enabled()
-        # The rule and the two consequences nothing on screen could show: what
-        # both halves of "dropped" really are (the phrase list on its own reads
-        # as a blocklist — see fillers.is_filler and app._process), what a
-        # dropped take looks like from the outside, and the one case the filter
-        # is skipped in.
-        sv.addWidget(self._hint(
-            "A phrase above only counts when two things are true: it is the whole "
-            "transcript, and the recording itself carried no usable signal — silent, "
-            "or too quiet to recognize anything. A take you really spoke into is kept "
-            "however it reads, which is what makes this safe to leave on. The one "
-            "transcript dropped whatever the list and the recording say is one with no "
-            "letter and no digit left in it (“...”, “♪♪”) — there is nothing in that "
-            "one anybody could have spoken. A dropped take reports “no speech”, "
-            "inserts nothing and writes nothing to the history — the same outcome as a "
-            "recording you cancelled. The filter is skipped while live typing is on: "
-            "that text is already at the cursor, and append-only typing cannot take it "
-            "back."
-        ))
+        sv.addWidget(
+            self._with_info(
+                self._hint("Only drops listed phrases when the recording itself was silent or too quiet."),
+                "A phrase above only counts when it is the whole transcript AND the recording "
+                "carried no usable speech signal. Real speech is never filtered. Transcripts with "
+                "no letters or digits (“...”, “♪♪”) are always dropped. Skipped while live typing is on.",
+                accessible_name="About silent-take filtering",
+            )
+        )
         layout.addWidget(fillers)
 
         # Wired last: _on_backend_changed also greys out the model/language
@@ -2024,6 +2151,7 @@ class SettingsWindow(QDialog):
         dh.addWidget(self.input_combo, 1)
         refresh = QPushButton("Refresh")
         refresh.setAutoDefault(False)
+        refresh.setAccessibleName("Refresh microphones")
         refresh.setToolTip("Re-scan the audio devices, e.g. after plugging in a headset.")
         # Not _load_devices directly: a re-scan that finds the same devices
         # changes nothing on screen, so the button looked dead exactly in the
@@ -2049,6 +2177,7 @@ class SettingsWindow(QDialog):
         self.max_seconds_spin.setToolTip(
             "Safety cap for a single recording — it stops automatically when the limit is reached."
         )
+        self.max_seconds_spin.setAccessibleName("Microphone max recording length (s)")
         form.addRow("Max recording length (s):", self.max_seconds_spin)
 
         self.auto_stop_spin = QSpinBox()
@@ -2132,10 +2261,20 @@ class SettingsWindow(QDialog):
         shk.addWidget(self.sys_hotkey_edit, 1)
         sys_pick = QPushButton("Change…")
         sys_pick.setAutoDefault(False)
+        sys_pick.setAccessibleName("Change system audio hotkey")
         sys_pick.setToolTip("Records the next key combination you press — no typing needed.")
         sys_pick.clicked.connect(self._pick_system_hotkey)
         shk.addWidget(sys_pick)
-        sys_form.addRow("System audio hotkey:", sys_hotkey_row)
+        sys_form.addRow(
+            make_label_with_info(
+                "System audio hotkey:",
+                "Records what your computer plays (calls, meetings, videos) using a "
+                "loopback input device. Leave empty to disable the hotkey — you can "
+                "still start system-audio recording from the tray menu.",
+                buddy=self.sys_hotkey_edit,
+            ),
+            sys_hotkey_row,
+        )
         # The same inline error style the microphone hotkey carries — plus the
         # clash with that hotkey, which _validate refuses at Save and app.py
         # refuses to register: one chord cannot drive two listeners.
@@ -2195,6 +2334,7 @@ class SettingsWindow(QDialog):
         sdh.addWidget(self.sys_device_combo, 1)
         sys_refresh = QPushButton("Refresh")
         sys_refresh.setAutoDefault(False)
+        sys_refresh.setAccessibleName("Refresh output devices")
         # The order the work happens in, and the platform instruction comes
         # from system_audio_help() — the one wording, in one place, that the
         # hint and the refused-take notification also carry.
@@ -2227,6 +2367,7 @@ class SettingsWindow(QDialog):
             "recorded meeting is not a dictation; the whole take is held in memory and "
             "transcribed in one go, so a very long cap costs RAM and a long wait at the end."
         )
+        self.sys_max_seconds_spin.setAccessibleName("System audio max recording length (s)")
         sys_form.addRow("Max recording length (s):", self.sys_max_seconds_spin)
         self.chk_sys_insert = self._checkbox(
             "Insert the transcript at the cursor",
@@ -2309,24 +2450,29 @@ class SettingsWindow(QDialog):
             "“Show the transcript at” below decides where.",
         )
         cv.addWidget(self.chk_o_preview)
-        self.chk_o_live = self._checkbox(
-            "Live transcript preview while recording (experimental)",
-            ocfg["live_preview"],
-            "A rolling preview of the recognized text while you speak, in the same bubble.",
+        live_preview_tip = (
+            "A rolling preview of the recognized text while you speak, in the same bubble. "
+            "Transcribes in parallel while recording — works best on a fast machine or with "
+            "a smaller model, and displays only the most recent sentences."
         )
-        cv.addWidget(self.chk_o_live)
-        cv.addWidget(self._hint(
-            "The live preview transcribes in parallel while you speak — it needs a fast machine "
-            "(or a small model) and shows only the most recent sentences."
-        ))
+        self.chk_o_live = self._checkbox(
+            "Live transcript preview while recording",
+            ocfg["live_preview"],
+            live_preview_tip,
+        )
+        cv.addWidget(self._with_beta_badge(self.chk_o_live, info_tooltip=live_preview_tip))
         # With the two previews above rather than in a card of its own: it
         # says where their text appears, and it governs both of them.
         anchor_row = QWidget()
         ar = QHBoxLayout(anchor_row)
         ar.setContentsMargins(0, 0, 0, 0)
         ar.setSpacing(8)
-        anchor_label = QLabel("Show the transcript at:")
-        ar.addWidget(anchor_label)
+        anchor_tip = (
+            "Where both transcript previews above are drawn. “The floating icon” keeps "
+            "them beside the icon. “The mouse pointer” follows your pointer across "
+            "monitors, works even with the floating icon switched off, lets clicks pass "
+            "straight through, and obeys “Keep the icon above all other windows”."
+        )
         self.preview_anchor_combo = QComboBox()
         for value, label in PREVIEW_ANCHORS:
             self.preview_anchor_combo.addItem(label, value)
@@ -2335,29 +2481,18 @@ class SettingsWindow(QDialog):
         self.preview_anchor_combo.setCurrentIndex(
             self.preview_anchor_combo.findData(preview_anchor(ocfg.get("preview_anchor")))
         )
-        self.preview_anchor_combo.setToolTip(
-            "Where both previews above are drawn. “The floating icon” keeps them beside "
-            "the icon, wherever you dragged it. “The mouse pointer” draws them below-right "
-            "of the pointer on whichever monitor it is on — for dictating into a window on "
-            "another screen, where the text otherwise appears in the corner the icon lives in."
-        )
+        self.preview_anchor_combo.setToolTip(anchor_tip)
         elastic_combo(self.preview_anchor_combo)
-        # The visible label sits beside the combo in a plain row, so make the
-        # relation explicit — otherwise the dropdown is announced unnamed.
-        anchor_label.setBuddy(self.preview_anchor_combo)
+        ar.addWidget(
+            make_label_with_info(
+                "Show the transcript at:",
+                anchor_tip,
+                buddy=self.preview_anchor_combo,
+                parent=anchor_row,
+            )
+        )
         ar.addWidget(self.preview_anchor_combo, 1)
         cv.addWidget(anchor_row)
-        # The two questions this setting raises, answered here because the
-        # answers are decisions and not guesses: it works with the icon off
-        # (that is the combination it is best at), and it obeys the
-        # always-on-top switch above it like the icon does.
-        cv.addWidget(self._hint(
-            "“The mouse pointer” follows the pointer while you speak and works with the "
-            "floating icon switched off entirely — no icon anywhere, the text where you are "
-            "looking. It never takes the click, so you can keep typing underneath it. Like "
-            "the icon it obeys “Keep the icon above all other windows”: with that off, "
-            "other windows may cover the bubble too."
-        ))
         layout.addWidget(card)
 
         position, pform = self._card("Position")
@@ -2372,18 +2507,17 @@ class SettingsWindow(QDialog):
         )
         self.overlay_reset_button.clicked.connect(self._reset_overlay_position)
         rh.addWidget(self.overlay_reset_button)
+        rh.addWidget(
+            InfoButton(
+                "The floating icon remembers which monitor you dragged it to across restarts. "
+                "Use this if it landed off-screen or on a disconnected monitor. Applies immediately.",
+                accessible_name="About resetting icon position",
+                parent=reset_row,
+            )
+        )
         rh.addStretch(1)
         pform.addRow("", reset_row)
-        # Dragging is unconstrained on purpose (the icon may sit over a
-        # taskbar) and a saved position survives as long as its centre is on
-        # some screen — so an icon dragged almost off screen, or stranded by a
-        # monitor rearrangement, had no way back except editing config.json.
-        pform.addRow(self._hint(
-            "The icon remembers the monitor you drag it to and returns there "
-            "after a restart. Use this if it ended up somewhere you cannot "
-            "reach — e.g. half off the screen, or on a monitor you no longer have. "
-            "Applies immediately — no Save needed."
-        ))
+        pform.addRow(self._hint("Moves the icon back to the primary screen immediately — no Save needed."))
         self._refresh_overlay_reset_button()
         layout.addWidget(position)
 
@@ -2402,22 +2536,27 @@ class SettingsWindow(QDialog):
         page, layout = self._page(title)
         icfg = self.cfg["integrations"] if isinstance(self.cfg.data.get("integrations"), dict) else {}
 
+        mute_tip = (
+            "Master switch. While you dictate, each enabled app below is sent its "
+            "mute keybind so your dictation isn't transmitted into a voice call — "
+            "then restored when recording stops. The SAME global keybind must be set "
+            "both here and in the target app; for custom entries prefer a modifier "
+            "chord or F-key."
+        )
         self.chk_mute_enabled = self._checkbox(
             "Mute other apps while recording",
             icfg.get("mute_while_recording", False),
-            "Master switch. While you dictate, each enabled app below is sent its "
-            "mute keybind so your dictation isn't transmitted into a voice call — "
-            "then restored the moment the recording stops.",
+            mute_tip,
         )
-        layout.addWidget(self.chk_mute_enabled)
+        layout.addWidget(
+            self._with_info(
+                self.chk_mute_enabled,
+                mute_tip,
+                accessible_name="About muting other apps",
+            )
+        )
         layout.addWidget(self._hint(
-            "For each app, the SAME key combination has to be set here and in "
-            "that app. “Add app” offers the common ones with their documented "
-            "mute keybind already filled in — each says underneath what it still "
-            "needs, because most apps listen for their keybind only while they "
-            "have focus and would otherwise do nothing at all here.\n"
-            "For a custom entry prefer a modifier chord or an F-key, so the combo "
-            "stays inert in the app you're dictating into."
+            "Set the same global mute keybind here and in each enabled app below."
         ))
 
         box = QGroupBox("Apps to mute")
@@ -2519,12 +2658,16 @@ class SettingsWindow(QDialog):
         # one per recording source, and each carries its own. A third checkbox
         # over both would be one more state to reason about ("on, but is the
         # microphone one on?") for a feature that is already opt-in twice.
-        layout.addWidget(self._hint(
-            "Optional. Sends the transcript to an OpenAI-compatible API for cleanup — "
-            "e.g. a local Ollama (default), LM Studio, llama.cpp or a hosted service. "
-            "One connection, two profiles: the microphone hotkey and the system-audio "
-            "hotkey each have their own switch, model and prompt below."
-        ))
+        layout.addWidget(
+            self._with_info(
+                self._hint("Optional LLM post-processing via any OpenAI-compatible endpoint (e.g. local Ollama)."),
+                "Sends finished transcripts to an OpenAI-compatible /chat/completions API "
+                "(Ollama, LM Studio, llama.cpp, OpenWebUI, or a hosted service). "
+                "One shared connection drives two independent profiles below: "
+                "Microphone dictation and System audio.",
+                accessible_name="About Assistant post-processing",
+            )
+        )
 
         conn, form = self._card("Connection")
         self.a_url_edit = QLineEdit(acfg["base_url"])
@@ -2621,11 +2764,7 @@ class SettingsWindow(QDialog):
         self.a_test_cancel_button = QPushButton("Cancel")
         self.a_test_cancel_button.setAutoDefault(False)
         self.a_test_cancel_button.setEnabled(False)
-        self.a_test_cancel_button.setToolTip(
-            "Stop waiting for the endpoint's answer and hand the button back. "
-            "The request itself cannot be recalled once sent — it is left to "
-            "run out on its own and its answer is discarded."
-        )
+        self.a_test_cancel_button.setToolTip(_A_CANCEL_IDLE_TIP)
         self.a_test_cancel_button.clicked.connect(self._cancel_assistant_test)
         th.addWidget(self.a_test_cancel_button)
         th.addStretch(1)
@@ -2657,6 +2796,7 @@ class SettingsWindow(QDialog):
             "Instructions for the assistant. The transcript is sent as the user message; "
             "whatever the model returns is inserted instead of the raw transcript.",
         )
+        self.a_prompt_reset_button.setAccessibleName("Reset microphone prompt to default")
         layout.addWidget(mic, 1)
 
         sacfg = acfg["system_audio"]
@@ -2711,12 +2851,16 @@ class SettingsWindow(QDialog):
             "sent as the user message; whatever the model returns is inserted instead "
             "of the raw transcript.",
         )
-        sysv.addWidget(self._hint(
-            "Runs on the transcript of a system-audio recording, never on a dictation. "
-            "The default prompt only cleans that transcript up — it is a starting point "
-            "meant to be replaced with what you actually want out of a recorded meeting: "
-            "minutes, a summary, a translation."
-        ))
+        self.a_sys_prompt_reset_button.setAccessibleName("Reset system audio prompt to default")
+        sysv.addWidget(
+            self._with_info(
+                self._hint("Runs only on system-audio recordings — customize for meeting notes or summaries."),
+                "Applies to transcripts recorded via the system-audio hotkey, never microphone "
+                "dictation. Replace the default cleanup prompt with whatever output format you "
+                "want (minutes, action items, summary, translation).",
+                accessible_name="About system audio assistant profile",
+            )
+        )
         layout.addWidget(sys_box, 1)
 
         return page
@@ -2876,7 +3020,10 @@ class SettingsWindow(QDialog):
         return note
 
     def _build_history(self, title: str) -> QWidget:
-        page, layout = self._page(title)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(20, 14, 20, 16)
+        layout.setSpacing(10)
 
         top, form = self._card("History")
         self.chk_history_enabled = self._checkbox(
@@ -2922,6 +3069,7 @@ class SettingsWindow(QDialog):
         self.history_filter_edit = QLineEdit()
         self.history_filter_edit.setPlaceholderText("Search transcripts or a date…  (Ctrl+F)")
         self.history_filter_edit.setClearButtonEnabled(True)
+        self._add_search_icon(self.history_filter_edit)
         # No form-row label to borrow a name from — see the progress bars.
         self.history_filter_edit.setAccessibleName("Search transcripts")
         self.history_filter_edit.setToolTip(
@@ -2953,6 +3101,8 @@ class SettingsWindow(QDialog):
         # Scrollable list of past transcripts, rendered lazily on first view.
         self._history_scroll = QScrollArea()
         self._history_scroll.setWidgetResizable(True)
+        self._history_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._history_scroll.setMinimumHeight(200)
         # A Tab stop of its own, like the page around it (see _page).
         self._history_scroll.setAccessibleName("Transcripts")
         self._history_inner = QWidget()
@@ -3061,13 +3211,14 @@ class SettingsWindow(QDialog):
         self.history_filter_edit.selectAll()
 
     def _build_help(self, title: str) -> QWidget:
-        page, layout = self._page(title)
+        from . import help_content
 
-        # Find in page. Every topic lives in one long document whose only
-        # navigation is the "Jump to" list at the very top — so a reader who
-        # scrolled to the seventh topic had no way back to it, and someone
-        # holding the actual error string ("cublas64_12.dll", "SSL") could not
-        # search for the words they can see on their own screen.
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(20, 14, 20, 16)
+        layout.setSpacing(10)
+
+        # Find in page + compact topic jump toolbar pinned above the document.
         find_row = QWidget()
         fh = QHBoxLayout(find_row)
         fh.setContentsMargins(0, 0, 0, 0)
@@ -3075,6 +3226,7 @@ class SettingsWindow(QDialog):
         self.help_find_edit = QLineEdit()
         self.help_find_edit.setPlaceholderText("Find in help…  (Ctrl+F)")
         self.help_find_edit.setClearButtonEnabled(True)
+        self._add_search_icon(self.help_find_edit)
         # No form-row label to borrow a name from — same as the History search.
         self.help_find_edit.setAccessibleName("Find in help")
         self.help_find_edit.setToolTip(
@@ -3093,7 +3245,7 @@ class SettingsWindow(QDialog):
         # …and Esc clears the term (dropping its highlight) instead of closing
         # the window — see the History search, which has the same guard.
         clear_on_escape(self.help_find_edit)
-        fh.addWidget(self.help_find_edit, 1)
+        fh.addWidget(self.help_find_edit, 2)
         # Tooltips are not set here: _set_help_find_enabled owns them, because
         # what these buttons say depends on whether there is a term to step
         # through (it runs at the end of this method and on every keystroke).
@@ -3105,15 +3257,23 @@ class SettingsWindow(QDialog):
         self.help_find_next.setAutoDefault(False)
         self.help_find_next.clicked.connect(lambda: self._find_in_help())
         fh.addWidget(self.help_find_next)
-        # Both stay disabled until there is something to look for — a button
-        # that cannot do anything must not look like one that can.
+        # Hidden while empty so help_find_edit keeps full horizontal width.
         self.help_find_status = self._hint("", elastic=True)
+        self.help_find_status.setVisible(False)
         fh.addWidget(self.help_find_status)
+        self.help_topic_combo = QComboBox()
+        self.help_topic_combo.addItem("Jump to topic…", "")
+        for topic_id, topic_label in help_content.help_topic_choices():
+            self.help_topic_combo.addItem(topic_label, topic_id)
+        elastic_combo(self.help_topic_combo, min_chars=16)
+        self.help_topic_combo.setToolTip("Jump directly to a help topic")
+        self.help_topic_combo.setAccessibleName("Jump to help topic")
+        self.help_topic_combo.activated.connect(self._on_help_topic_selected)
+        fh.addWidget(self.help_topic_combo, 1)
         layout.addWidget(find_row)
 
         browser = QTextBrowser()
         browser.setOpenExternalLinks(True)  # http(s) links → default browser
-        browser.setToolTip("Common problems and fixes. Links open in your web browser.")
         browser.setAccessibleName("Help and troubleshooting")
         self._help_browser = browser
         self._render_help()
@@ -3258,7 +3418,26 @@ class SettingsWindow(QDialog):
         window already uses for a field's status (see the replacements box).
         """
         self.help_find_status.setText(text)
+        self.help_find_status.setVisible(bool(text))
         self.help_find_edit.setAccessibleDescription(text)
+
+    def _on_help_topic_selected(self, index: int) -> None:
+        topic_id = self.help_topic_combo.itemData(index)
+        if topic_id:
+            self._help_browser.scrollToAnchor(str(topic_id))
+
+    def _jump_to_help_topic(self, topic_id: str) -> None:
+        """Scroll the Help document to `topic_id` and sync the topic dropdown."""
+        self._help_browser.scrollToAnchor(topic_id)
+        combo = getattr(self, "help_topic_combo", None)
+        if combo is not None:
+            row = combo.findData(topic_id)
+            if row >= 0:
+                blocked = combo.blockSignals(True)
+                try:
+                    combo.setCurrentIndex(row)
+                finally:
+                    combo.blockSignals(blocked)
 
     def _move_help_cursor(self, *, to_end: bool) -> None:
         """Park the browser's cursor at one end of the document, selection
@@ -3290,6 +3469,7 @@ class SettingsWindow(QDialog):
 
         colors = tokens()
         try:
+            self._refresh_brand_logo()
             for title, row in self._nav_row.items():
                 glyph = _NAV_GLYPHS.get(title)
                 item = self.nav.item(row)
@@ -3297,31 +3477,58 @@ class SettingsWindow(QDialog):
                     item.setIcon(
                         glyph_icon(glyph, colors["muted"], colors["accent_text"], size=18)
                     )
-            self.home.restyle_icons(colors["muted"], ACCENT)
-            self.repo_button.setIcon(glyph_icon("link", colors["muted"], ACCENT, size=14))
-            self.releases_button.setIcon(glyph_icon("download", colors["muted"], ACCENT, size=14))
+            for action in self._search_actions:
+                action.setIcon(glyph_icon("search", colors["muted"], size=16))
+            home = getattr(self, "home", None) or getattr(self, "home_page", None)
+            if home is not None:
+                if hasattr(home, "recolor_icons"):
+                    home.recolor_icons()
+                elif hasattr(home, "restyle_icons"):
+                    home.restyle_icons(colors["muted"], ACCENT)
+            tray = getattr(self.app, "tray", None)
+            if tray is not None and hasattr(tray, "refresh_theme"):
+                tray.refresh_theme()
+            for info_btn in self.findChildren(InfoButton):
+                info_btn.recolor()
+            self.repo_button.setIcon(
+                glyph_icon("link", colors["muted"], active_color=ACCENT, size=16)
+            )
+            self.releases_button.setIcon(
+                glyph_icon("download", colors["muted"], active_color=ACCENT, size=16)
+            )
             self._render_help()
         except Exception:
             log.debug("could not restyle the theme-dependent visuals", exc_info=True)
 
     @staticmethod
     def _help_stylesheet() -> str:
-        """A tiny theme-aware style sheet for the Help browser: accent links and
-        a subtle background behind inline <code> so DLL/command names stand out."""
+        """Theme-aware stylesheet for the Help browser: accent links, category
+        headings and badges, clean dividers and readable inline code."""
         from .theme import is_dark, tokens
 
-        code_bg = "#3a3d41" if is_dark() else "#eceef1"
+        t = tokens()
+        code_bg = "#2b2e37" if is_dark() else "#e8ebf2"
         # accent_text, not ACCENT: a link is a label, and the brand accent sits
         # at 4.28:1 (light) / 3.76:1 (dark) on the browser's background.
         return (
-            f"a {{ color: {tokens()['accent_text']}; }}"
-            f"h3 {{ margin-top: 4px; }}"
-            f"code {{ background-color: {code_bg}; }}"
+            f"body {{ color: {t['text']}; }}"
+            f"a {{ color: {t['accent_text']}; text-decoration: none; }}"
+            f"h2 {{ color: {t['accent_text']}; margin-top: 14px; margin-bottom: 6px; }}"
+            f"h3 {{ margin-top: 12px; margin-bottom: 4px; }}"
+            f"h3 small {{ background-color: {t['accent_soft']}; color: {t['accent_text']}; "
+            f"font-weight: 600; padding: 1px 4px; }}"
+            f"p {{ margin-top: 4px; margin-bottom: 8px; }}"
+            f"ul {{ margin-top: 4px; margin-bottom: 8px; }}"
+            f"li {{ margin-bottom: 3px; }}"
+            f"hr {{ border: none; border-top: 1px solid {t['border']}; margin: 12px 0; }}"
+            f"code {{ background-color: {code_bg}; padding: 1px 3px; }}"
         )
 
-    def show_help_page(self) -> None:
-        """Open the Help / Troubleshooting page (used by the tray menu)."""
+    def show_help_page(self, topic_id: str | None = None) -> None:
+        """Open the Help / Troubleshooting page, optionally jumping to `topic_id`."""
         self._show_page("Help")
+        if topic_id:
+            self._jump_to_help_topic(topic_id)
 
     def show_page(self, title: str) -> None:
         """Open the page `title` — the one a clicked notification named."""
@@ -3407,10 +3614,21 @@ class SettingsWindow(QDialog):
             if not self._status_probed:
                 self._status_probed = True
                 self._refresh_hw_status()
-        # Check for updates the first time the Updates page is opened.
+        # Check for updates the first time the Updates page is opened (or render
+        # cached startup releases immediately without a redundant fetch).
         if index == self._updates_index and not self._updates_auto_checked:
             self._updates_auto_checked = True
-            self._check_updates()
+            cached = getattr(self.app, "available_releases", None)
+            if cached:
+                checked_at = str(getattr(self.app, "update_checked_at", "") or "")
+                self._apply_release_list(
+                    list(cached),
+                    complete=bool(getattr(self.app, "update_history_complete", True)),
+                    checked_at=checked_at,
+                    notify_app=False,
+                )
+            else:
+                self._check_updates()
 
     def _sync_find_setting_shortcut(self) -> None:
         """Ctrl+F finds a setting on every page but History and Help, whose
@@ -3622,7 +3840,7 @@ class SettingsWindow(QDialog):
                 "Then press “Refresh” next to the list — the new device shows up "
                 "there and “Automatic” picks it, no restart needed."
             )
-        self._sys_audio_hint.setText(" ".join(parts))
+        set_status_feedback(self._sys_audio_hint, " ".join(parts), warning=none_found)
 
     def _refresh_hotkey_error(self) -> None:
         """Show or clear the inline reason under the hotkey field. The modal in
@@ -4072,6 +4290,7 @@ class SettingsWindow(QDialog):
         # unrelated control past the still-disabled Cancel.
         refocus = self.window().focusWidget() is self.a_test_button
         self.a_test_cancel_button.setEnabled(True)
+        self.a_test_cancel_button.setToolTip(_A_CANCEL_ACTIVE_TIP)
         if refocus:
             self.a_test_cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self.a_test_button.setEnabled(False)
@@ -4135,7 +4354,8 @@ class SettingsWindow(QDialog):
         if len(preview) > _A_TEST_PREVIEW_CHARS:
             preview = preview[:_A_TEST_PREVIEW_CHARS].rstrip() + "…"
         self._set_assistant_test_status(
-            f"“{self._assistant_test_name}” works ✓ — the endpoint returned: “{preview}”"
+            f"“{self._assistant_test_name}” works ✓ — the endpoint returned: “{preview}”",
+            success=True,
         )
 
     def _on_assistant_test_failed(self, gen: int, message: str) -> None:
@@ -4146,13 +4366,14 @@ class SettingsWindow(QDialog):
             f"“{self._assistant_test_name}” failed: {message}", error=True
         )
 
-    def _set_assistant_test_status(self, text: str, *, error: bool = False) -> None:
+    def _set_assistant_test_status(
+        self, text: str, *, error: bool = False, success: bool = False
+    ) -> None:
         """Show the assistant test's status and voice it where the focus is:
         on Cancel while the request runs, on Test connection otherwise (both
         hand the focus over, see _test_assistant) — the label below them is
         never read out, as in the microphone test."""
-        self.a_test_status.setText(text)
-        set_status_error(self.a_test_status, error)
+        set_status_feedback(self.a_test_status, text, error=error, success=success)
         self.a_test_button.setAccessibleDescription(text)
         self.a_test_cancel_button.setAccessibleDescription(text if self._assistant_busy else "")
 
@@ -4165,6 +4386,7 @@ class SettingsWindow(QDialog):
         if refocus:
             self.a_test_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self.a_test_cancel_button.setEnabled(False)
+        self.a_test_cancel_button.setToolTip(_A_CANCEL_IDLE_TIP)
         self.a_test_source_combo.setEnabled(True)
 
     # --------------------------------------------------------- diagnostics
@@ -4249,6 +4471,9 @@ class SettingsWindow(QDialog):
             starts[ended].setFocus(Qt.FocusReason.OtherFocusReason)
         # Only the Cancel button next to the running diagnostic is active.
         self.diag_cancel_button.setEnabled(cancel_active)
+        self.diag_cancel_button.setToolTip(
+            _DIAG_CANCEL_ACTIVE_TIP if cancel_active else _DIAG_CANCEL_IDLE_TIP
+        )
         self.mic_cancel_button.setEnabled(busy and kind == "mic")
         # Only the tests that record own the microphone; a model download can
         # run for minutes and must not take dictation away for that long.
@@ -4270,17 +4495,20 @@ class SettingsWindow(QDialog):
         if waiting:
             if label.text() != _DIAG_BUSY_NOTE:
                 label.setProperty("_pre_note_text", label.text())
-                # The note is no failure: stash a result's error style with
-                # its text and put both back together.
-                label.setProperty("_pre_note_error", label.property("role") == "error")
-                label.setText(_DIAG_BUSY_NOTE)
-                set_status_error(label, False)
+                # The note is no failure: stash a result's role with its text
+                # and put both back together.
+                label.setProperty("_pre_note_role", label.property("role") or "hint")
+                set_status_feedback(label, _DIAG_BUSY_NOTE)
         elif label.text() == _DIAG_BUSY_NOTE:
             stashed = label.property("_pre_note_text")
             restored = isinstance(stashed, str) and bool(stashed)
-            label.setText(stashed if restored else idle_text)
-            set_status_error(
-                label, restored and bool(label.property("_pre_note_error"))
+            role = (label.property("_pre_note_role") or "hint") if restored else "hint"
+            set_status_feedback(
+                label,
+                stashed if restored else idle_text,
+                error=role == "error",
+                warning=role == "warning",
+                success=role == "success",
             )
 
     def _begin_diag(self, kind: str) -> tuple[int, threading.Event]:
@@ -4358,14 +4586,15 @@ class SettingsWindow(QDialog):
         if refocus is not None and self.window().focusWidget() is refocus[1]:
             refocus[0].setFocus(Qt.FocusReason.OtherFocusReason)
 
-    def _set_diag_status(self, text: str, *, error: bool = False) -> None:
+    def _set_diag_status(
+        self, text: str, *, error: bool = False, success: bool = False
+    ) -> None:
         """Show a model check / transcription test status and voice it on
         the buttons the focus moves between (start, Cancel while it runs, see
         _set_diag_busy) — the line below them is never read out, as in the
         microphone test. Not for the byte-progress ticks, which fire several
         times a second and would flood a screen reader."""
-        self.diag_status.setText(text)
-        set_status_error(self.diag_status, error)
+        set_status_feedback(self.diag_status, text, error=error, success=success)
         self.model_download_button.setAccessibleDescription(text)
         self.tx_test_button.setAccessibleDescription(text)
         running = self._diag_busy and self._diag_kind in ("model", "tx")
@@ -4456,7 +4685,7 @@ class SettingsWindow(QDialog):
             return
         self._set_diag_busy(False)
         self.diag_progress.setVisible(False)
-        self._set_diag_status(message)
+        self._set_diag_status(message, success=True)
         self._after_model_diagnostic()
 
     def _on_model_failed(self, gen: int, message: str) -> None:
@@ -4529,7 +4758,7 @@ class SettingsWindow(QDialog):
         self._set_diag_busy(False)
         self.diag_progress.setVisible(False)
         if text:
-            self._set_diag_status(f"Transcription works ✓ — result: “{text}”")
+            self._set_diag_status(f"Transcription works ✓ — result: “{text}”", success=True)
         else:
             self._set_diag_status(
                 "No speech detected in the test recording — try the microphone "
@@ -4617,7 +4846,7 @@ class SettingsWindow(QDialog):
     def _on_hotkey_detected(self) -> None:
         if self._hotkey_test is None:
             return
-        self._finish_hotkey_test("Hotkey works ✓ — combination detected.")
+        self._finish_hotkey_test("Hotkey works ✓ — combination detected.", success=True)
 
     def _hotkey_test_timeout(self, generation: int) -> None:
         if self._hotkey_test is None or generation != self._hotkey_test_gen:
@@ -4628,7 +4857,9 @@ class SettingsWindow(QDialog):
             error=True,
         )
 
-    def _finish_hotkey_test(self, message: str, *, error: bool = False) -> None:
+    def _finish_hotkey_test(
+        self, message: str, *, error: bool = False, success: bool = False
+    ) -> None:
         """Stop the temporary test listener, give the global hotkey back to
         the app and show `message` (also used as the cancel path on close)."""
         test, self._hotkey_test = self._hotkey_test, None
@@ -4646,14 +4877,21 @@ class SettingsWindow(QDialog):
         # Only while the focus still sits where Qt put it (as _end_diag_cooldown).
         if refocus is not None and self.window().focusWidget() is refocus[1]:
             refocus[0].setFocus(Qt.FocusReason.OtherFocusReason)
-        self._set_hotkey_test_status(message, error=error)
+        self._set_hotkey_test_status(message, error=error, success=success)
 
-    def _set_hotkey_test_status(self, text: str, *, error: bool = False) -> None:
+    def _set_hotkey_test_status(
+        self, text: str, *, error: bool = False, success: bool = False
+    ) -> None:
         """Show the hotkey test's status and voice it on its button, where
         the focus comes back when the test ends (see _finish_hotkey_test) —
         the label beside it is never read out."""
-        self.hotkey_test_status.setText(text)
-        set_status_error(self.hotkey_test_status, error)
+        set_status_feedback(
+            self.hotkey_test_status,
+            text,
+            error=error,
+            success=success,
+            auto_clear_ms=3000 if success else 0,
+        )
         self.hotkey_test_button.setAccessibleDescription(text)
 
     def _cancel_diagnostics(self) -> None:
@@ -4664,6 +4902,7 @@ class SettingsWindow(QDialog):
         # swapping the exe after the user dismissed the dialog would surprise.
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
+            self._report_progress(None, 0, 0)
         # Same for a running assistant test: its worker would otherwise come
         # back to a status label on a closed page. Detaching costs nothing —
         # nothing was recorded, inserted or written.
@@ -4693,7 +4932,7 @@ class SettingsWindow(QDialog):
         gen = self._hw_gen
         self._set_hw_buttons_enabled(False)
         for label in (self.hw_cuda_label, self.hw_ov_label, self.hw_model_label):
-            label.setText("Checking…")
+            set_status_feedback(label, "Checking…", default_role="")
         snapshot = self._diag_snapshot()
 
         def work():
@@ -4753,9 +4992,19 @@ class SettingsWindow(QDialog):
         # A result from before the backend was recorded (or a synthetic one)
         # falls back to the current selection.
         backend = result.get("backend") or self._selected_backend()
-        self.hw_cuda_label.setText(self._format_cuda_status(result["cuda"], backend))
-        self.hw_ov_label.setText(self._format_openvino_status(result["openvino"]))
-        self.hw_model_label.setText(self._format_model_status(result["model"]))
+        for label, text in (
+            (self.hw_cuda_label, self._format_cuda_status(result["cuda"], backend)),
+            (self.hw_ov_label, self._format_openvino_status(result["openvino"])),
+            (self.hw_model_label, self._format_model_status(result["model"])),
+        ):
+            set_status_feedback(
+                label,
+                text,
+                success=text.startswith("✓"),
+                warning=text.startswith("⚠"),
+                error=text.startswith("✗"),
+                default_role="",
+            )
         self._refresh_runtime_status()
         self._refresh_autoconfig_targets(result)
         if self._autoconfig_pending:
@@ -5087,13 +5336,135 @@ class SettingsWindow(QDialog):
     def _build_updates(self, title: str) -> QWidget:
         page, layout = self._page(title)
 
+        # Prominent top status & action banner: headline, primary action button,
+        # co-located progress/cancel, and <= 5 concise release bullets with an
+        # expandable full release notes view.
+        banner = QFrame()
+        banner.setObjectName("updateBanner")
+        self._update_banner = banner
+        bv = QVBoxLayout(banner)
+        bv.setContentsMargins(14, 12, 14, 12)
+        bv.setSpacing(8)
+
+        banner_top = QHBoxLayout()
+        banner_top.setSpacing(12)
+        banner_text = QVBoxLayout()
+        banner_text.setSpacing(2)
+        self.update_banner_title = QLabel("Check for updates")
+        self.update_banner_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.update_banner_title.setStyleSheet("font-size: 11pt; font-weight: 700;")
+        elastic_label(self.update_banner_title)
+        banner_text.addWidget(self.update_banner_title)
+        self.update_status = self._hint("Not checked yet.", elastic=True, selectable=True)
+        self.update_status.setTextFormat(Qt.TextFormat.PlainText)
+        banner_text.addWidget(self.update_status)
+        banner_top.addLayout(banner_text, 1)
+
+        action_col = QVBoxLayout()
+        action_col.setSpacing(4)
+        action_col.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.update_button = QPushButton("Install selected…")
+        self.update_button.setProperty("accent", True)
+        self.update_button.setAutoDefault(False)
+        self._disable_install_button(_INSTALL_DISABLED_TIP)
+        self.update_button.clicked.connect(self._install_selected_update)
+        action_col.addWidget(self.update_button, 0, Qt.AlignmentFlag.AlignRight)
+        self._update_platform_note = self._hint(
+            "In-app updates apply to the Windows .exe build.", elastic=True
+        )
+        self._update_platform_note.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self._update_platform_note.setVisible(False)
+        action_col.addWidget(self._update_platform_note)
+        banner_top.addLayout(action_col)
+        bv.addLayout(banner_top)
+
+        # Co-located download progress bar and Cancel button inside the top banner.
+        progress_row = QWidget()
+        pr = QHBoxLayout(progress_row)
+        pr.setContentsMargins(0, 0, 0, 0)
+        pr.setSpacing(8)
+        self.update_progress = QProgressBar()
+        self.update_progress.setTextVisible(False)
+        self.update_progress.setAccessibleName("Update download progress")
+        self.update_progress.setToolTip("Download progress for the selected application update.")
+        self.update_progress.setVisible(False)
+        pr.addWidget(self.update_progress, 1)
+        self.update_cancel_button = QPushButton("Cancel download")
+        self.update_cancel_button.setAutoDefault(False)
+        self.update_cancel_button.setVisible(False)
+        self.update_cancel_button.setToolTip(
+            "Stop the running download — nothing is installed, the partial "
+            "file is deleted."
+        )
+        self.update_cancel_button.clicked.connect(self._cancel_update_download)
+        pr.addWidget(self.update_cancel_button)
+        bv.addWidget(progress_row)
+
+        # Concise <= 5 changelog bullets + toggle to expand full release notes.
+        self._update_highlights_box = QWidget()
+        hv = QVBoxLayout(self._update_highlights_box)
+        hv.setContentsMargins(0, 2, 0, 0)
+        hv.setSpacing(4)
+        self._update_bullets_label = QLabel("")
+        self._update_bullets_label.setTextFormat(Qt.TextFormat.RichText)
+        self._update_bullets_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        elastic_label(self._update_bullets_label)
+        hv.addWidget(self._update_bullets_label)
+
+        notes_row = QHBoxLayout()
+        notes_row.setContentsMargins(0, 0, 0, 0)
+        self.update_notes_toggle = QPushButton("Show full release notes")
+        self.update_notes_toggle.setProperty("link", True)
+        self.update_notes_toggle.setAutoDefault(False)
+        self.update_notes_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_notes_toggle.setToolTip(
+            "Expand or collapse the complete GitHub release notes for the selected version."
+        )
+        self.update_notes_toggle.clicked.connect(self._toggle_update_notes)
+        notes_row.addWidget(self.update_notes_toggle)
+        notes_row.addStretch(1)
+        hv.addLayout(notes_row)
+
+        self.update_changelog = QTextBrowser()
+        self.update_changelog.setAccessibleName("Changelog of the selected release")
+        self.update_changelog.setToolTip("Full release notes for the selected version.")
+        # NOT setOpenExternalLinks(True): that hands every non-local URL to
+        # QDesktopServices, i.e. to the OS handler for whatever scheme it
+        # carries — and the changelog body is whatever the releases API
+        # returned, the same response updater.release_page_url() already
+        # refuses to trust blindly. Links are opened by _open_changelog_link
+        # instead, which only lets http(s) through.
+        self.update_changelog.setOpenExternalLinks(False)
+        self.update_changelog.setOpenLinks(False)
+        self.update_changelog.anchorClicked.connect(self._open_changelog_link)
+        self.update_changelog.setMinimumHeight(text_rows_height(self.update_changelog, 8))
+        self.update_changelog.setVisible(False)
+        hv.addWidget(self.update_changelog)
+        self._update_highlights_box.setVisible(False)
+        bv.addWidget(self._update_highlights_box)
+        layout.addWidget(banner)
+
         card, form = self._card("This version")
+        ver_row = QWidget()
+        vh = QHBoxLayout(ver_row)
+        vh.setContentsMargins(0, 0, 0, 0)
+        vh.setSpacing(10)
         self.update_current_label = QLabel(__version__)
         # Selectable like the footer's version label, for the same bug report.
         self.update_current_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        form.addRow("Installed:", self.update_current_label)
+        vh.addWidget(self.update_current_label)
+        vh.addStretch(1)
+        self.update_check_button = QPushButton(_CHECK_LABEL)
+        self.update_check_button.setAutoDefault(False)
+        self._pin_width(self.update_check_button, _CHECK_LABEL, _CHECKING_LABEL)
+        self.update_check_button.setToolTip("Fetch the latest releases from GitHub now.")
+        self.update_check_button.clicked.connect(self._check_updates)
+        vh.addWidget(self.update_check_button)
+        form.addRow("Installed:", ver_row)
         self.chk_update_on_start = self._checkbox(
             "Check for updates on startup",
             self.cfg["update_check_on_start"],
@@ -5106,18 +5477,13 @@ class SettingsWindow(QDialog):
             "Also offer pre-release (beta) builds, not just stable releases.",
         )
         form.addRow("", self.chk_prereleases)
-        self.update_check_button = QPushButton(_CHECK_LABEL)
-        self.update_check_button.setAutoDefault(False)
-        self._pin_width(self.update_check_button, _CHECK_LABEL, _CHECKING_LABEL)
-        self.update_check_button.setToolTip("Fetch the latest releases from GitHub now.")
-        self.update_check_button.clicked.connect(self._check_updates)
-        form.addRow("", self.update_check_button)
         layout.addWidget(card)
 
-        self.update_status = self._hint("Not checked yet.", elastic=True, selectable=True)
-        layout.addWidget(self.update_status)
-
+        history_box = QGroupBox("Release history")
+        hbv = QVBoxLayout(history_box)
+        hbv.setSpacing(8)
         self.update_list = QListWidget()
+        self.update_list.setObjectName("update_list")
         self.update_list.setAccessibleName("Release history")
         self.update_list.setMaximumHeight(text_rows_height(self.update_list, 7))
         self.update_list.currentRowChanged.connect(self._on_release_selected)
@@ -5127,7 +5493,7 @@ class SettingsWindow(QDialog):
             "changelog — you can jump straight to any newer release, skipping the ones "
             "in between."
         )
-        layout.addWidget(self.update_list)
+        hbv.addWidget(self.update_list)
 
         more = QHBoxLayout()
         self.update_more_hint = self._hint("")
@@ -5136,46 +5502,39 @@ class SettingsWindow(QDialog):
         self.update_more_button.setAutoDefault(False)
         self.update_more_button.clicked.connect(self._show_more_releases)
         more.addWidget(self.update_more_button)
-        layout.addLayout(more)
+        hbv.addLayout(more)
         self._sync_release_more()
-
-        self.update_changelog = QTextBrowser()
-        self.update_changelog.setAccessibleName("Changelog of the selected release")
-        # NOT setOpenExternalLinks(True): that hands every non-local URL to
-        # QDesktopServices, i.e. to the OS handler for whatever scheme it
-        # carries — and the changelog body is whatever the releases API
-        # returned, the same response updater.release_page_url() already
-        # refuses to trust blindly. Links are opened by _open_changelog_link
-        # instead, which only lets http(s) through.
-        self.update_changelog.setOpenExternalLinks(False)
-        self.update_changelog.setOpenLinks(False)
-        self.update_changelog.anchorClicked.connect(self._open_changelog_link)
-        layout.addWidget(self.update_changelog, 1)
-
-        self.update_progress = QProgressBar()
-        self.update_progress.setAccessibleName("Update download progress")
-        self.update_progress.setVisible(False)
-        layout.addWidget(self.update_progress)
-
-        actions = QHBoxLayout()
-        actions.addStretch(1)
-        self.update_cancel_button = QPushButton("Cancel download")
-        self.update_cancel_button.setAutoDefault(False)
-        self.update_cancel_button.setVisible(False)
-        self.update_cancel_button.setToolTip(
-            "Stop the running download — nothing is installed, the partial "
-            "file is deleted."
-        )
-        self.update_cancel_button.clicked.connect(self._cancel_update_download)
-        actions.addWidget(self.update_cancel_button)
-        self.update_button = QPushButton("Install selected…")
-        self.update_button.setProperty("accent", True)
-        self.update_button.setAutoDefault(False)
-        self._disable_install_button(_INSTALL_DISABLED_TIP)
-        self.update_button.clicked.connect(self._install_selected_update)
-        actions.addWidget(self.update_button)
-        layout.addLayout(actions)
+        layout.addWidget(history_box)
+        layout.addStretch(1)
         return page
+
+    def _toggle_update_notes(self) -> None:
+        showing = self.update_changelog.isHidden()
+        self.update_changelog.setVisible(showing)
+        self.update_notes_toggle.setText(
+            "Hide full release notes" if showing else "Show full release notes"
+        )
+
+    def _set_update_banner_headline(self, text: str, *, error: bool = False) -> None:
+        set_status_feedback(self.update_banner_title, text, error=error, default_role="")
+
+    def _render_update_bullets(self, release) -> None:
+        """Render up to 5 concise release highlights in the top banner."""
+        import html as _html
+
+        from . import changelog
+
+        bullets = changelog.extract_release_bullets(release.body or "", limit=5)
+        if bullets:
+            items = "".join(f"<li>{_html.escape(item, quote=True)}</li>" for item in bullets)
+            self._update_bullets_label.setText(
+                f"<ul style='margin:2px 0 2px 16px;padding:0;'>{items}</ul>"
+            )
+            self._update_bullets_label.setVisible(True)
+        else:
+            self._update_bullets_label.setText("")
+            self._update_bullets_label.setVisible(False)
+        self._update_highlights_box.setVisible(True)
 
     def show_updates_page(self) -> None:
         """Open the Updates page and start a fresh check (used by the tray)."""
@@ -5187,6 +5546,19 @@ class SettingsWindow(QDialog):
         if self._update_busy:
             return
         self._update_busy = True
+        # Snapshot the existing release history so a failed re-check restores it
+        # instead of leaving the page blank.
+        if self._releases:
+            self._prev_releases_snapshot = (
+                list(self._releases),
+                self._releases_complete,
+                self._releases_newer_count,
+                self._release_installed_row,
+                self._releases_listed,
+                self.update_list.currentRow(),
+            )
+        else:
+            self._prev_releases_snapshot = None
         # Opening the page starts this check automatically, so the buttons are
         # dead for the length of a GitHub round trip exactly when the user
         # reaches for them. The greyed-out styling says "not now"; the label
@@ -5196,6 +5568,7 @@ class SettingsWindow(QDialog):
         self._reset_releases()
         self._disable_install_button(_INSTALL_CHECKING_TIP)
         self.update_changelog.clear()
+        self._set_update_banner_headline("Checking for updates…")
         self._set_update_status("Checking for updates…")
         include_pre = self.chk_prereleases.isChecked()
 
@@ -5214,37 +5587,86 @@ class SettingsWindow(QDialog):
 
         threading.Thread(target=work, name="update-check", daemon=True).start()
 
-    def _on_update_check_done(self, releases: list, complete: bool = True) -> None:
+    def _apply_release_list(
+        self,
+        releases: list,
+        *,
+        complete: bool = True,
+        checked_at: str = "",
+        notify_app: bool = True,
+    ) -> None:
+        """Render `releases` into the Updates view and sync the sidebar badge."""
         from . import updater
 
-        self._update_busy = False
-        self._end_update_check()
+        stamp = checked_at or time.strftime("%H:%M")
         self._reset_releases()
         # Newest first (fetch_releases sorts), so the newer ones lead the list.
-        self._releases = releases
+        self._releases = list(releases)
         self._releases_complete = complete
-        newer = len(updater.newer_releases(releases))
+        newer_list = updater.newer_releases(self._releases)
+        newer = len(newer_list)
         self._releases_newer_count = newer
-        self._release_installed_row = updater.installed_release_index(releases)
-        if newer:
+        self._release_installed_row = updater.installed_release_index(self._releases)
+        latest_newer = newer_list[0] if newer_list else None
+        if newer and latest_newer is not None:
             verdict = f"{newer} newer release{'s' if newer != 1 else ''} available."
+            tag = latest_newer.tag or latest_newer.title
+            size = updater.format_size(latest_newer.asset_size)
+            headline = f"Update available: {tag}" + (f" ({size})" if size else "")
+            self._set_update_banner_headline(headline)
         else:
             verdict = "You're on the latest version."
+            self._set_update_banner_headline("Up to date")
         # The verdict stays on the page for as long as the window is open — a
         # window left open since the morning still said "latest version" in
         # the afternoon with nothing to tell it was hours old. Local wall
         # clock, the minute the answer arrived.
-        self._set_update_status(f"{verdict} Checked at {time.strftime('%H:%M')}.")
+        self._set_update_status(f"{verdict} Checked at {stamp}.")
+        # Sync sidebar badge and App cached state.
+        row = self._nav_row.get("Updates")
+        if row is not None:
+            item = self.nav.item(row)
+            if item is not None:
+                if latest_newer is not None:
+                    tag = latest_newer.tag or latest_newer.title
+                    item.setText("Updates  •")
+                    item.setToolTip(f"Update available: {tag}")
+                else:
+                    item.setText("Updates")
+                    item.setToolTip("")
+        if notify_app:
+            record = getattr(self.app, "record_update_check", None)
+            if callable(record):
+                self._recording_update_check = True
+                try:
+                    record(list(self._releases), stamp)
+                except Exception:
+                    log.debug("could not record update check on App", exc_info=True)
+                finally:
+                    self._recording_update_check = False
         # Every check starts over at the default window.
-        self._list_releases(updater.release_history_rows(len(releases), newer))
-        if not releases:
+        self._list_releases(updater.release_history_rows(len(self._releases), newer))
+        if not self._releases:
             self.update_changelog.clear()
+            self._update_highlights_box.setVisible(False)
+            self._update_platform_note.setVisible(False)
             self._disable_install_button("You're on the latest version — there is nothing to install.")
             return
         # Row 0 is the latest newer release — or, with nothing newer, the
         # running build (when the list carries it), so its changelog is on
         # screen straight away.
         self.update_list.setCurrentRow(0)
+
+    def _on_update_check_done(self, releases: list, complete: bool = True) -> None:
+        self._update_busy = False
+        self._prev_releases_snapshot = None
+        self._end_update_check()
+        self._apply_release_list(
+            releases,
+            complete=complete,
+            checked_at=time.strftime("%H:%M"),
+            notify_app=True,
+        )
 
     def _reset_releases(self) -> None:
         """Empty the release history — before a check, and before its result."""
@@ -5254,6 +5676,8 @@ class SettingsWindow(QDialog):
         self._release_installed_row = None
         self._releases_listed = 0
         self.update_list.clear()  # selects row -1: clears the changelog, greys the button
+        self._update_highlights_box.setVisible(False)
+        self._update_platform_note.setVisible(False)
         self._sync_release_more()
 
     def _list_releases(self, rows: int) -> None:
@@ -5345,7 +5769,25 @@ class SettingsWindow(QDialog):
     def _on_update_check_failed(self, message: str) -> None:
         self._update_busy = False
         self._end_update_check()
-        self._disable_install_button("The update check failed — run “Check now” again.")
+        # Preserve the previously loaded release list on re-check failure so
+        # transient network errors never blank out already-fetched history.
+        snapshot, self._prev_releases_snapshot = self._prev_releases_snapshot, None
+        if snapshot is not None:
+            releases, complete, newer, installed_row, listed, prev_row = snapshot
+            self._releases = releases
+            self._releases_complete = complete
+            self._releases_newer_count = newer
+            self._release_installed_row = installed_row
+            self._releases_listed = 0
+            self.update_list.clear()
+            self._list_releases(min(listed, len(releases)))
+            if 0 <= prev_row < self.update_list.count():
+                self.update_list.setCurrentRow(prev_row)
+            elif self.update_list.count():
+                self.update_list.setCurrentRow(0)
+        else:
+            self._disable_install_button("The update check failed — run “Check now” again.")
+        self._set_update_banner_headline("Update check failed", error=True)
         # Stamped like the verdict: a failure left on screen from a network
         # hiccup hours ago otherwise reads as the current state of the check.
         # The time leads, because the message's own punctuation varies.
@@ -5387,11 +5829,14 @@ class SettingsWindow(QDialog):
     def _on_release_selected(self, row: int) -> None:
         # Any row shows its changelog — the installed and older ones included.
         if 0 <= row < len(self._releases):
+            release = self._releases[row]
             self.update_changelog.setMarkdown(
-                self._releases[row].body or "_No changelog provided._"
+                release.body or "_No changelog provided._"
             )
+            self._render_update_bullets(release)
         else:
             self.update_changelog.clear()
+            self._update_highlights_box.setVisible(False)
         self._sync_install_button(row)
 
     def _sync_install_button(self, row: int) -> None:
@@ -5400,6 +5845,7 @@ class SettingsWindow(QDialog):
         Only a newer release is offered; the running build and older ones are
         in the list for their changelogs.
         """
+        self._update_platform_note.setVisible(False)
         if not 0 <= row < len(self._releases):
             self._disable_install_button(_INSTALL_DISABLED_TIP)
             return
@@ -5415,14 +5861,18 @@ class SettingsWindow(QDialog):
             self._disable_install_button(_INSTALL_OLDER_TIP)
             return
         release = self._releases[row]
+        tag = release.tag or release.title
         from . import updater
 
         if updater.can_self_update() and release.asset_url:
             self.update_button.setText("Download && install…")
-            self.update_button.setToolTip("Download this version and restart to apply it.")
+            self.update_button.setAccessibleName(f"Update to {tag}")
+            self.update_button.setToolTip(f"Download {tag} and restart to install it.")
         else:
             self.update_button.setText("Open release page")
+            self.update_button.setAccessibleName(f"Open release page for {tag}")
             self.update_button.setToolTip("Open this release on GitHub to download it manually.")
+            self._update_platform_note.setVisible(True)
         self.update_button.setEnabled(True)
 
     def _open_repo(self) -> None:
@@ -5455,8 +5905,7 @@ class SettingsWindow(QDialog):
         if not opened:
             # The URL itself stays in the tooltip; a full URL here would
             # stretch the footer and push the action buttons around.
-            self.footer_status.setText("Could not open your browser")
-            self._footer_status_timer.start()
+            set_status_feedback(self.footer_status, "Could not open your browser", error=True)
         return opened
 
     def _open_project_url(self, url: str, what: str) -> None:
@@ -5534,12 +5983,33 @@ class SettingsWindow(QDialog):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
+        # Installing restarts the app via force_close(), so ask about unsaved
+        # settings changes now rather than silently dropping them on restart.
+        if self._is_dirty():
+            box = QMessageBox(self)
+            box.setWindowTitle(APP_NAME)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setText("You have unsaved settings changes.")
+            box.setInformativeText("Save them before updating, or discard them?")
+            box.setStandardButtons(
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel
+            )
+            box.setDefaultButton(QMessageBox.StandardButton.Save)
+            choice = box.exec()
+            if choice == QMessageBox.StandardButton.Save:
+                if not self._apply_values():
+                    return
+            elif choice != QMessageBox.StandardButton.Discard:
+                return
         self._start_update_download(release)
 
     def _start_update_download(self, release) -> None:
         if self._update_busy:
             return
         self._update_busy = True
+        self._update_downloading = True
         cancel = threading.Event()
         self._update_cancel_event = cancel
         self._disable_install_button(_INSTALL_BUSY_TIP)
@@ -5552,6 +6022,7 @@ class SettingsWindow(QDialog):
         # Named once here so every progress line can repeat which version is
         # being fetched without re-reading the (selectable) release list.
         self._update_download_label = release.tag or release.title
+        self._set_update_banner_headline(f"Downloading {self._update_download_label}…")
         self._set_update_status(f"Downloading {self._update_download_label}…")
         from . import updater
 
@@ -5574,6 +6045,7 @@ class SettingsWindow(QDialog):
                     raise updater.DownloadCancelled()
                 # Still on the worker thread: hashing a ~200 MB exe must not
                 # block the UI, and a bad file must never reach the swap.
+                self._usig.verifying.emit()
                 updater.verify_download(dest, release.asset_size, release.asset_digest)
                 self._usig.downloaded.emit(str(dest))
             except updater.DownloadCancelled:
@@ -5593,9 +6065,17 @@ class SettingsWindow(QDialog):
 
         threading.Thread(target=work, name="update-download", daemon=True).start()
 
+    def _on_update_verifying(self) -> None:
+        if not self._update_downloading:
+            return
+        self.update_progress.setRange(0, 0)
+        self._set_update_banner_headline("Verifying download…")
+        self._set_update_status(f"Verifying {self._update_download_label}…")
+
     def _cancel_update_download(self) -> None:
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
+            self._report_progress(None, 0, 0)
         # Feedback right away; the worker confirms via download_cancelled.
         self.update_cancel_button.setEnabled(False)
         self._set_update_status("Cancelling download…")
@@ -5656,6 +6136,7 @@ class SettingsWindow(QDialog):
             self._on_update_download_cancelled()
             return
         self._update_busy = False
+        self._update_downloading = False
         self._report_progress(None, 0, 0)  # the icon's download display is done
         self.update_cancel_button.setVisible(False)
         self.update_progress.setRange(0, 100)
@@ -5667,6 +6148,7 @@ class SettingsWindow(QDialog):
             log.exception("could not apply update")
             self._end_update_download(f"Could not apply update: {exc}", error=True)
             return
+        self._set_update_banner_headline("Restarting to install…")
         self._set_update_status("Update downloaded — restarting…")
         # Quit so the detached swapper can replace the (now unlocked) exe.
         self.app.post("quit")
@@ -5683,12 +6165,21 @@ class SettingsWindow(QDialog):
         """
         self._report_progress(None, 0, 0)  # …including the floating icon
         self._update_busy = False
+        self._update_downloading = False
         self.update_cancel_button.setVisible(False)
         self.update_progress.setVisible(False)
         self.update_check_button.setEnabled(True)
         # Back to whatever the selected row offers: the list stays usable
         # during a download, and an older row picked meanwhile installs nothing.
         self._sync_install_button(self.update_list.currentRow())
+        if error:
+            self._set_update_banner_headline("Update failed", error=True)
+        elif self._releases_newer_count and self._releases:
+            latest = self._releases[0]
+            tag = latest.tag or latest.title
+            self._set_update_banner_headline(f"Update available: {tag}")
+        else:
+            self._set_update_banner_headline("Check for updates")
         self._set_update_status(status, error=error)
 
     def _on_update_download_failed(self, message: str) -> None:
@@ -5859,6 +6350,7 @@ class SettingsWindow(QDialog):
         stamp = entry_timestamp(entry)
         which = f"from {stamp}" if stamp else "in this row"
         row = QGroupBox()
+        row.setProperty("compact", True)
         rv = QVBoxLayout(row)
         rv.setContentsMargins(10, 6, 10, 8)
         rv.setSpacing(2)
@@ -6008,6 +6500,7 @@ class SettingsWindow(QDialog):
         # a non-string would raise inside QLabel — mirrors HomePage._recent_row.
         text = str(entry.get("text", ""))
         row = QGroupBox()
+        row.setProperty("compact", True)
         rv = QVBoxLayout(row)
         rv.setContentsMargins(10, 6, 10, 8)
         rv.setSpacing(2)
@@ -7350,6 +7843,19 @@ class SettingsWindow(QDialog):
         self._download_model()
         return True
 
+    def _confirm_abort_update_download(self) -> bool:
+        """Ask before cancelling an active update download on window close."""
+        if self._force_close or not self._update_downloading:
+            return True
+        confirm = QMessageBox.question(
+            self,
+            APP_NAME,
+            "A download is still in progress. Cancel the download and close?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return confirm == QMessageBox.StandardButton.Yes
+
     def _save(self) -> None:
         if not self._apply_values():
             return
@@ -7358,11 +7864,21 @@ class SettingsWindow(QDialog):
         # a diagnostic that was already running must not block Save.
         if self._offered_download:
             return
+        if not self._confirm_abort_update_download():
+            return
         self.accept()
+
+    def _is_dirty(self) -> bool:
+        """Whether any setting in the window differs from the saved snapshot."""
+        return self._collect() != self._saved_snapshot
 
     def _apply(self) -> None:
         if self._apply_values():
-            self.footer_status.setText("Settings applied ✓")
+            set_status_feedback(
+                self.footer_status,
+                "Settings applied ✓",
+                success=True,
+            )
             self._footer_status_timer.start()
 
     def force_close(self) -> None:
@@ -7415,9 +7931,11 @@ class SettingsWindow(QDialog):
             self.resize(self.width(), max_h)
 
     def reject(self) -> None:
-        """Cancel / Esc / the window's close button: confirm before silently
-        discarding edits — Save validates and closes, Discard drops them."""
-        if not self._force_close and self._collect() != self._saved_snapshot:
+        """Cancel / Esc / the window's close button: confirm before aborting an
+        active update download or silently discarding edits."""
+        if not self._confirm_abort_update_download():
+            return
+        if not self._force_close and self._is_dirty():
             box = QMessageBox(self)
             box.setWindowTitle(APP_NAME)
             box.setIcon(QMessageBox.Icon.Warning)

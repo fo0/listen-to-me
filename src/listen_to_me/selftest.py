@@ -19105,6 +19105,286 @@ def _home_stat_cards_are_buttons():
     return ring_note
 
 
+def _hero_and_icon_contrast():
+    """Hero hint text and light-mode microphone icons meet WCAG contrast, and
+    the system-audio badge alters the rendered icon (#471)."""
+    from listen_to_me import icons, theme
+
+    hero_hint = "#eef1ff"
+    assert hero_hint in theme._qss(theme._LIGHT), "heroHint colour missing from stylesheet"
+    for stop_name, stop_color in (("HERO_START", theme.HERO_START), ("HERO_END", theme.HERO_END)):
+        ratio = _contrast(hero_hint, stop_color)
+        assert ratio >= 4.5, f"heroHint vs {stop_name} ({stop_color}): {ratio:.2f}:1"
+
+    light_sidebar = theme._LIGHT["sidebar"]
+    light_taskbar = "#f3f3f3"
+    assert light_sidebar == "#eceff5", light_sidebar
+    for state in ("idle", "app", "processing"):
+        img = icons.mic_image(state, size=64, light_bg=True)
+        r, g, b, a = img.getpixel((32, 22))
+        assert a == 255, f"expected opaque mic capsule for {state!r}, got alpha={a}"
+        rendered = f"#{r:02x}{g:02x}{b:02x}"
+        for surface_name, surface in (("light sidebar", light_sidebar), ("light taskbar", light_taskbar)):
+            ratio = _contrast(rendered, surface)
+            assert ratio >= 3.0, f"mic_image({state!r}, light_bg=True) {rendered} vs {surface_name}: {ratio:.2f}:1"
+
+    for light_bg in (False, True):
+        plain = icons.mic_image("recording", size=64, light_bg=light_bg)
+        badged = icons.mic_image("recording", size=64, light_bg=light_bg, badge="system")
+        assert badged.tobytes() != plain.tobytes(), f"system badge did not change pixels (light_bg={light_bg})"
+
+
+def _bundled_changelog_parser():
+    """Bundled CHANGELOG.md parses cleanly, strips release boilerplate, caps
+    summaries at 5 items, and escapes HTML in rendered output (#471)."""
+    from listen_to_me import changelog
+
+    text = changelog.changelog_text()
+    assert text.strip(), "bundled CHANGELOG.md is empty or missing"
+
+    sections = changelog.parse_changelog()
+    assert sections and any(s.entries for s in sections), "parse_changelog() found no entries"
+
+    heading, highlights = changelog.latest_highlights(limit=5)
+    assert heading, "latest_highlights() returned an empty heading"
+    assert 1 <= len(highlights) <= 5, len(highlights)
+
+    release_body = "\n".join(
+        [
+            "Portable single-file Windows build — download `ListenToMe-v9.9.9.exe`, "
+            "lives in the system tray; no installation required.",
+            "> Windows SmartScreen may warn on first run — click More info → Run anyway.",
+            "",
+            "### Changes",
+            "- **Feature one** — crisp details (1234567)",
+            "- **Feature two** — second item (89abcdef)",
+            "- **Feature three** — third item",
+            "- **Feature four** — fourth item",
+            "- **Feature five** — fifth item",
+            "- **Feature six** — sixth item should be capped",
+            "- **Feature seven** — seventh item should be capped",
+        ]
+    )
+    bullets = changelog.extract_release_bullets(release_body, limit=5)
+    assert len(bullets) == 5, bullets
+    joined = " ".join(bullets).lower()
+    assert "smartscreen" not in joined and "portable single-file" not in joined, bullets
+    assert "run anyway" not in joined and "1234567" not in joined, bullets
+
+    unsafe = [
+        changelog.ChangelogSection(
+            version="v1.0.0 <script>alert(1)</script>",
+            date="2026-12-07",
+            entries=(
+                changelog.ChangelogEntry(
+                    category="Added <script>x</script>",
+                    title="Safe <script>title</script>",
+                    detail="Detail <script>body</script>",
+                ),
+            ),
+        )
+    ]
+    rendered = changelog.changelog_html(unsafe)
+    assert "<script>" not in rendered.lower(), rendered
+    assert "&lt;script&gt;" in rendered, rendered
+
+
+def _info_button_and_hotkey_dialog():
+    """InfoButton is keyboard-focusable with accessibility metadata and clean
+    recolor(); HotkeyCaptureDialog wraps its display, has >= 400 px width, and
+    explains its disabled OK button via tooltip (#471)."""
+    from PySide6.QtCore import Qt
+
+    from listen_to_me import theme, widgets
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+
+    btn = widgets.InfoButton("Explains this setting.", accessible_name="About sample option")
+    try:
+        assert btn.focusPolicy() != Qt.FocusPolicy.NoFocus, btn.focusPolicy()
+        assert btn.accessibleName() == "About sample option", btn.accessibleName()
+        assert btn.accessibleDescription() == "Explains this setting.", btn.accessibleDescription()
+        assert btn.toolTip() == "Explains this setting.", btn.toolTip()
+        btn.recolor()
+        assert not btn.icon().isNull(), "InfoButton icon is null after recolor()"
+    finally:
+        _delete_now(app, btn)
+
+    dlg = widgets.HotkeyCaptureDialog()
+    try:
+        assert dlg._display.wordWrap() is True, "HotkeyCaptureDialog._display is not word-wrapped"
+        assert dlg.minimumWidth() >= 400, dlg.minimumWidth()
+        assert not dlg._ok_button.isEnabled(), "OK button should start disabled"
+        assert dlg._ok_button.toolTip().strip(), "disabled OK button has no tooltip"
+    finally:
+        _delete_now(app, dlg)
+
+
+def _settings_search_popup_and_disambiguation():
+    """SettingsSearch widens its completer popup to >= 400 px and disambiguates
+    duplicate labels on the same page so neither Audio max-length setting is
+    dropped (#471)."""
+    from listen_to_me import theme
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            popup = window.settings_search.completer.popup()
+            assert popup.minimumWidth() >= 400, popup.minimumWidth()
+
+            window.settings_search.refresh()
+            audio_max = [
+                key
+                for key in window.settings_search._index
+                if "Max recording length (s)" in key and key.endswith("Audio")
+            ]
+            assert len(audio_max) == 2, f"expected 2 Audio max-length entries, got {audio_max}"
+            lowered = [k.lower() for k in audio_max]
+            assert any("microphone" in k for k in lowered), audio_max
+            assert any("system audio" in k for k in lowered), audio_max
+            targets = {window.settings_search._index[k][1] for k in audio_max}
+            assert len(targets) == 2, "duplicate Audio max-length entries point to the same widget"
+        finally:
+            _delete_now(app, window)
+
+
+def _home_whats_new_and_persistent_update_state():
+    """Home What's New dialog, processing-state cancel button, and
+    App.record_update_check() propagation across app, tray, sidebar badge,
+    Home alert bar, and Updates banner without a network call (#471)."""
+    from PySide6.QtWidgets import QLabel
+
+    from listen_to_me import theme, tray as tray_module, updater
+    from listen_to_me.app import App
+    from listen_to_me.home_page import WhatsNewDialog
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.available_update = None
+        stub.available_releases = []
+        stub.update_checked_at = ""
+        stub.tray = None
+        stub._settings_window = None
+        stub.record_update_check = App.record_update_check.__get__(stub, type(stub))
+
+        tray = tray_module.Tray(stub)
+        tray.start()
+        stub.tray = tray
+        window = SettingsWindow(stub)
+        stub._settings_window = window
+        try:
+            home = window.home
+            assert home.whats_new_button is not None and home.whats_new_button.text().strip()
+
+            dlg = WhatsNewDialog(window)
+            try:
+                bullets = [
+                    lbl for lbl in dlg.findChildren(QLabel) if lbl.text().startswith("• ")
+                ]
+                assert 1 <= len(bullets) <= 5, len(bullets)
+            finally:
+                _delete_now(app, dlg)
+
+            home.set_state("processing")
+            assert not home.cancel_button.isHidden(), "cancel_button hidden during processing"
+            assert home.cancel_button.text() == "Don't insert", home.cancel_button.text()
+            home.set_state("idle")
+            assert home.cancel_button.isHidden(), "cancel_button should hide when idle"
+
+            release = updater.Release(
+                tag="v99.0.0",
+                name="v99.0.0",
+                body="- Faster local transcription\n- Higher contrast light icons",
+                published_at="2026-12-07T00:00:00Z",
+                html_url="https://github.com/fo0/listen-to-me/releases/tag/v99.0.0",
+                prerelease=False,
+                asset_url="https://github.com/fo0/listen-to-me/releases/download/v99.0.0/ListenToMe-v99.0.0.exe",
+                asset_name="ListenToMe-v99.0.0.exe",
+                asset_size=123_456,
+            )
+            stub.record_update_check([release], checked_at="12:34")
+
+            assert stub.available_update is release, stub.available_update
+            assert tray._act_updates is not None
+            assert tray._act_updates.text().startswith("Update available (v99.0.0)"), (
+                tray._act_updates.text()
+            )
+            nav_item = window.nav.item(window._nav_row["Updates"])
+            assert nav_item is not None and "•" in nav_item.text(), nav_item.text()
+            assert "v99.0.0" in nav_item.toolTip(), nav_item.toolTip()
+            assert not home._alert_bar.isHidden(), "Home alert bar stayed hidden"
+            assert home._alert_action.text() == "Review && update", home._alert_action.text()
+            assert "v99.0.0" in home._alert_label.text(), home._alert_label.text()
+            assert window._updates_auto_checked is True, "Updates page would re-query network"
+            assert "v99.0.0" in window.update_banner_title.text(), window.update_banner_title.text()
+        finally:
+            _delete_now(app, window)
+            tray.stop()
+
+
+def _help_categorization_and_deep_linking():
+    """Help topics cover all 4 categories (>= 18 topics), the Help browser has
+    no noisy tooltip, and show_help_page('system-audio') switches to Help and
+    syncs help_topic_combo (#471)."""
+    from listen_to_me import help_content, theme
+    from listen_to_me.settings_ui import SettingsWindow
+
+    choices = help_content.help_topic_choices()
+    assert len(choices) >= 18, len(choices)
+    categories = {label.split(": ", 1)[0] for _topic_id, label in choices}
+    expected = {"Quick Reference", "Engines & Hardware", "Features", "Troubleshooting"}
+    assert expected <= categories, f"missing help categories: {expected - categories}"
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            assert window._help_browser.toolTip() == "", window._help_browser.toolTip()
+            window.show_help_page("system-audio")
+            assert window.nav.currentRow() == window._nav_row["Help"], window.nav.currentRow()
+            assert window.help_topic_combo.currentData() == "system-audio", (
+                window.help_topic_combo.currentData()
+            )
+        finally:
+            _delete_now(app, window)
+
+
+def _overlay_live_preview_line_cap():
+    """Overlay.show_live() caps a 40-line live input so the bubble stays
+    within the screen's available height (#471)."""
+    from listen_to_me.overlay import Overlay, _LIVE_MAX_LINES
+
+    _ensure_qapp()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        overlay = Overlay(_StubApp(Path(tmp)))
+        try:
+            overlay.set_visible(True)
+            geo = overlay._screen_geometry()
+            lines = [f"Live line {i:02d}" for i in range(1, 41)]
+            overlay.show_live("\n".join(lines))
+            shown = overlay.bubble._label.text()
+            assert shown.startswith("…"), shown
+            assert len(shown.splitlines()) <= _LIVE_MAX_LINES, len(shown.splitlines())
+            assert lines[-1] in shown, shown
+            assert overlay.bubble.height() <= geo.height(), (
+                f"live bubble {overlay.bubble.height()} px > screen {geo.height()} px"
+            )
+        finally:
+            overlay.destroy()
+
+
 # --------------------------------------------------------------- runners
 
 
@@ -19355,6 +19635,15 @@ _LIGHT_CHECKS = [
     ("settings updates lists the release history",
      _settings_updates_lists_the_release_history),
     ("home stat cards are buttons to a screen reader", _home_stat_cards_are_buttons),
+    ("hero and light/dark icon contrast", _hero_and_icon_contrast),
+    ("bundled changelog parser", _bundled_changelog_parser),
+    ("info button and hotkey capture dialog", _info_button_and_hotkey_dialog),
+    ("settings search popup and duplicate disambiguation",
+     _settings_search_popup_and_disambiguation),
+    ("home what's new and persistent update state",
+     _home_whats_new_and_persistent_update_state),
+    ("help categorization and deep-linking", _help_categorization_and_deep_linking),
+    ("overlay live preview line cap", _overlay_live_preview_line_cap),
     ("Qt UI construction", _gui_construction),
 ]
 

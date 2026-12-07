@@ -20,6 +20,10 @@ import queue
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .updater import Release
 
 from . import APP_NAME, REPO_URL, __version__
 from . import assistant, autostart, netutil, portaudio, singleinstance, sounds
@@ -822,6 +826,7 @@ def notification_target(message) -> tuple[str, str] | None:
             found.append((match.start(), ("page", match.group(1))))
     for pattern, target in (
         (r"tray menu → Check for updates", ("page", "Updates")),
+        (r"\bopen Updates\b", ("page", "Updates")),
         (r"tray menu → Help", ("page", "Help")),
         (r"\bsee the log file\b", ("log", "")),
     ):
@@ -1093,6 +1098,13 @@ class App:
         self._resetting = False
         # True while a download is showing on the icon/tray (see _set_progress).
         self._progress_active = False
+        # Latest update check result — populated on the main thread via
+        # record_update_check() so the tray, Home alert bar and Updates page
+        # stay in sync without re-querying GitHub on every open.
+        self.available_update: Release | None = None
+        self.available_releases: list[Release] = []
+        self.update_checked_at: str = ""
+        self.update_history_complete: bool = True
 
     def post(self, kind: str, payload=None) -> None:
         """Thread-safe: queue an event for the main loop."""
@@ -1515,8 +1527,22 @@ class App:
             self._open_settings()
         elif kind == "updates":
             self._open_updates()
+        elif kind == "update_check_result":
+            if isinstance(payload, tuple) and len(payload) == 3:
+                releases, checked_at, complete = payload
+            elif isinstance(payload, tuple) and len(payload) == 2:
+                releases, checked_at = payload
+                complete = True
+            else:
+                releases, checked_at, complete = [], "", True
+            self.record_update_check(releases, checked_at, complete=bool(complete))
+            if self.available_update is not None:
+                self.notify(
+                    f"Update available: {self.available_update.tag} — open Updates to review and install."
+                )
         elif kind == "help":
-            self._open_help()
+            topic = payload.strip() if isinstance(payload, str) else ""
+            self._open_help(topic)
         elif kind == "history":
             self._open_history()
         elif kind == "open_config":
@@ -2895,10 +2921,16 @@ class App:
             except Exception:
                 log.debug("could not open the updates page", exc_info=True)
 
-    def _open_help(self) -> None:
+    def _open_help(self, topic_id: str = "") -> None:
         self._open_settings()
         if self._settings_window is not None:
             try:
+                if topic_id:
+                    try:
+                        self._settings_window.show_help_page(topic_id)
+                        return
+                    except TypeError:
+                        pass
                 self._settings_window.show_help_page()
             except Exception:
                 log.debug("could not open the help page", exc_info=True)
@@ -2913,23 +2945,66 @@ class App:
             except Exception:
                 log.debug("could not open the history page", exc_info=True)
 
+    def record_update_check(
+        self,
+        releases: list[Release],
+        checked_at: str = "",
+        *,
+        complete: bool = True,
+    ) -> None:
+        """Store the latest release check on App and push it to open UI surfaces.
+
+        Main-thread safe: updates ``available_releases``, ``update_checked_at``
+        and ``available_update`` (newest release strictly newer than
+        ``__version__``), then notifies the tray and any open settings window.
+        """
+        from . import updater
+
+        items = list(releases or [])
+        self.available_releases = items
+        self.update_checked_at = str(checked_at or "")
+        self.update_history_complete = bool(complete)
+        newer = [r for r in items if updater.is_newer(r.tag, __version__)]
+        newer.sort(key=lambda r: r.version, reverse=True)
+        self.available_update = newer[0] if newer else None
+        tag = self.available_update.tag if self.available_update is not None else None
+        if self.tray is not None and hasattr(self.tray, "set_available_update"):
+            try:
+                self.tray.set_available_update(tag)
+            except Exception:
+                log.debug("could not update tray available-update badge", exc_info=True)
+        win = self._settings_window
+        if win is not None:
+            try:
+                if hasattr(win, "set_available_update"):
+                    win.set_available_update(
+                        self.available_update,
+                        self.available_releases,
+                        self.update_checked_at,
+                    )
+                elif hasattr(win, "home") and hasattr(win.home, "set_available_update"):
+                    win.home.set_available_update(
+                        self.available_update,
+                        self.update_checked_at,
+                    )
+            except RuntimeError:
+                self._settings_window = None
+            except Exception:
+                log.debug("could not push update state to settings window", exc_info=True)
+
     def _startup_update_check(self) -> None:
-        """Background: notify (once) if a newer release exists. Best-effort — a
-        network/API failure is silent."""
+        """Background: fetch releases and post the result to the main thread.
+        Best-effort — a network/API failure is silent."""
         try:
             from . import updater
 
-            releases = updater.fetch_releases(
+            releases, complete = updater.fetch_release_history(
                 include_prerelease=bool(self.cfg["include_prereleases"])
             )
-            newer = updater.newer_releases(releases)
         except Exception:
             log.debug("startup update check failed", exc_info=True)
             return
-        if newer:
-            self.notify(
-                f"Update available: {newer[0].tag}. Open the tray menu → Check for updates."
-            )
+        self.post("update_check_result", (releases, time.strftime("%H:%M"), complete))
 
     def _hide_overlay(self) -> None:
         """"Hide floating icon" on the icon's own right-click menu.

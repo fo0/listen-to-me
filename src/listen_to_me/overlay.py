@@ -33,6 +33,7 @@ from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QLabel, QMenu, QVBoxLayout, QWidget
 
+from . import APP_NAME
 from .audio import SAMPLE_RATE, band_levels
 from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
 from .history import preview_text
@@ -74,6 +75,7 @@ _TOGGLE_DEBOUNCE_S = 0.4  # ignore a second click this soon after one (see mouse
 _BUBBLE_BG = "#202124"
 _BUBBLE_FG = "#f1f3f4"
 _LIVE_TAIL_CHARS = 240  # live preview shows only the most recent text
+_LIVE_MAX_LINES = 8  # …and at most this many trailing lines so it stays compact
 # …and the finished transcript shows only its opening. The bubble is a
 # frameless always-on-top window that grows with its label, so an uncapped
 # transcript decides its own height: fifteen minutes of recorded system audio
@@ -148,7 +150,7 @@ _STATE_LABELS = {
 _PAUSED_LABEL = "Hotkey paused — click to record, or right-click to switch it back on"
 
 
-def _recording_label(elapsed=None, source: str = SOURCE_MIC) -> str:
+def _recording_label(elapsed=None, source: str = SOURCE_MIC, cfg=None) -> str:
     """The recording tooltip, counting the running take up once a second.
 
     The tray has carried this clock since the take-length cap became visible
@@ -169,7 +171,16 @@ def _recording_label(elapsed=None, source: str = SOURCE_MIC) -> str:
     """
     what = "Recording" if source == SOURCE_MIC else f"Recording {source_label(source)}"
     clock = "" if elapsed is None else f" {format_duration(elapsed)}"
-    return f"{what}{clock}… {_STOP_HINT}"
+    stop_hint = _STOP_HINT
+    if cfg is not None:
+        try:
+            keys = cfg["system_audio"] if source == SOURCE_SYSTEM else cfg
+            if keys.get("hotkey_mode") == "hold":
+                combo = hotkey_label(keys.get("hotkey", ""))
+                stop_hint = f"release {combo} or click to stop" if combo else "release hotkey or click to stop"
+        except Exception:
+            log.debug("could not read hotkey mode for overlay recording tooltip", exc_info=True)
+    return f"{what}{clock}… {stop_hint}"
 
 
 def _idle_label(cfg, paused: bool = False) -> str:
@@ -469,11 +480,15 @@ class _Bubble(QWidget):
         self._label.setMaximumWidth(_BUBBLE_MAX_W)
         self._label.setStyleSheet(
             f"background: {_BUBBLE_BG}; color: {_BUBBLE_FG};"
-            "border-radius: 8px; padding: 8px 10px; font-size: 12px;"
+            "border: 1px solid #3c4043; border-radius: 8px; padding: 8px 10px; font-size: 10pt;"
         )
         layout.addWidget(self._label)
 
-    def set_text(self, text: str) -> None:
+    def set_text(self, text: str, *, max_height: int | None = None) -> None:
+        if max_height is not None:
+            cap = max(80, int(max_height))
+            self._label.setMaximumHeight(cap)
+            self.setMaximumHeight(cap)
         self._label.setText(text)
         self.adjustSize()
 
@@ -615,7 +630,12 @@ class Overlay:
             "for a game or another app that needs the same keys. The "
             "combination itself is kept, and the pause is forgotten on restart."
         )
-        self._menu.addAction("Settings…", lambda: app.post("settings"))
+        act_settings = self._menu.addAction("Settings…", lambda: app.post("settings"))
+        act_settings.setToolTip("Open the Settings window.")
+        act_updates = self._menu.addAction("Check for updates…", lambda: app.post("updates"))
+        act_updates.setToolTip("Check whether a newer version is available.")
+        act_help = self._menu.addAction("Help / Troubleshooting", lambda: app.post("help"))
+        act_help.setToolTip("Open the in-app help and troubleshooting guide.")
         # Right here as well as on the Overlay settings page: the icon you want
         # to move back is the one you are already right-clicking, and reaching
         # the settings page means finding the icon or the tray first.
@@ -636,7 +656,8 @@ class Overlay:
             "“Show floating icon” in the tray menu."
         )
         self._menu.addSeparator()
-        self._menu.addAction("Quit", lambda: app.post("quit_request"))
+        act_quit = self._menu.addAction("Quit", lambda: app.post("quit_request"))
+        act_quit.setToolTip(f"Exit {APP_NAME}.")
         self._sync_menu_state()
 
         self.apply_always_on_top()
@@ -1168,7 +1189,7 @@ class Overlay:
         and an icon-only control that only carries the former is unreadable to
         anyone who never hovers it.
         """
-        text = label + "\nDrag to move • right-click for menu"
+        text = f"{label}\n{APP_NAME} • drag to move • right-click for menu"
         self.win.setToolTip(text)
         self.win.setAccessibleDescription(text)
 
@@ -1177,7 +1198,7 @@ class Overlay:
         if state == "idle":
             return _idle_label(self.app.cfg, paused=self._paused())
         if state == "recording":
-            return _recording_label(self._elapsed, self._source())
+            return _recording_label(self._elapsed, self._source(), self.app.cfg)
         if state == "processing":
             return transcribing_label(self._elapsed)
         return _STATE_LABELS.get(state, state)
@@ -1289,11 +1310,15 @@ class Overlay:
             recording_source = self._source() if state == "recording" else None
             if recording_source == SOURCE_SYSTEM:
                 toggle_label = system_stop_label(self.app.cfg)
+                toggle_tip = "Stop the running system-audio recording and transcribe it."
             elif recording_source == SOURCE_MIC:
                 toggle_label = "Stop recording (insert text)"
+                toggle_tip = "Stop the running recording and insert the transcript."
             else:
                 toggle_label = "Start recording"
+                toggle_tip = "Start a microphone recording."
             self._act_toggle.setText(toggle_label)
+            self._act_toggle.setToolTip(toggle_tip)
             # While a take runs the entry above is what ends it; starting the
             # other source would only be refused, so its entry steps aside.
             self._act_system.setVisible(recording_source is None)
@@ -1373,8 +1398,16 @@ class Overlay:
     def show_live(self, text: str) -> None:
         """Show/update the bubble with live text (stays until state changes)."""
         self._flash_timer.stop()
+        truncated = False
+        lines = text.splitlines()
+        if len(lines) > _LIVE_MAX_LINES:
+            text = "\n".join(lines[-_LIVE_MAX_LINES:])
+            truncated = True
         if len(text) > _LIVE_TAIL_CHARS:
-            text = "…" + text[-_LIVE_TAIL_CHARS:]
+            text = text[-_LIVE_TAIL_CHARS:]
+            truncated = True
+        if truncated:
+            text = "…" + text
         self._show_bubble(text)
 
     def flash(self, text: str) -> None:
@@ -1439,7 +1472,10 @@ class Overlay:
             # deliberately NOT gated on the icon — no icon anywhere and the
             # text where you are looking is the combination it exists for.
             return
-        self.bubble.set_text(text)
+        geo = self._screen_geometry(
+            self._cursor_pos() if self._anchor() == ANCHOR_CURSOR else None
+        )
+        self.bubble.set_text(text, max_height=geo.height() - 2 * _BUBBLE_EDGE_MARGIN)
         self.reposition_bubble()
         self.bubble.show()
         self.bubble.raise_()

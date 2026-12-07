@@ -74,6 +74,11 @@ def current_version() -> tuple[int, ...]:
     return parse_version(__version__)
 
 
+def is_newer(tag: str, current: str | None = None) -> bool:
+    """True when `tag` parses to a strictly newer version than `current`
+    (defaulting to the running build's ``__version__``)."""
+    cur = current_version() if current is None else parse_version(current)
+    return parse_version(tag) > cur
 
 
 def is_frozen() -> bool:
