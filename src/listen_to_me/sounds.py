@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 RATE = 22050
 
 CLASSIC = "classic"  # winsound.Beep, exactly as before — volume does not apply
-DEFAULT_STYLE = "warm"
+DEFAULT_STYLE = "marimba"
 DEFAULT_VOLUME = 50  # percent; a style's own level is its peak at this volume
 _CLASSIC_HZ = {"start": 880, "stop": 520}
 _CLASSIC_MS = 120
@@ -52,14 +52,13 @@ class Style(NamedTuple):
     level: float  # peak amplitude (0..1 of full scale) at DEFAULT_VOLUME
 
 
-# Fundamental, a soft octave and a slightly detuned copy that beats slowly —
-# that beat is what makes a sine sound warm instead of clinical.
-_WARM = ((1.0, 1.0), (2.0, 0.18), (3.0, 0.03), (1.003, 0.35))
 # A soft mallet: fundamental plus the faint 4th partial of a marimba bar.
 _WOOD = ((1.0, 1.0), (2.0, 0.10), (3.93, 0.05))
+# Fundamental, a soft octave and a slightly detuned copy that beats slowly —
+# that beat is what makes a sine sound warm instead of clinical.
 _PAD = ((1.0, 1.0), (2.0, 0.12), (1.004, 0.5))
 
-G4, E4, D4, C4, A4 = 392.0, 329.63, 293.66, 261.63, 440.0
+G4, E4, C4, A4 = 392.0, 329.63, 261.63, 440.0
 
 
 def _strum(notes: tuple[float, ...], gap: float, **kw) -> tuple[Note, ...]:
@@ -67,13 +66,6 @@ def _strum(notes: tuple[float, ...], gap: float, **kw) -> tuple[Note, ...]:
 
 
 STYLES: dict[str, Style] = {
-    # One warm, round tone with a slow swell; stop sits a fourth lower.
-    "warm": Style(
-        "Warm tone",
-        start=(Note(0.0, G4, G4, 0.55, 0.20, _WARM, attack=0.035),),
-        stop=(Note(0.0, D4, D4, 0.55, 0.20, _WARM, attack=0.035),),
-        level=0.25,
-    ),
     # Two soft wooden notes, a fourth apart: up to start, down to stop.
     "marimba": Style(
         "Soft marimba",
