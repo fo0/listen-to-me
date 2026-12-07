@@ -22,7 +22,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    # Five distinct actions across three workflows (eight `uses:` entries), so a
+    # Six distinct actions across three workflows (eleven `uses:` entries), so a
     # normal week is small. The cap is here for the first few weeks, when years
     # of skipped updates land at once.
     open-pull-requests-limit: 5
