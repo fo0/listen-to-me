@@ -144,6 +144,7 @@ def _palette(t: dict) -> QPalette:
     p.setColor(Role.HighlightedText, C(t["on_accent"]))
     p.setColor(Role.PlaceholderText, C(t["muted"]))
     p.setColor(Role.Link, C(t["accent_text"]))
+    p.setColor(Role.Mid, C(t["scroll"]))
     for role in (Role.WindowText, Role.Text, Role.ButtonText):
         p.setColor(Group.Disabled, role, C(t["disabled"]))
     return p

@@ -184,12 +184,27 @@ def elastic_label(*labels, min_chars: int = 24) -> None:
     untouched — a selectable label still copies the full path even when it is
     too long to render.
     """
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QSizePolicy
 
     for label in labels:
         label.setWordWrap(True)
+        # Keep the label's horizontal alignment, but anchor wrapped text to the
+        # top so QFormLayout rows never leave a blank gap above tall hints.
+        align = label.alignment()
+        label.setAlignment(
+            (align & ~Qt.AlignmentFlag.AlignVertical_Mask) | Qt.AlignmentFlag.AlignTop
+        )
         policy = label.sizePolicy()
-        policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        # Combine Ignored (ignore longest-word sizeHint so long paths/URLs
+        # never clip the page) with Expanding (so QFormLayout's
+        # ExpandingFieldsGrow stretches the label across the full field column
+        # instead of pinning it at minimumWidth).
+        policy.setHorizontalPolicy(
+            QSizePolicy.Policy(
+                QSizePolicy.Policy.Ignored.value | QSizePolicy.Policy.Expanding.value
+            )
+        )
         label.setSizePolicy(policy)
         label.setMinimumWidth(min_chars * label.fontMetrics().averageCharWidth())
 
