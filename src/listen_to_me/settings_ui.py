@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QStackedWidget,
     QTextBrowser,
@@ -47,7 +48,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, RELEASES_URL, REPO_URL, __version__
+from . import APP_NAME, RELEASES_URL, REPO_URL, __version__, sounds
 from .assistant import config_problem as assistant_config_problem
 from .assistant import profile as assistant_profile
 from .autoconfig import (
@@ -111,6 +112,7 @@ from .config import (
     DEFAULT_ASSISTANT_PROMPT,
     DEFAULT_FILLER_PHRASES,
     DEFAULT_SYSTEM_AUDIO_PROMPT,
+    beep_cue,
     default_model_dir,
     open_path,
 )
@@ -801,7 +803,11 @@ class SettingsWindow(QDialog):
         # Wheel-scrolling a page must never edit a value it happens to pass
         # over: every combo/spin box only reacts to the wheel once focused.
         # Rows added later (MuteTargetRow) guard their own widgets.
-        guard_wheel(*self.findChildren(QComboBox), *self.findChildren(QAbstractSpinBox))
+        guard_wheel(
+            *self.findChildren(QComboBox),
+            *self.findChildren(QAbstractSpinBox),
+            *self.findChildren(QSlider),
+        )
 
         # A live OS light/dark switch re-applies the palette and the QSS
         # (theme.py), but every pixmap painted in code keeps the colours it was
@@ -1254,21 +1260,24 @@ class SettingsWindow(QDialog):
         self.chk_beep = self._checkbox(
             "Beep on start/stop of a recording",
             self.cfg["beep"],
-            "Short beep when a recording starts (high tone) and stops (low tone). Windows only.",
+            "A short sound when a recording starts (rising) and stops (falling). Windows only.",
         )
         bv.addWidget(self.chk_restore)
         bv.addWidget(self._clipboard_hint)
         for chk in (self.chk_notifications, self.chk_beep):
             bv.addWidget(chk)
+        bv.addWidget(self._build_beep_row())
         if sys.platform != "win32":
-            # App._beep plays through winsound and returns early on every
-            # other platform, so here the box would tick a no-op. Grey it out
-            # and say why; the stored value is kept for a config that moves.
+            # sounds.play goes through winsound and returns early on every
+            # other platform, so here the row would set a no-op. Grey it out
+            # and say why; the stored values are kept for a config that moves.
             self.chk_beep.setEnabled(False)
             bv.addWidget(self._hint(
-                "Not available on this system — the beep uses the Windows sound "
-                "API, so this option only has an effect on Windows."
+                "Not available on this system — the start/stop sound uses the Windows "
+                "sound API, so these options only have an effect on Windows."
             ))
+        self.chk_beep.toggled.connect(self._sync_beep_controls)
+        self._sync_beep_controls()
         # Wired after both widgets exist; the initial call sets the hint/state.
         self.clipboard_combo.currentIndexChanged.connect(self._on_clipboard_mode_changed)
         self._on_clipboard_mode_changed()
@@ -6536,6 +6545,77 @@ class SettingsWindow(QDialog):
     def _selected_clipboard_mode(self) -> str:
         return clipboard_copy_from_label(self.clipboard_combo.currentText())
 
+    def _build_beep_row(self) -> QWidget:
+        """Sound, preview and volume of the start/stop cue — one row under
+        its checkbox. The choices come from `sounds.CHOICES`, so a style added
+        or retired there needs no change here."""
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        sound_label = QLabel("Sound:")
+        self.beep_sound_combo = QComboBox()
+        for key, label in sounds.CHOICES:
+            self.beep_sound_combo.addItem(label, key)
+        # Normalized, not raw: a hand-edited or retired style shows the one
+        # that will actually play.
+        style, volume = beep_cue(self.cfg)
+        self.beep_sound_combo.setCurrentIndex(max(0, self.beep_sound_combo.findData(style)))
+        self.beep_sound_combo.setToolTip("The sound played when a recording starts and stops.")
+        sound_label.setBuddy(self.beep_sound_combo)
+        self.beep_play_button = QPushButton("Play")
+        self.beep_play_button.setToolTip("Play the selected sound's start and stop cue.")
+        self.beep_play_button.setAccessibleName("Play the selected start and stop sound")
+        self.beep_play_button.clicked.connect(self._preview_beep)
+        volume_label = QLabel("Volume:")
+        self.beep_volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.beep_volume_slider.setRange(0, 100)
+        self.beep_volume_slider.setPageStep(10)
+        self.beep_volume_slider.setValue(volume)
+        self.beep_volume_slider.setAccessibleName("Start and stop sound volume, in percent")
+        volume_label.setBuddy(self.beep_volume_slider)
+        self.beep_volume_value = QLabel()
+        # Room for "100 %" up front, so the slider does not jump as the value grows.
+        self.beep_volume_value.setMinimumWidth(
+            self.beep_volume_value.fontMetrics().horizontalAdvance("100 %")
+        )
+        self.beep_volume_slider.valueChanged.connect(
+            lambda value: self.beep_volume_value.setText(f"{value} %")
+        )
+        self.beep_volume_value.setText(f"{volume} %")
+        self.beep_sound_combo.currentIndexChanged.connect(self._sync_beep_controls)
+        for widget in (sound_label, self.beep_sound_combo, self.beep_play_button, volume_label):
+            lay.addWidget(widget)
+        lay.addWidget(self.beep_volume_slider, 1)
+        lay.addWidget(self.beep_volume_value)
+        return row
+
+    def _sync_beep_controls(self) -> None:
+        """The cue row follows its checkbox and, like it, greys out off
+        Windows; the volume slider also greys out for the classic beep, which
+        winsound.Beep plays at a fixed volume."""
+        on = sys.platform == "win32" and self.chk_beep.isChecked()
+        classic = self.beep_sound_combo.currentData() == sounds.CLASSIC
+        self.beep_sound_combo.setEnabled(on)
+        self.beep_play_button.setEnabled(on)
+        self.beep_volume_slider.setEnabled(on and not classic)
+        self.beep_volume_value.setEnabled(on and not classic)
+        self.beep_volume_slider.setToolTip(
+            "The classic beep has a fixed volume."
+            if classic
+            else "Volume of the start and stop sound."
+        )
+
+    def _preview_beep(self) -> None:
+        """Play the selected sound as a recording would: the start cue, then
+        the stop cue a moment later — on a timer, never a sleep on the UI
+        thread. Unsaved values on purpose: this is the way to try them."""
+        style = self.beep_sound_combo.currentData()
+        volume = int(self.beep_volume_slider.value())
+        play = sounds.play
+        play(style, "start", volume)
+        QTimer.singleShot(800, self, lambda: play(style, "stop", volume))
+
     def _on_clipboard_mode_changed(self) -> None:
         """“Always” owns the clipboard, so the restore option cannot also apply.
 
@@ -6880,6 +6960,8 @@ class SettingsWindow(QDialog):
             "restore_clipboard": self.chk_restore.isChecked(),
             "notifications": self.chk_notifications.isChecked(),
             "beep": self.chk_beep.isChecked(),
+            "beep_sound": self.beep_sound_combo.currentData(),
+            "beep_volume": int(self.beep_volume_slider.value()),
             "autostart": self.chk_autostart.isChecked(),
             "start_in_tray": self.chk_start_in_tray.isChecked(),
             "backend": self._selected_backend(),

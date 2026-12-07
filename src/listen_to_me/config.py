@@ -12,6 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import sounds
 from .choices import default_mute_targets
 
 log = logging.getLogger(__name__)
@@ -223,9 +224,16 @@ DEFAULTS: dict = {
     # Ctrl+V (injector._paste); clipboard_copy = "always" suppresses it.
     "restore_clipboard": True,
     # Desktop notifications (tray.py) and the audible start/stop cue — the
-    # beep is Windows only (winsound, see App._beep).
+    # cue is Windows only (winsound, see App._beep / sounds.play).
     "notifications": True,
     "beep": True,
+    # Which cue plays: a key of sounds.STYLES, or sounds.CLASSIC for the old
+    # 880/520 Hz winsound.Beep. Anything else plays the default (beep_cue).
+    # sounds.py owns the style keys, so the default is read from there.
+    "beep_sound": sounds.DEFAULT_STYLE,
+    # Cue volume in percent, 0-100 (clamped by beep_cue); the classic beep
+    # has a fixed volume and ignores it.
+    "beep_volume": sounds.DEFAULT_VOLUME,
     # Start with the OS: registry Run key / LaunchAgent / XDG autostart entry
     # (autostart.py).
     "autostart": False,
@@ -616,7 +624,7 @@ def bundled_portaudio_enabled() -> bool:
         return default
 
 
-# Keys clamp_setting() has already warned about in this process.
+# Keys clamp_setting() / beep_cue() have already warned about in this process.
 _clamp_warned: set[str] = set()
 
 
@@ -650,6 +658,26 @@ def clamp_setting(key: str, value, low, high):
             key, value, low, high, clamped,
         )
     return clamped
+
+
+def beep_cue(cfg) -> tuple[str, int]:
+    """The recording cue's ``(style, volume)``: `beep_sound` narrowed to a
+    style `sounds.play` knows, `beep_volume` held to 0–100.
+
+    Same split as everywhere else in this file: `_coerce` has already fixed
+    the types at load, the range and the choice are fixed here at the point
+    of use. A hand-edited or retired style name costs the setting, never the
+    cue — it plays the default style, and says so once per process.
+    """
+    style = cfg["beep_sound"]
+    if style not in {key for key, _ in sounds.CHOICES}:
+        if "beep_sound" not in _clamp_warned:
+            _clamp_warned.add("beep_sound")
+            log.warning(
+                "unknown beep_sound %.60r — playing %r", style, DEFAULTS["beep_sound"]
+            )
+        style = DEFAULTS["beep_sound"]
+    return style, int(clamp_setting("beep_volume", cfg["beep_volume"], 0, 100))
 
 
 def _merge(base: dict, override: dict) -> dict:
