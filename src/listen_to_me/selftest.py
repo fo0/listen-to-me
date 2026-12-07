@@ -19300,32 +19300,36 @@ def _home_whats_new_and_persistent_update_state():
             home.set_state("idle")
             assert home.cancel_button.isHidden(), "cancel_button should hide when idle"
 
+            # Use a CalVer tag strictly newer than any stamped release build
+            # (desktop-release.yml stamps YYYY.MM.DD.<run>, so "v99.0.0" is
+            # older than a real Windows exe's "2026.12.07.N" version).
+            future_tag = "v9999.12.31.1"
             release = updater.Release(
-                tag="v99.0.0",
-                name="v99.0.0",
+                tag=future_tag,
+                name=future_tag,
                 body="- Faster local transcription\n- Higher contrast light icons",
-                published_at="2026-12-07T00:00:00Z",
-                html_url="https://github.com/fo0/listen-to-me/releases/tag/v99.0.0",
+                published_at="9999-12-31T00:00:00Z",
+                html_url=f"https://github.com/fo0/listen-to-me/releases/tag/{future_tag}",
                 prerelease=False,
-                asset_url="https://github.com/fo0/listen-to-me/releases/download/v99.0.0/ListenToMe-v99.0.0.exe",
-                asset_name="ListenToMe-v99.0.0.exe",
+                asset_url=f"https://github.com/fo0/listen-to-me/releases/download/{future_tag}/ListenToMe-{future_tag}.exe",
+                asset_name=f"ListenToMe-{future_tag}.exe",
                 asset_size=123_456,
             )
             stub.record_update_check([release], checked_at="12:34")
 
             assert stub.available_update is release, stub.available_update
             assert tray._act_updates is not None
-            assert tray._act_updates.text().startswith("Update available (v99.0.0)"), (
+            assert tray._act_updates.text().startswith(f"Update available ({future_tag})"), (
                 tray._act_updates.text()
             )
             nav_item = window.nav.item(window._nav_row["Updates"])
             assert nav_item is not None and "•" in nav_item.text(), nav_item.text()
-            assert "v99.0.0" in nav_item.toolTip(), nav_item.toolTip()
+            assert future_tag in nav_item.toolTip(), nav_item.toolTip()
             assert not home._alert_bar.isHidden(), "Home alert bar stayed hidden"
             assert home._alert_action.text() == "Review && update", home._alert_action.text()
-            assert "v99.0.0" in home._alert_label.text(), home._alert_label.text()
+            assert future_tag in home._alert_label.text(), home._alert_label.text()
             assert window._updates_auto_checked is True, "Updates page would re-query network"
-            assert "v99.0.0" in window.update_banner_title.text(), window.update_banner_title.text()
+            assert future_tag in window.update_banner_title.text(), window.update_banner_title.text()
         finally:
             _delete_now(app, window)
             tray.stop()
