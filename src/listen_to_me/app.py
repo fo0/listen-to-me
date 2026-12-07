@@ -22,7 +22,7 @@ import threading
 import time
 
 from . import APP_NAME, REPO_URL, __version__
-from . import assistant, autostart, netutil, portaudio, singleinstance
+from . import assistant, autostart, netutil, portaudio, singleinstance, sounds
 from .audio import MAX_RECORDING_SECONDS, SAMPLE_RATE, Recorder
 from .choices import (
     LANGUAGES,
@@ -37,6 +37,7 @@ from .choices import (
 )
 from .config import (
     Config,
+    beep_cue,
     clamp_setting,
     config_dir,
     failed_takes_dir,
@@ -1649,7 +1650,7 @@ class App:
         self._silence_frame = 0  # the recorder counts this take's frames from 0
         self._clock_seconds = -1  # the next poll renders this take's 0:00
         self._set_state(STATE_RECORDING)
-        self._beep(880)
+        self._beep("start")
         ocfg = self.cfg["overlay"]
         # The overlay preview may run for both sources — it only shows text.
         #
@@ -1755,7 +1756,7 @@ class App:
     def _finish_recording(self) -> None:
         audio = self.recorder.stop()
         live, self._live_typer = self._live_typer, None
-        self._beep(520)
+        self._beep("stop")
         if len(audio) / SAMPLE_RATE < 0.3:
             if live is not None:
                 live.hand_over()  # discarded: the worker must not type into idle
@@ -2611,19 +2612,13 @@ class App:
             except RuntimeError:
                 self._settings_window = None
 
-    def _beep(self, frequency: int) -> None:
-        if not self.cfg["beep"] or sys.platform != "win32":
+    def _beep(self, cue: str) -> None:
+        """The recording cue — ``"start"`` or ``"stop"`` — in the style and at
+        the volume the settings name. Non-blocking; a no-op off Windows."""
+        if not self.cfg["beep"]:
             return
-
-        def play():
-            try:
-                import winsound
-
-                winsound.Beep(frequency, 120)
-            except Exception:
-                log.debug("could not play the %d Hz beep", frequency, exc_info=True)
-
-        threading.Thread(target=play, name="beep", daemon=True).start()
+        style, volume = beep_cue(self.cfg)
+        sounds.play(style, cue, volume)
 
     def _sync_autostart(self, repair_block: bool = False) -> None:
         """Match the OS autostart entry to the setting — and say so when that

@@ -268,6 +268,66 @@ def _config_guards_scalar_types():
         assert cfg.load_failed is False
 
 
+def _config_beep_cue_is_held_to_known_values():
+    """`beep_sound` / `beep_volume` (#469): `_coerce` fixes their types at
+    load, `beep_cue` the choice and the range at the point of use — a
+    hand-edited or retired style plays the default, the volume stays 0–100."""
+    import json
+
+    from listen_to_me import sounds
+    from listen_to_me.config import DEFAULTS, Config, beep_cue
+
+    keys = {key for key, _ in sounds.CHOICES}
+    assert DEFAULTS["beep_sound"] in keys, DEFAULTS["beep_sound"]
+    assert 0 <= DEFAULTS["beep_volume"] <= 100
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "config.json"
+        for stored, expected in (
+            ({"beep_sound": "nope", "beep_volume": 500}, (DEFAULTS["beep_sound"], 100)),
+            ({"beep_sound": sounds.CLASSIC, "beep_volume": -3}, (sounds.CLASSIC, 0)),
+            ({"beep_sound": 7, "beep_volume": "70"}, (DEFAULTS["beep_sound"], 70)),
+        ):
+            path.write_text(json.dumps(stored), encoding="utf-8")
+            assert beep_cue(Config(path=path)) == expected, (stored, beep_cue(Config(path=path)))
+
+
+def _sounds_render_valid_scaled_cached_wavs():
+    """Every synthesized cue is a mono 16-bit WAV at `sounds.RATE`, peaks at
+    no more than 0.95 of full scale, scales with the volume (0 = silence) and
+    is rendered once per (style, cue, volume) — the settings' style list and
+    the config default only name styles `sounds` can play."""
+    import io
+    import struct
+    import wave
+
+    from listen_to_me import sounds
+
+    for key, label in sounds.CHOICES:
+        assert key == sounds.CLASSIC or key in sounds.STYLES, key
+        assert label, key
+    assert sounds.CHOICES[-1][0] == sounds.CLASSIC
+    assert sounds.DEFAULT_STYLE in sounds.STYLES
+
+    def peak(data: bytes) -> int:
+        assert data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+        with wave.open(io.BytesIO(data), "rb") as w:
+            assert w.getnchannels() == 1 and w.getsampwidth() == 2
+            assert w.getframerate() == sounds.RATE
+            count = w.getnframes()
+            frames = w.readframes(count)
+        assert count > 0
+        return max(abs(v) for v in struct.unpack(f"<{count}h", frames))
+
+    for style in sounds.STYLES:
+        for cue in ("start", "stop"):
+            assert peak(sounds.wav(style, cue, 0)) == 0, (style, cue)
+            low = peak(sounds.wav(style, cue, 30))
+            high = peak(sounds.wav(style, cue, 90))
+            loudest = peak(sounds.wav(style, cue, 100))
+            assert 0 < low < high <= loudest <= 0.95 * 32767 + 1, (style, cue, low, high)
+            assert sounds.wav(style, cue, 30) is sounds.wav(style, cue, 30), "cached"
+
+
 def _config_read_failure_never_costs_the_file():
     """A config that cannot be READ must not be overwritten by the next save:
     the in-memory data is only the defaults then, and the file on disk may be
@@ -11303,7 +11363,7 @@ def _the_take_starts_the_preview_its_anchor_needs():
         def _set_state(self, state):
             self.state = state
 
-        def _beep(self, frequency):
+        def _beep(self, cue):
             pass
 
         def _live_typing_gate(self):
@@ -16828,6 +16888,47 @@ def _gui_construction():
         window.chk_beep.setChecked(not window.chk_beep.isChecked())
         assert window._collect() == window._saved_snapshot
 
+        # The start/stop cue row (#469): every style from sounds.CHOICES, the
+        # sound and volume round-trip through _collect, the row follows the
+        # checkbox (and the platform), and the classic beep — fixed volume in
+        # winsound.Beep — greys the slider out.
+        from listen_to_me import sounds
+
+        combo, slider = window.beep_sound_combo, window.beep_volume_slider
+        assert [combo.itemData(i) for i in range(combo.count())] == [
+            key for key, _ in sounds.CHOICES
+        ]
+        saved_sound, saved_volume = combo.currentIndex(), slider.value()
+        on_windows = sys.platform == "win32"
+        window.chk_beep.setChecked(True)
+        assert combo.isEnabled() is on_windows and window.beep_play_button.isEnabled() is on_windows
+        other = next(
+            key for key, _ in sounds.CHOICES if key not in (sounds.CLASSIC, combo.currentData())
+        )
+        combo.setCurrentIndex(combo.findData(other))
+        slider.setValue(17 if slider.value() != 17 else 18)
+        collected = window._collect()
+        assert collected["beep_sound"] == other and collected["beep_volume"] == slider.value()
+        assert window.beep_volume_value.text() == f"{slider.value()} %"
+        assert slider.isEnabled() is on_windows
+        combo.setCurrentIndex(combo.findData(sounds.CLASSIC))
+        assert window._collect()["beep_sound"] == sounds.CLASSIC
+        assert not slider.isEnabled() and "fixed volume" in slider.toolTip()
+        window.chk_beep.setChecked(False)
+        assert not combo.isEnabled() and not window.beep_play_button.isEnabled()
+        played: list[tuple] = []
+        real_play = sounds.play
+        sounds.play = lambda *args: played.append(args)  # no audio in a self-test
+        try:
+            window._preview_beep()
+        finally:
+            sounds.play = real_play
+        assert played == [(sounds.CLASSIC, "start", slider.value())], played
+        combo.setCurrentIndex(saved_sound)
+        slider.setValue(saved_volume)
+        window.chk_beep.setChecked(window._saved_snapshot["beep"])
+        assert window._collect() == window._saved_snapshot
+
         # Read-only dropdowns: free text typed into the (formerly editable)
         # model combo was saved verbatim as the model id and failed only at
         # model load. Custom ids go through the "Custom model id…" sentinel,
@@ -19057,6 +19158,8 @@ _LIGHT_CHECKS = [
     ("config survives corrupt sections", _config_survives_corrupt_sections),
     ("config survives a scalar source section", _config_survives_a_scalar_source_section),
     ("config guards scalar types", _config_guards_scalar_types),
+    ("config beep cue is held to known values", _config_beep_cue_is_held_to_known_values),
+    ("sounds render valid scaled cached WAVs", _sounds_render_valid_scaled_cached_wavs),
     ("config read failure never costs the file", _config_read_failure_never_costs_the_file),
     ("config factory reset", _config_factory_reset),
     ("history normalizes entries", _history_normalizes_entries),
