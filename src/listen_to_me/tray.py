@@ -7,7 +7,7 @@ import webbrowser
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QActionGroup
-from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, REPO_URL
 from .choices import (
@@ -571,13 +571,14 @@ class Tray:
         self._icon.messageClicked.connect(self._on_message_clicked)
         # Refresh tray icon contrast when the OS switches Light/Dark mode,
         # even if the Settings window has never been opened.
+        self._theme_slot = None
         try:
             qapp = QApplication.instance()
             if qapp is not None:
-                qapp.styleHints().colorSchemeChanged.connect(
-                    lambda _scheme: self.refresh_theme()
-                )
+                self._theme_slot = lambda _scheme: self.refresh_theme()
+                qapp.styleHints().colorSchemeChanged.connect(self._theme_slot)
         except Exception:
+            self._theme_slot = None
             log.debug("could not watch OS colorSchemeChanged for tray", exc_info=True)
         self._icon.show()
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -991,6 +992,15 @@ class Tray:
 
     def stop(self) -> None:
         self._stop_retry()
+        slot = getattr(self, "_theme_slot", None)
+        if slot is not None:
+            self._theme_slot = None
+            try:
+                qapp = QApplication.instance()
+                if qapp is not None:
+                    qapp.styleHints().colorSchemeChanged.disconnect(slot)
+            except Exception:
+                log.debug("error disconnecting tray theme watcher", exc_info=True)
         if self._icon is not None:
             try:
                 self._icon.hide()

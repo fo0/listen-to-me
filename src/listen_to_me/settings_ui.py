@@ -918,7 +918,7 @@ class SettingsWindow(QDialog):
             self._updates_auto_checked = True
             self._apply_release_list(
                 list(releases),
-                complete=True,
+                complete=bool(getattr(self.app, "update_history_complete", True)),
                 checked_at=checked_at,
                 notify_app=False,
             )
