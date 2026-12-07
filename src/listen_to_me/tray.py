@@ -310,6 +310,28 @@ def state_label(
     return f"Idle — press {combo} to record"
 
 
+_RESET_OVERLAY_TOOLTIP = (
+    "Bring the floating icon back to the bottom right — for when it "
+    "was dragged off screen or a monitor change left it somewhere "
+    "unreachable."
+)
+_RESET_OVERLAY_DISABLED_TOOLTIP = (
+    "The floating icon is switched off — enable “Show floating icon” first."
+)
+_UPDATES_DEFAULT_LABEL = "Check for updates…"
+_UPDATES_DEFAULT_TOOLTIP = "Check whether a newer version is available."
+
+
+def _make_tray_icon(state: str, *, badge: str | None = None):
+    """Build the tray QIcon, forwarding `badge` when `tray_icon` supports it."""
+    if badge is not None:
+        try:
+            return tray_icon(state, badge=badge)
+        except TypeError:
+            pass
+    return tray_icon(state)
+
+
 class Tray:
     def __init__(self, app):
         self.app = app
@@ -321,6 +343,9 @@ class Tray:
         self._act_cancel = None
         self._act_pause = None
         self._act_overlay = None
+        self._act_reset = None
+        self._act_updates = None
+        self._available_update: str | None = None
         self._recent_menu = None
         self._language_menu = None
         self._language_group = None
@@ -338,7 +363,7 @@ class Tray:
     def start(self) -> None:
         app = self.app
         idle_label = state_label("idle", app.cfg)
-        self._icon = QSystemTrayIcon(tray_icon("idle"))
+        self._icon = QSystemTrayIcon(_make_tray_icon("idle"))
         self._icon.setToolTip(f"{APP_NAME} — {idle_label}")
 
         menu = QMenu()
@@ -350,6 +375,7 @@ class Tray:
         menu.addSeparator()
 
         self._act_toggle = QAction("Start recording", menu)
+        self._act_toggle.setToolTip("Start a microphone recording.")
         self._act_toggle.triggered.connect(lambda: app.post("toggle"))
         menu.addAction(self._act_toggle)
 
@@ -474,6 +500,7 @@ class Tray:
         self._act_overlay = QAction("Show floating icon", menu)
         self._act_overlay.setCheckable(True)
         self._act_overlay.setChecked(bool(app.cfg["overlay"]["enabled"]))
+        self._act_overlay.setToolTip("Show or hide the always-on-top floating recording icon.")
         self._act_overlay.triggered.connect(lambda: app.post("toggle_overlay"))
         menu.addAction(self._act_overlay)
 
@@ -482,27 +509,26 @@ class Tray:
         # An icon dragged until a sliver is left on screen, buried behind
         # another window, or parked on a monitor that has since been
         # rearranged is exactly the case this entry exists for, and the tray is
-        # then the only surface still in reach. App._reset_overlay_position
-        # reports both outcomes (moved / icon switched off), so this never
-        # becomes a silent click.
-        act_reset_overlay = QAction("Reset floating icon position", menu)
-        act_reset_overlay.setToolTip(
-            "Bring the floating icon back to the bottom right — for when it "
-            "was dragged off screen or a monitor change left it somewhere "
-            "unreachable."
-        )
-        act_reset_overlay.triggered.connect(lambda: app.post("reset_overlay_position"))
-        menu.addAction(act_reset_overlay)
+        # then the only surface still in reach. Disabled while the icon is off.
+        self._act_reset = QAction("Reset floating icon position", menu)
+        self._act_reset.triggered.connect(lambda: app.post("reset_overlay_position"))
+        menu.addAction(self._act_reset)
+        menu.addSeparator()
 
         act_settings = QAction("Settings…", menu)
+        act_settings.setToolTip("Open the Settings window.")
         act_settings.triggered.connect(lambda: app.post("settings"))
         menu.addAction(act_settings)
 
-        act_updates = QAction("Check for updates…", menu)
-        act_updates.triggered.connect(lambda: app.post("updates"))
-        menu.addAction(act_updates)
+        self._act_updates = QAction(_UPDATES_DEFAULT_LABEL, menu)
+        self._act_updates.setToolTip(_UPDATES_DEFAULT_TOOLTIP)
+        self._act_updates.triggered.connect(lambda: app.post("updates"))
+        menu.addAction(self._act_updates)
+        if self._available_update:
+            self.set_available_update(self._available_update)
 
         act_config = QAction("Open config folder", menu)
+        act_config.setToolTip("Open the folder containing config.json, history.json, and log files.")
         act_config.triggered.connect(lambda: app.post("open_config"))
         menu.addAction(act_config)
 
@@ -519,17 +545,23 @@ class Tray:
         menu.addAction(act_log)
 
         act_project = QAction("Project page", menu)
+        act_project.setToolTip("Open the GitHub project page in your browser.")
         act_project.triggered.connect(self._open_project_page)
         menu.addAction(act_project)
 
         act_help = QAction("Help / Troubleshooting", menu)
+        act_help.setToolTip("Open the in-app help and troubleshooting guide.")
         act_help.triggered.connect(lambda: app.post("help"))
         menu.addAction(act_help)
         menu.addSeparator()
 
         act_quit = QAction("Quit", menu)
+        act_quit.setToolTip(f"Exit {APP_NAME}.")
         act_quit.triggered.connect(lambda: app.post("quit_request"))
         menu.addAction(act_quit)
+
+        menu.aboutToShow.connect(self._sync_menu_state)
+        self._sync_menu_state()
 
         self._icon.setContextMenu(menu)
         # Left click / double click the tray icon: open the main window.
@@ -596,6 +628,10 @@ class Tray:
                 text = _LANGUAGE_PARAKEET_NOTE
             note = menu.addAction(text)
             note.setEnabled(False)
+            note.setToolTip(
+                "Parakeet ignores the dictation language setting. Switch the "
+                "backend in Settings → Engine to pick a fixed language."
+            )
             return
         for code, _name in LANGUAGES:
             # language_label, not the bare name: the Engine page's combo lists
@@ -798,6 +834,61 @@ class Tray:
         ):
             self.app.post("settings")
 
+    def set_available_update(self, tag: str | None) -> None:
+        """Show or clear an available-update badge on the Updates menu entry."""
+        clean = str(tag).strip() if tag else ""
+        self._available_update = clean or None
+        if self._act_updates is None:
+            return
+        if self._available_update:
+            self._act_updates.setText(f"Update available ({self._available_update})…")
+            self._act_updates.setToolTip(
+                f"Version {self._available_update} is ready — open Updates to review and install."
+            )
+        else:
+            self._act_updates.setText(_UPDATES_DEFAULT_LABEL)
+            self._act_updates.setToolTip(_UPDATES_DEFAULT_TOOLTIP)
+
+    def refresh_theme(self) -> None:
+        """Re-apply the tray icon for the active OS light/dark theme."""
+        if self._icon is None:
+            return
+        state = getattr(self.app, "state", "idle")
+        badge = "system" if state == "recording" and self._source() == SOURCE_SYSTEM else None
+        self._icon.setIcon(_make_tray_icon(state, badge=badge))
+
+    def _sync_menu_state(self, state: str | None = None) -> None:
+        """Keep toggle, pause, overlay and reset actions in step with app state."""
+        if state is None:
+            state = getattr(self.app, "state", "idle")
+        paused = self._paused()
+        recording_source = self._source() if state == "recording" else None
+        if self._act_toggle is not None:
+            if recording_source == SOURCE_MIC:
+                self._act_toggle.setText("Stop recording (insert text)")
+                self._act_toggle.setToolTip("Stop the running recording and insert the transcript.")
+            else:
+                self._act_toggle.setText("Start recording")
+                self._act_toggle.setToolTip("Start a microphone recording.")
+        if self._act_system is not None:
+            self._act_system.setText(
+                system_stop_label(self.app.cfg)
+                if recording_source == SOURCE_SYSTEM
+                else _SYSTEM_START_LABEL
+            )
+        if self._act_cancel is not None:
+            _apply_cancel_entry(self._act_cancel, state)
+        if self._act_pause is not None:
+            self._act_pause.setChecked(paused)
+        overlay_on = bool(self.app.cfg["overlay"]["enabled"])
+        if self._act_overlay is not None:
+            self._act_overlay.setChecked(overlay_on)
+        if self._act_reset is not None:
+            self._act_reset.setEnabled(overlay_on)
+            self._act_reset.setToolTip(
+                _RESET_OVERLAY_TOOLTIP if overlay_on else _RESET_OVERLAY_DISABLED_TOOLTIP
+            )
+
     def set_state(self, state: str) -> None:
         if self._icon is None:
             return
@@ -806,33 +897,15 @@ class Tray:
         paused = self._paused()
         # …and with the source of the running take, so the status names the
         # combination that really stops it (see state_label).
-        label = state_label(state, self.app.cfg, paused=paused, source=self._source())
-        self._icon.setIcon(tray_icon(state))
+        source = self._source()
+        label = state_label(state, self.app.cfg, paused=paused, source=source)
+        badge = "system" if state == "recording" and source == SOURCE_SYSTEM else None
+        self._icon.setIcon(_make_tray_icon(state, badge=badge))
         # A download outlives the state change that started it (the model is
         # fetched during "processing"), so it keeps the line it is on.
         self._icon.setToolTip(f"{APP_NAME} — {self._progress or label}")
         self._act_state.setText(self._progress or label)
-        # Which of the two entries turns into a "Stop" depends on the source of
-        # the running take, not on the state alone: App refuses a hotkey (and a
-        # click) for one source while the other is recording, so an entry
-        # offering to stop a take it cannot stop would be a label that lies.
-        recording_source = self._source() if state == "recording" else None
-        self._act_toggle.setText(
-            "Stop recording (insert text)"
-            if recording_source == SOURCE_MIC
-            else "Start recording"
-        )
-        if self._act_system is not None:
-            self._act_system.setText(
-                system_stop_label(self.app.cfg)
-                if recording_source == SOURCE_SYSTEM
-                else _SYSTEM_START_LABEL
-            )
-        _apply_cancel_entry(self._act_cancel, state)
-        # Re-read rather than left to the click that toggled it: App refuses to
-        # pause during a recording, and the tick must then go back where it was.
-        self._act_pause.setChecked(paused)
-        self._act_overlay.setChecked(bool(self.app.cfg["overlay"]["enabled"]))
+        self._sync_menu_state(state)
 
     def _paused(self) -> bool:
         """Whether the app currently has its global hotkey suspended. getattr:

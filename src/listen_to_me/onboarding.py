@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -44,7 +45,7 @@ from .choices import (
 )
 from .hotkeys import Hotkeys
 from .mic_test_widget import APP_BUSY_TEXT, MicTestWidget, app_busy
-from .onboarding_engine import EnginePage, hint_label
+from .onboarding_engine import EnginePage, hint_label, hint_with_info, page_body
 from .qtutil import busy_cursor, elastic_combo, flash_button, guard_wheel
 from .widgets import HotkeyCaptureDialog
 
@@ -90,6 +91,7 @@ class OnboardingWizard(QWizard):
         self._hotkeys_paused_for_mic = False
         # Set once the user has moved on from the first page; see reject().
         self._past_start = False
+        self._screen_clamped = False
         self.setWindowTitle(f"Welcome to {APP_NAME}")
         self.setWizardStyle(QWizard.WizardStyle.ClassicStyle)
         self.setOption(QWizard.WizardOption.NoBackButtonOnStartPage, True)
@@ -112,6 +114,26 @@ class OnboardingWizard(QWizard):
         # the settings window): combos react to the wheel only once focused.
         guard_wheel(*self.findChildren(QComboBox))
 
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().showEvent(event)
+        if not self._screen_clamped:
+            self._screen_clamped = True
+            self._clamp_to_screen()
+
+    def _clamp_to_screen(self) -> None:
+        """Keep the wizard inside the available height of the screen it opens on."""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        max_h = screen.availableGeometry().height()
+        if max_h <= 0:
+            return
+        if self.minimumHeight() > max_h:
+            self.setMinimumSize(self.minimumWidth(), max_h)
+        if self.height() > max_h:
+            log.info("onboarding wizard height clamped to the available %dpx", max_h)
+            self.resize(self.width(), max_h)
+
     # -------------------------------------------------------------- pages
 
     def _build_hotkey_page(self) -> QWizardPage:
@@ -120,13 +142,13 @@ class OnboardingWizard(QWizard):
             "This key combination starts and stops a recording — from any application.",
             validate=self._validate_hotkey,
         )
-        layout = QVBoxLayout(page)
+        layout = QVBoxLayout(page_body(page))
         row = QWidget()
         rh = QHBoxLayout(row)
         rh.setContentsMargins(0, 0, 0, 0)
         self.hotkey_edit = QLineEdit(self.cfg["hotkey"])
         self.hotkey_edit.setToolTip(
-            "pynput format, e.g. <ctrl>+<alt>+<space>. Easiest: click “Change…” and press the keys."
+            "Format: <ctrl>+<alt>+<space>, or click “Change…” and press the keys."
         )
         # The field sits in a plain row with no label of its own, so name it
         # explicitly — a screen reader would announce a bare "edit" otherwise.
@@ -141,16 +163,20 @@ class OnboardingWizard(QWizard):
         # Styled as an error, not as one more grey hint — it sits directly
         # above the explanatory hint below and is the reason Next refused.
         self._hotkey_error.setProperty("role", "error")
+        self._hotkey_error.setVisible(False)
         layout.addWidget(self._hotkey_error)
         # Once Next has refused, the reason follows the field: it went on
         # naming the old value after the user had typed a working one, until
         # Next was pressed again — an error for a combination no longer there.
         self.hotkey_edit.textChanged.connect(self._recheck_hotkey_error)
-        layout.addWidget(hint_label(
-            "Pick a combination that no other application uses. The default "
-            "toggle mode records between two presses; hold (push-to-talk) can "
-            "be enabled later in Settings → General."
-        ))
+        layout.addWidget(
+            hint_with_info(
+                "Pick a combination that no other application uses.",
+                "The default toggle mode records between two presses. Hold mode "
+                "(push-to-talk) can be enabled later in Settings → General.",
+                accessible_name="About recording hotkey",
+            )
+        )
         layout.addStretch(1)
         return page
 
@@ -159,13 +185,14 @@ class OnboardingWizard(QWizard):
             "Spoken language",
             "The language you dictate in — speech is recognized locally, no cloud.",
         )
-        form = QFormLayout(page)
+        form = QFormLayout(page_body(page))
         self.language_combo = QComboBox()
         self.language_combo.addItems([language_label(code) for code, _ in LANGUAGES])
         self.language_combo.setCurrentText(language_label(self.cfg["language"]))
         self.language_combo.setToolTip(
             "The language you dictate in. Fixing it improves accuracy and speed over auto-detect."
         )
+        elastic_combo(self.language_combo)
         form.addRow("Spoken language:", self.language_combo)
         form.addRow(hint_label(
             "The next page picks the speech engine and model for this language."
@@ -177,7 +204,7 @@ class OnboardingWizard(QWizard):
             "Microphone",
             "The input device recordings are captured from.",
         )
-        form = QFormLayout(page)
+        form = QFormLayout(page_body(page))
         row = QWidget()
         rh = QHBoxLayout(row)
         rh.setContentsMargins(0, 0, 0, 0)
@@ -217,7 +244,7 @@ class OnboardingWizard(QWizard):
             "Startup",
             "How the app starts. That's it — Finish saves your choices.",
         )
-        layout = QVBoxLayout(page)
+        layout = QVBoxLayout(page_body(page))
         self.chk_autostart = QCheckBox("Start with the system (run in background)")
         self.chk_autostart.setChecked(bool(self.cfg["autostart"]))
         self.chk_autostart.setToolTip(
@@ -231,12 +258,13 @@ class OnboardingWizard(QWizard):
             "When disabled the settings window opens on launch."
         )
         layout.addWidget(self.chk_start_in_tray)
-        layout.addWidget(hint_label(
-            f"{APP_NAME} lives in the system tray — click the tray icon to open "
-            "this window again, right-click it for Settings, Help and Quit. "
-            "Every choice made here (and much more) can be changed there at "
-            "any time."
-        ))
+        layout.addWidget(
+            hint_with_info(
+                f"Click the tray icon to open {APP_NAME} again; right-click for Settings, Help, and Quit.",
+                "Every choice made here — and all other options — can be changed later in Settings at any time.",
+                accessible_name=f"About {APP_NAME} in the system tray",
+            )
+        )
         layout.addStretch(1)
         return page
 
@@ -285,14 +313,18 @@ class OnboardingWizard(QWizard):
         finally:
             self._app._register_hotkey()
 
+    def _set_hotkey_error(self, reason: str) -> None:
+        self._hotkey_error.setText(reason)
+        self._hotkey_error.setVisible(bool(reason))
+        self.hotkey_edit.setAccessibleDescription(reason)
+
     def _pick_hotkey(self) -> None:
         combo = self._capture_hotkey()
         if combo:
             self.hotkey_edit.setText(combo)
-            self._hotkey_error.setText("")
             # Cleared together with the label: a stale reason on the field
             # would still be read out after the picker replaced the value.
-            self.hotkey_edit.setAccessibleDescription("")
+            self._set_hotkey_error("")
 
     def _validate_hotkey(self) -> bool:
         """Refuse Next on an unusable combination, and point at the field.
@@ -306,12 +338,10 @@ class OnboardingWizard(QWizard):
         """
         hotkey = self.hotkey_edit.text().strip()
         if Hotkeys.validate(hotkey):
-            self._hotkey_error.setText("")
-            self.hotkey_edit.setAccessibleDescription("")
+            self._set_hotkey_error("")
             return True
         reason = _invalid_hotkey_reason(hotkey)
-        self._hotkey_error.setText(reason)
-        self.hotkey_edit.setAccessibleDescription(reason)
+        self._set_hotkey_error(reason)
         self.hotkey_edit.setFocus()
         return False
 
@@ -333,8 +363,7 @@ class OnboardingWizard(QWizard):
             log.debug("could not re-check the hotkey %r while editing", hotkey, exc_info=True)
             return
         reason = "" if valid else _invalid_hotkey_reason(hotkey)
-        self._hotkey_error.setText(reason)
-        self.hotkey_edit.setAccessibleDescription(reason)
+        self._set_hotkey_error(reason)
 
     def _mic_test_refusal(self) -> str | None:
         """The microphone test's can_start: not while a take runs (the

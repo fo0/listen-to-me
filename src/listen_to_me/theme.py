@@ -37,6 +37,10 @@ ACCENT_HOVER = "#4a66ea"
 ACCENT_DEEP = "#3a4dbb"
 # Second stop of the hero gradient on the Home page (indigo → violet).
 ACCENT_ALT = "#7b5bf5"
+# Darker hero gradient stops so white and #eef1ff hero text clear >= 4.5:1
+# WCAG AA contrast across both ends of the gradient (6.02:1 and 6.32:1).
+HERO_START = "#364fc7"
+HERO_END = "#5f3dc4"
 
 # Palette tokens per scheme. Kept together so the QSS below and the QPalette
 # stay in sync. "accent_soft" is the tinted selection/hover surface modern
@@ -69,6 +73,9 @@ _LIGHT = {
     "disabled_bg": "#e6e8ef",
     "danger": "#b3261e",
     "danger_hover": "#f7e7e5",
+    "warning": "#9a4a00",
+    "warning_soft": "#fef3c7",
+    "success": "#156e38",
 }
 _DARK = {
     "window": "#17181c",
@@ -87,6 +94,9 @@ _DARK = {
     "disabled_bg": "#1a1c21",  # see the light palette's note
     "danger": "#f2b8b5",
     "danger_hover": "#3b2a29",
+    "warning": "#f5b95b",
+    "warning_soft": "#332818",
+    "success": "#5ad28b",
 }
 
 
@@ -366,6 +376,16 @@ def _qss(t: dict) -> str:
        in muted grey the two are indistinguishable, so the message reads as one
        more hint rather than as the reason the wizard refused to continue. */
     QLabel[role="error"] {{ color: {t["danger"]}; font-weight: 600; }}
+    QLabel[role="warning"] {{ color: {t["warning"]}; font-weight: 600; }}
+    QLabel[role="success"] {{ color: {t["success"]}; font-weight: 600; }}
+    QLabel[role="beta"] {{
+        background: {t["accent_soft"]};
+        color: {t["accent_text"]};
+        border-radius: 4px;
+        padding: 1px 5px;
+        font-size: 8pt;
+        font-weight: 600;
+    }}
     QLabel[role="title"] {{ font-size: 15pt; font-weight: 600; }}
 
     /* Home page ------------------------------------------------------- */
@@ -373,17 +393,16 @@ def _qss(t: dict) -> str:
        inherit an opaque background. */
     QFrame#hero {{
         background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-            stop:0 {ACCENT}, stop:1 {ACCENT_ALT});
+            stop:0 {HERO_START}, stop:1 {HERO_END});
         border: none;
         border-radius: 14px;
     }}
-    /* While recording the hero flips to a warm "live" gradient. Deliberately a
-       shade deeper than the tray/icon red: the white hero text sits on the
-       upper-left stop, and the brighter red it started from left the secondary
-       hint line barely legible. */
+    /* While recording the hero flips to a warm "live" gradient. Deliberately
+       deep enough that both #ffffff and #fff0ed clear >= 4.5:1 across both
+       gradient stops. */
     QFrame#hero[state="recording"] {{
         background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-            stop:0 #cf3a34, stop:1 #e2582f);
+            stop:0 #b91c1c, stop:1 #c2410c);
     }}
     QFrame#hero QLabel {{ background: transparent; color: #ffffff; }}
     QLabel#heroState {{ font-size: 16pt; font-weight: 700; }}
@@ -419,6 +438,37 @@ def _qss(t: dict) -> str:
         padding: 11px 18px;
     }}
     QPushButton#heroCancel:hover {{ background: #22ffffff; }}
+    QPushButton#whatsNewPill {{
+        background: #2e000000;
+        color: #ffffff;
+        border: 1px solid #55ffffff;
+        border-radius: 12px;
+        padding: 4px 12px;
+        min-height: 0;
+        font-size: 8.5pt;
+        font-weight: 600;
+    }}
+    QPushButton#whatsNewPill:hover {{ background: #42000000; border-color: #88ffffff; }}
+    QPushButton#whatsNewPill:pressed {{ background: #55000000; }}
+    QPushButton#whatsNewPill:focus {{ border: 1px solid #ffffff; }}
+
+    QFrame#alertBar {{
+        background: {t["warning_soft"]};
+        border: 1px solid {t["border"]};
+        border-left: 3px solid {t["warning"]};
+        border-radius: 10px;
+        padding: 8px 12px;
+    }}
+    QFrame#updateBanner {{
+        background: {t["accent_soft"]};
+        border: 1px solid {t["border"]};
+        border-left: 3px solid {ACCENT_FILL};
+        border-radius: 10px;
+        padding: 8px 12px;
+    }}
+    QFrame#alertBar QLabel, QFrame#updateBanner QLabel {{
+        background: transparent;
+    }}
 
     /* Clickable at-a-glance stat cards + quick-action tiles. */
     /* Two widget classes wear this look: the at-a-glance cards are buttons
@@ -469,6 +519,10 @@ def _qss(t: dict) -> str:
         margin-top: 14px;
         padding: 12px 12px 6px 12px;
         background: {t["base"]};
+    }}
+    QGroupBox[compact="true"] {{
+        margin-top: 0px;
+        padding: 8px 10px;
     }}
     QGroupBox::title {{
         subcontrol-origin: margin;
@@ -585,6 +639,70 @@ def _qss(t: dict) -> str:
        disappear — ring them in the button's own foreground colour instead. */
     QPushButton#recordBtn:focus {{ border: 2px solid {ACCENT_DOWN}; padding: 9px 22px; }}
     QPushButton#heroCancel:focus {{ border: 1px solid #ffffff; }}
+
+    /* Inline info tooltip triggers — circular muted icon button with a
+       reserved transparent border so keyboard focus never shifts layout. */
+    QToolButton[role="info"], QPushButton[role="info"] {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 11px;
+        padding: 2px;
+        min-width: 20px;
+        min-height: 20px;
+        color: {t["muted"]};
+    }}
+    QToolButton[role="info"]:hover, QPushButton[role="info"]:hover {{
+        background: {t["hover"]};
+        color: {t["accent_text"]};
+    }}
+    QToolButton[role="info"]:pressed, QPushButton[role="info"]:pressed {{
+        background: {t["alt"]};
+    }}
+    QToolButton[role="info"]:focus, QPushButton[role="info"]:focus {{
+        border: 1px solid {ACCENT};
+    }}
+    QToolButton[role="info"]:disabled, QPushButton[role="info"]:disabled {{
+        background: transparent;
+        border: 1px solid transparent;
+        color: {t["disabled"]};
+    }}
+
+    QProgressBar {{
+        background: {t["alt"]};
+        border: 1px solid {t["border"]};
+        border-radius: 4px;
+        min-height: 8px;
+        max-height: 8px;
+        text-align: center;
+        color: {t["text"]};
+    }}
+    QProgressBar::chunk {{
+        background: {ACCENT_FILL};
+        border-radius: 3px;
+    }}
+
+    QListWidget#update_list {{
+        background: {t["base"]};
+        border: 1px solid {t["border"]};
+        border-radius: 8px;
+        padding: 4px;
+        outline: 0;
+    }}
+    QListWidget#update_list::item {{
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+    }}
+    QListWidget#update_list::item:hover:!selected {{
+        background: {t["hover"]};
+    }}
+    QListWidget#update_list::item:selected {{
+        background: {t["accent_soft"]};
+        color: {t["accent_text"]};
+    }}
+    QListWidget#update_list::item:focus {{
+        border-color: {t["accent_text"]};
+    }}
 
     /* The transparent border reserves the ring's space, so :focus only
        recolours it and the label never shifts. */

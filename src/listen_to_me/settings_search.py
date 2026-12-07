@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QStringListModel, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, QStringListModel, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QCompleter, QGroupBox, QLabel, QLineEdit, QRadioButton, QToolTip, QWidget,
 )
@@ -19,6 +19,23 @@ from .qtutil import clear_on_escape, keep_return_in_field
 log = logging.getLogger(__name__)
 
 SEPARATOR = " — "  # between the option and its page, in every row
+
+
+def _clean_text(text: str) -> str:
+    text = " ".join(text.replace("&&", "\0").replace("&", "").replace("\0", "&").split())
+    return text.rstrip(":").strip()
+
+
+def _enclosing_group_title(widget: QWidget, page: QWidget) -> str:
+    """Title of the nearest enclosing QGroupBox inside `page`, or ''."""
+    parent = widget.parentWidget()
+    while parent is not None and parent is not page:
+        if isinstance(parent, QGroupBox):
+            title = _clean_text(parent.title())
+            if title:
+                return title
+        parent = parent.parentWidget()
+    return ""
 
 
 def setting_label(widget) -> tuple[str, QWidget] | None:
@@ -32,20 +49,34 @@ def setting_label(widget) -> tuple[str, QWidget] | None:
         text, target = widget.text(), widget.buddy()
     else:
         return None
-    text = " ".join(text.replace("&&", "\0").replace("&", "").replace("\0", "&").split())
-    text = text.rstrip(":").strip()
+    text = _clean_text(text)
     return (text, target) if text else None
 
 
 def build_index(pages) -> dict[str, tuple[str, QWidget]]:
     """`{"<option> — <page>": (page title, widget)}` for every option shown on
-    `pages`, (title, page) pairs in sidebar order; hidden rows are left out."""
+    `pages`, (title, page) pairs in sidebar order; hidden rows are left out.
+
+    Duplicate labels on the same page (e.g. Audio's Microphone vs System audio
+    "Max recording length (s)") are disambiguated with their enclosing
+    QGroupBox title so neither setting is dropped."""
     index: dict[str, tuple[str, QWidget]] = {}
     for title, page in pages:
+        found_on_page: list[tuple[str, QWidget, QWidget]] = []
         for widget in page.findChildren(QWidget):
             found = setting_label(widget)
             if found is not None and widget.isVisibleTo(page):
-                index.setdefault(f"{found[0]}{SEPARATOR}{title}", (title, found[1]))
+                found_on_page.append((found[0], found[1], widget))
+        counts: dict[str, int] = {}
+        for label, _target, _widget in found_on_page:
+            counts[label] = counts.get(label, 0) + 1
+        for label, target, widget in found_on_page:
+            display = label
+            if counts[label] > 1:
+                group = _enclosing_group_title(widget, page)
+                if group and group != label:
+                    display = f"{group}: {label}"
+            index.setdefault(f"{display}{SEPARATOR}{title}", (title, target))
     return index
 
 
@@ -73,6 +104,11 @@ class SettingsSearch(QObject):
         self.completer = QCompleter(self._model, self)
         self.completer.setCompletionMode(QCompleter.CompletionMode.UnfilteredPopupCompletion)
         self.completer.setWidget(edit)
+        # Widen the popup past the ~186 px sidebar search field so
+        # "<Setting label> — <Page>" entries stay readable without clipping.
+        popup = self.completer.popup()
+        popup.setMinimumWidth(440)
+        popup.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.completer.activated[str].connect(self.open)
         edit.textEdited.connect(self._filter)
         # textChanged, not textEdited: Escape and a pick clear the field too.

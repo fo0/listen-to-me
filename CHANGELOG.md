@@ -49,51 +49,6 @@ changes at a glance.
   Pro on Parakeet and the turbo on a 6-core CPU (German keeps its fine-tunes);
   **Speed** takes a lighter Whisper model on the CPU. Saved as
   `autoconfig_focus`.
-
-### Changed
-
-- **Recent transcripts are numbered.** In the tray's and the floating icon's
-  **Recent transcripts** submenu each entry now leads with its number, newest
-  first, and that digit is its access key: with the submenu open, `2` copies
-  the transcript before last without arrowing down to it.
-- **`F5` refreshes the History list.** Settings → History does not follow
-  the history file while the window is open; `F5` now presses **Refresh** from
-  anywhere on the page, search field included, and the button's tooltip names
-  the key.
-- **A failed update check says when it failed.** Settings → Updates now reads
-  "Update check failed at 14:02: …", like the "Checked at" stamp on a
-  successful check, so a failure left on screen from hours ago no longer looks
-  like the current state.
-- **The floating icon's menu explains its last two silent entries.** **Copy
-  last transcript** and **Reset icon position** in the icon's right-click menu
-  now carry tooltips, like their tray twins and the other entries there.
-- **The tray's Microphone entry names the device in use.** Like **Dictation
-  language**, the entry reads "Microphone: USB Headset" (or "Microphone: System
-  default"), so checking the input before a call takes a glance instead of
-  opening the submenu. The name comes from the settings and the last device list
-  the app read; opening the menu never queries the audio system.
-- **`Ctrl+F` finds a setting.** From any page of the settings window, `Ctrl+F`
-  puts the caret in **Find a setting…** above the sidebar, so an option can be
-  looked up without reaching for the mouse. History and Help keep the key for
-  their own search.
-- **The setup wizard asks before dropping your choices.** Once you have moved
-  past its first page or changed the hotkey, **Cancel**, `Esc` or the close
-  button ask "Leave the setup?" instead of discarding everything picked so far;
-  **Keep setting up** is the default. An untouched wizard still closes at once.
-
-### Fixed
-
-- **Auto-configure no longer switches live typing off.** With live typing
-  ticked it stays on faster-whisper, the only engine that can type while you
-  speak, instead of picking Parakeet or OpenVINO.
-- **Hybrid laptop CPUs are no longer overrated.** An efficiency core now counts
-  half, so a 2P+8E chip gets `small` instead of the turbo it could not run in
-  real time.
-- **A screen reader announces the Home cards as buttons.** The three
-  at-a-glance cards (engine & model, language, microphone) were announced as a
-  frame with nothing to press. They are now reported as buttons whose press
-  opens the matching Settings page; they look and work as before.
-
 - **Fluid Speech Pro as a third Parakeet model.** Settings → Engine →
   **Parakeet model = fluid-speech-pro** runs FluidVoice's fine-tune of
   Parakeet TDT 0.6B v3: the same 25 languages, detected automatically, with
@@ -435,38 +390,36 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   hotkey ("Idle — press Ctrl+Alt+Space to record") instead of saying "the
   hotkey", and follow it when it is changed in the settings.
 
-### Fixed
-
-- **A modifier-only toggle hotkey no longer fires on every shortcut that
-  shares its modifiers.** With `Ctrl+Alt` or `Ctrl+Win` as the hotkey in
-  toggle mode, a take started or stopped as soon as the modifiers went down, so
-  every `Ctrl+Alt+X` or `Ctrl+Win+←` shortcut toggled a recording unnoticed and
-  pasted its transcript at the next press. Such a combination now fires when it
-  is released, and only if no other key went down while it was held. Hold mode
-  is unchanged.
-- **A failing assistant now says what to do.** The Assistant page's "Test
-  connection" has translated transport failures into one actionable sentence
-  for a while, but the notification after a real dictation still printed the
-  raw `requests` transport chain ("HTTPSConnectionPool(host='localhost',
-  port=11434): Max retries exceeded … NewConnectionError(…)") — a stack-trace
-  fragment in the one place the user is not sitting in the settings window
-  looking for it. Both paths now use the same wording, and the message still
-  says the raw transcript was inserted.
-- A `config.json` with a wrong-typed value (a quoted number, a string where a
-  number belongs, `null` where a value belongs) no longer reaches the code that
-  uses it: plausible hand-edits are repaired, anything else falls back to that
-  one option's default instead of failing during startup.
-- **A successful paste no longer leaves the transcript on the clipboard when
-  there was no text to restore.** With "Restore the previous clipboard content"
-  on and the clipboard copy at its default `on_failure`, the dictated text
-  stayed behind whenever the clipboard had held something that cannot be read
-  back as text — an image, a file list, or nothing at all — while the very same
-  settings cleared it again when the previous content happened to be text.
-  `on_failure` keeps the transcript only when it could not be inserted, so a
-  paste that went out now scrubs it either way, and says so in the log.
-
 ### Changed
 
+- **Recent transcripts are numbered.** In the tray's and the floating icon's
+  **Recent transcripts** submenu each entry now leads with its number, newest
+  first, and that digit is its access key: with the submenu open, `2` copies
+  the transcript before last without arrowing down to it.
+- **`F5` refreshes the History list.** Settings → History does not follow
+  the history file while the window is open; `F5` now presses **Refresh** from
+  anywhere on the page, search field included, and the button's tooltip names
+  the key.
+- **A failed update check says when it failed.** Settings → Updates now reads
+  "Update check failed at 14:02: …", like the "Checked at" stamp on a
+  successful check, so a failure left on screen from hours ago no longer looks
+  like the current state.
+- **The floating icon's menu explains its last two silent entries.** **Copy
+  last transcript** and **Reset icon position** in the icon's right-click menu
+  now carry tooltips, like their tray twins and the other entries there.
+- **The tray's Microphone entry names the device in use.** Like **Dictation
+  language**, the entry reads "Microphone: USB Headset" (or "Microphone: System
+  default"), so checking the input before a call takes a glance instead of
+  opening the submenu. The name comes from the settings and the last device list
+  the app read; opening the menu never queries the audio system.
+- **`Ctrl+F` finds a setting.** From any page of the settings window, `Ctrl+F`
+  puts the caret in **Find a setting…** above the sidebar, so an option can be
+  looked up without reaching for the mouse. History and Help keep the key for
+  their own search.
+- **The setup wizard asks before dropping your choices.** Once you have moved
+  past its first page or changed the hotkey, **Cancel**, `Esc` or the close
+  button ask "Leave the setup?" instead of discarding everything picked so far;
+  **Keep setting up** is the default. An untouched wizard still closes at once.
 - **Hiding the floating icon says how to bring it back.** **Hide floating
   icon** in the icon's own right-click menu used to make it vanish without a
   word. It now shows a notification naming the way back — Settings → Overlay,
@@ -637,3 +590,43 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 - Documentation and repository housekeeping in preparation for the public
   release (English-only main README with a separate German quick-start,
   contributor guide, hardened `.gitignore`).
+
+### Fixed
+
+- **Auto-configure no longer switches live typing off.** With live typing
+  ticked it stays on faster-whisper, the only engine that can type while you
+  speak, instead of picking Parakeet or OpenVINO.
+- **Hybrid laptop CPUs are no longer overrated.** An efficiency core now counts
+  half, so a 2P+8E chip gets `small` instead of the turbo it could not run in
+  real time.
+- **A screen reader announces the Home cards as buttons.** The three
+  at-a-glance cards (engine & model, language, microphone) were announced as a
+  frame with nothing to press. They are now reported as buttons whose press
+  opens the matching Settings page; they look and work as before.
+- **A modifier-only toggle hotkey no longer fires on every shortcut that
+  shares its modifiers.** With `Ctrl+Alt` or `Ctrl+Win` as the hotkey in
+  toggle mode, a take started or stopped as soon as the modifiers went down, so
+  every `Ctrl+Alt+X` or `Ctrl+Win+←` shortcut toggled a recording unnoticed and
+  pasted its transcript at the next press. Such a combination now fires when it
+  is released, and only if no other key went down while it was held. Hold mode
+  is unchanged.
+- **A failing assistant now says what to do.** The Assistant page's "Test
+  connection" has translated transport failures into one actionable sentence
+  for a while, but the notification after a real dictation still printed the
+  raw `requests` transport chain ("HTTPSConnectionPool(host='localhost',
+  port=11434): Max retries exceeded … NewConnectionError(…)") — a stack-trace
+  fragment in the one place the user is not sitting in the settings window
+  looking for it. Both paths now use the same wording, and the message still
+  says the raw transcript was inserted.
+- A `config.json` with a wrong-typed value (a quoted number, a string where a
+  number belongs, `null` where a value belongs) no longer reaches the code that
+  uses it: plausible hand-edits are repaired, anything else falls back to that
+  one option's default instead of failing during startup.
+- **A successful paste no longer leaves the transcript on the clipboard when
+  there was no text to restore.** With "Restore the previous clipboard content"
+  on and the clipboard copy at its default `on_failure`, the dictated text
+  stayed behind whenever the clipboard had held something that cannot be read
+  back as text — an image, a file list, or nothing at all — while the very same
+  settings cleared it again when the previous content happened to be text.
+  `on_failure` keeps the transcript only when it could not be inserted, so a
+  paste that went out now scrubs it either way, and says so in the log.

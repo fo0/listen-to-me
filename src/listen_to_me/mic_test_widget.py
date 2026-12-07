@@ -112,6 +112,36 @@ def _default_run(device, on_level, is_cancelled) -> dict:
     )
 
 
+# Button tooltips — updated whenever enabled state changes so disabled controls
+# always explain why they cannot be clicked right now.
+_START_TOOLTIP = (
+    "Record three seconds from the selected device and check that a "
+    "signal arrives. Speak normally — the level bar should move."
+)
+_START_RUNNING_TOOLTIP = "A microphone test is already running."
+_START_COOLDOWN_TOOLTIP = "Releasing the microphone after cancelling — ready in a moment."
+_CANCEL_TOOLTIP = "Stop the running microphone test."
+_CANCEL_IDLE_TOOLTIP = "No microphone test is running."
+
+
+class _StatusLabel(QLabel):
+    """Status label that hides itself (and its form row, if any) when empty so
+    the idle state wastes no vertical space."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._form: QFormLayout | None = None
+        self.setVisible(bool(text))
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt naming)
+        super().setText(text)
+        shown = bool(text)
+        if self._form is not None:
+            self._form.setRowVisible(self, shown)
+        else:
+            self.setVisible(shown)
+
+
 class _MicSignals(QObject):
     """Worker → main thread. The leading int is the generation the worker was
     started with; the widget ignores a payload that no longer matches it."""
@@ -169,20 +199,16 @@ class MicTestWidget(QWidget):
         buttons.setContentsMargins(0, 0, 0, 0)
         self.button = QPushButton("Test microphone (3 s)")
         self.button.setAutoDefault(False)
-        self.button.setToolTip(
-            "Record three seconds from the selected device and check that a "
-            "signal arrives. Speak normally — the level bar should move."
-        )
         self.button.clicked.connect(self.start)
         buttons.addWidget(self.button)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setAutoDefault(False)
         self.cancel_button.setEnabled(False)
-        self.cancel_button.setToolTip("Stop the running microphone test.")
         self.cancel_button.clicked.connect(self.cancel)
         buttons.addWidget(self.cancel_button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
+        self._sync_button_tooltips()
 
         self._level_row = level_row = QHBoxLayout()
         level_row.setContentsMargins(0, 0, 0, 0)
@@ -200,8 +226,9 @@ class MicTestWidget(QWidget):
 
         # Elastic and selectable: a failure carries PortAudio's message, often
         # with a long device name — it must neither widen the page nor be
-        # impossible to copy into a search.
-        self.status = QLabel("")
+        # impossible to copy into a search. Hidden while empty so idle forms
+        # waste no blank row.
+        self.status = _StatusLabel("")
         self.status.setProperty("role", "hint")
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -223,6 +250,8 @@ class MicTestWidget(QWidget):
         form.addRow("", self)
         form.addRow(self.level_label, self.level_bar)
         form.addRow("", self.status)
+        self.status._form = form
+        form.setRowVisible(self.status, bool(self.status.text()))
 
     # -------------------------------------------------------------- control
 
@@ -259,6 +288,7 @@ class MicTestWidget(QWidget):
         if refocus:
             self.cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self.button.setEnabled(False)
+        self._sync_button_tooltips()
         self.level_bar.setValue(0)
         # Before the status line: a host reacting to `started` (Settings
         # clears its "another test is running" note) must not overwrite it.
@@ -301,8 +331,21 @@ class MicTestWidget(QWidget):
             self._cooldown.start()
         else:
             self.button.setEnabled(True)
+        self._sync_button_tooltips()
         self.finished.emit(CANCELLED)
         return True
+
+    def _sync_button_tooltips(self) -> None:
+        """Keep disabled-reason tooltips in sync with button enabled state."""
+        if self._running:
+            self.button.setToolTip(_START_RUNNING_TOOLTIP)
+        elif self._cooldown.isActive():
+            self.button.setToolTip(_START_COOLDOWN_TOOLTIP)
+        else:
+            self.button.setToolTip(_START_TOOLTIP)
+        self.cancel_button.setToolTip(
+            _CANCEL_TOOLTIP if self.cancel_button.isEnabled() else _CANCEL_IDLE_TOOLTIP
+        )
 
     def _say(self, text: str, *, error: bool = False) -> None:
         """Show `text` on the status line and voice it on the test button.
@@ -322,6 +365,7 @@ class MicTestWidget(QWidget):
     def _end_cooldown(self) -> None:
         if not self._running:
             self.button.setEnabled(True)
+            self._sync_button_tooltips()
 
     def _settle(self) -> None:
         self._running = False
@@ -332,6 +376,7 @@ class MicTestWidget(QWidget):
         if refocus:
             self.button.setFocus(Qt.FocusReason.OtherFocusReason)
         self.cancel_button.setEnabled(False)
+        self._sync_button_tooltips()
 
     # ------------------------------------------------------------- results
 

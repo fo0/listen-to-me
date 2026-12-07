@@ -194,17 +194,60 @@ def elastic_label(*labels, min_chars: int = 24) -> None:
         label.setMinimumWidth(min_chars * label.fontMetrics().averageCharWidth())
 
 
-def set_status_error(label, error: bool) -> None:
-    """Style a status line built as a hint (`role="hint"`) as a failure
-    (`role="error"`, the danger colour of theme.py) or back as the muted note
-    — the shape of `widgets.HotkeyCaptureDialog._set_display`. A writer calls
-    it on every write, so an error style never survives into the next result."""
-    role = "error" if error else "hint"
+def _set_label_role(label, role: str) -> None:
     if label.property("role") != role:
         label.setProperty("role", role)
         # A dynamic property only restyles once the style re-polishes.
         label.style().unpolish(label)
         label.style().polish(label)
+
+
+def set_status_error(label, error: bool) -> None:
+    """Style a status line built as a hint (`role="hint"`) as a failure
+    (`role="error"`, the danger colour of theme.py) or back as the muted note
+    — the shape of `widgets.HotkeyCaptureDialog._set_display`. A writer calls
+    it on every write, so an error style never survives into the next result."""
+    _set_label_role(label, "error" if error else "hint")
+
+
+def set_status_feedback(
+    label,
+    text: str,
+    *,
+    error: bool = False,
+    warning: bool = False,
+    success: bool = False,
+    auto_clear_ms: int = 0,
+) -> None:
+    """Write `text` into a status label with semantic styling and optional
+    auto-clear for transient notices (success/hint).
+
+    Errors and warnings stay sticky regardless of `auto_clear_ms` so the user
+    never misses a problem. A generation counter on the label ensures a newer
+    message cancels any pending clear timer from an earlier one.
+    """
+    if error:
+        role = "error"
+    elif warning:
+        role = "warning"
+    elif success:
+        role = "success"
+    else:
+        role = "hint"
+    _set_label_role(label, role)
+    label.setText(text)
+    gen = int(label.property("_feedbackGen") or 0) + 1
+    label.setProperty("_feedbackGen", gen)
+    if auto_clear_ms > 0 and text and not error and not warning:
+        def _clear() -> None:
+            try:
+                if label.property("_feedbackGen") == gen:
+                    label.setText("")
+                    _set_label_role(label, "hint")
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(auto_clear_ms, _clear)
 
 
 def text_rows_height(widget, rows: int, *, extra: int = 12) -> int:
@@ -397,21 +440,31 @@ def flash_button(button, message: str, label: str, *, ms: int = 1500) -> None:
 
     The width is pinned across both labels first so the button (and the row
     beside it) does not reflow twice — same reasoning as `copy_with_feedback`.
+    The flashed outcome is also written to the accessible description so screen
+    readers announce it, and restored once the flash ends.
 
     Qt main thread only.
     """
-    widest = 0
+    if not button.property("flashBaseDescriptionSaved"):
+        button.setProperty("flashBaseDescriptionSaved", True)
+        button.setProperty("flashBaseDescription", button.accessibleDescription())
+    widest = button.minimumWidth()
     for candidate in (label, message):
         button.setText(candidate)
         widest = max(widest, button.sizeHint().width())
     button.setMinimumWidth(widest)
     button.setText(message)
+    button.setAccessibleDescription(message)
+    gen = int(button.property("_flashGen") or 0) + 1
+    button.setProperty("_flashGen", gen)
 
     def restore():
         # The window (and with it this button) may be gone by now — a deleted
         # C++ object raises RuntimeError through the Python wrapper.
         try:
-            button.setText(label)
+            if button.property("_flashGen") == gen:
+                button.setText(label)
+                button.setAccessibleDescription(button.property("flashBaseDescription") or "")
         except RuntimeError:
             pass
 
@@ -431,6 +484,23 @@ def pil_to_pixmap(img) -> QPixmap:
     return QPixmap.fromImage(qimg)
 
 
-def tray_icon(state: str = "idle", size: int = 64) -> QIcon:
-    """QIcon of the plain microphone glyph for the system tray."""
-    return QIcon(pil_to_pixmap(mic_image(state, size)))
+_TRAY_SIZES = (16, 20, 24, 32, 48)
+
+
+def tray_icon(
+    state: str = "idle",
+    size: int | None = None,
+    *,
+    light_bg: bool | None = None,
+    badge: str | None = None,
+) -> QIcon:
+    """Multi-size QIcon of the microphone glyph for sharp HiDPI system trays."""
+    if light_bg is None:
+        from .theme import is_dark
+
+        light_bg = not is_dark()
+    sizes = _TRAY_SIZES if size is None or size in _TRAY_SIZES else (*_TRAY_SIZES, size)
+    icon = QIcon()
+    for px in sizes:
+        icon.addPixmap(pil_to_pixmap(mic_image(state, px, light_bg=light_bg, badge=badge)))
+    return icon

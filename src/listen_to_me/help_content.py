@@ -4,49 +4,156 @@ Kept deliberately Qt-free and as plain structured data so it stays easy to
 extend, can be rendered anywhere (the Settings → Help ``QTextBrowser``, an
 exported HTML file, tests) and imports without pulling in PySide6.
 
-Add a topic by appending a dict to :data:`HELP_TOPICS`; ``help_html()`` builds
-the "jump to" table of contents and the anchors for it automatically.
+Add a topic by appending a dict with ``id``, ``category``, ``title``, and
+``body`` to :data:`HELP_TOPICS`; ``help_html()`` builds the grouped table of
+contents, category headings, and anchors automatically.
 """
 
 from __future__ import annotations
 
+import html
+
 from . import APP_NAME, REPO_URL
 from .failed_takes_text import RETENTION_DAYS
 
-# Each topic: a short anchor ``id``, a ``title`` and an HTML ``body`` (a subset
-# of HTML that Qt's rich-text engine renders: headings, paragraphs, lists,
-# <b>/<code>, links). The CUDA entry comes first — it is the most common cause
-# of a failed transcription on the portable Windows build.
+HELP_CATEGORIES: tuple[str, ...] = (
+    "Quick Reference",
+    "Engines & Hardware",
+    "Features",
+    "Troubleshooting",
+)
+
+# Each topic: a short anchor ``id``, a ``category`` from HELP_CATEGORIES, a
+# ``title`` and an HTML ``body`` (a subset of HTML that Qt's rich-text engine
+# renders: headings, paragraphs, lists, <b>/<code>, links).
 HELP_TOPICS: list[dict] = [
+    # ------------------------------------------------------- Quick Reference
+    {
+        "id": "recording-modes",
+        "category": "Quick Reference",
+        "title": "Push-to-talk vs Toggle & recording controls",
+        "body": f"""
+<p>Dictate from any application using the global hotkey (default
+<code>Ctrl+Alt+Space</code>), the floating status icon, the tray menu, or the
+<b>Home</b> page.</p>
+<ul>
+<li><b>Toggle mode (default):</b> press once to start recording, press again to
+stop and insert the text. Modifier-only chords (such as <code>Ctrl+Alt</code>)
+fire on release only if no other key was pressed while held.</li>
+<li><b>Hold (push-to-talk) mode:</b> keep the hotkey held while speaking and
+release to transcribe. A quick tap shorter than 0.3&nbsp;s is ignored.</li>
+<li><b>Stop after silence</b> (<b>Settings → Audio</b>, toggle mode only):
+automatically finishes a microphone dictation once you pause for the configured
+number of seconds.</li>
+<li><b>Maximum recording length:</b> a notification warns 30&nbsp;seconds before
+the cap ends a take &mdash; click that notification to extend the recording
+without a gap (up to one hour total).</li>
+<li><b>Long transcriptions:</b> while transcribing, choose
+<b>Don&rsquo;t insert this transcript</b> in the tray or floating icon menu to
+keep the finished text in <b>Settings → History</b> instead of pasting it into
+whatever window you switched to.</li>
+<li><b>Pause hotkey:</b> temporarily suspend the global hotkey from the tray or
+floating icon menu while gaming or using remote desktop (resets on restart).</li>
+</ul>
+""",
+    },
+    {
+        "id": "shortcuts",
+        "category": "Quick Reference",
+        "title": "Keyboard shortcuts & log files",
+        "body": f"""
+<p><b>Settings window shortcuts</b></p>
+<ul>
+<li><code>Ctrl+S</code> &mdash; Apply all changes from any field without closing
+the window.</li>
+<li><code>Ctrl+Tab</code> / <code>Ctrl+Shift+Tab</code> (or
+<code>Ctrl+PgDown</code> / <code>Ctrl+PgUp</code>) &mdash; Step through settings
+pages.</li>
+<li><code>Ctrl+F</code> &mdash; Jump to <b>Find a setting…</b> above the sidebar
+(on <b>History</b> and <b>Help</b>, searches that page instead).</li>
+<li><code>F3</code> / <code>Shift+F3</code> &mdash; Next / previous match on the
+<b>Help</b> page from anywhere in the document.</li>
+<li><code>F5</code> &mdash; Refresh the <b>History</b> list.</li>
+<li><code>Esc</code> &mdash; Clears the search field on <b>History</b> or
+<b>Help</b> first; pressing <code>Esc</code> again closes the window.</li>
+<li><code>1</code>&ndash;<code>5</code> &mdash; With the tray or floating icon
+<b>Recent transcripts</b> submenu open, copies that numbered transcript directly.</li>
+</ul>
+<p><b>Logs &amp; configuration files</b></p>
+<ul>
+<li><b>Tray menu → Open log file</b> opens <code>listen-to-me.log</code>
+directly (the file named in error notifications).</li>
+<li><b>Tray menu → Open config folder</b> opens the directory holding
+<code>config.json</code>, <code>history.json</code>, and the rotating log files.</li>
+<li><b>Clickable notifications:</b> clicking a notification that names a page
+(e.g. <i>Settings → Audio</i>, <i>Settings → History</i>) or the log file opens
+that destination directly.</li>
+</ul>
+""",
+    },
+    # ---------------------------------------------------- Engines & Hardware
+    {
+        "id": "autoconfig",
+        "category": "Engines & Hardware",
+        "title": "Pick the best engine for this PC (Auto-configure)",
+        "body": """
+<p>Not sure which backend, model or device to choose? <b>Settings → Engine →
+Auto-configure for this PC</b> (in the <b>Detected hardware &amp; model
+status</b> box) picks the most accurate setup that still runs well on your
+computer, for the <b>spoken language</b> selected on that page.</p>
+<ul>
+<li>It prefers an NVIDIA graphics card, then the fast <a href="#parakeet">Parakeet</a>
+engine (when installed and compatible with your language), then an Intel Arc
+graphics card through <a href="#intel">OpenVINO</a>, and otherwise the processor
+&mdash; with a smaller model on a weaker one.</li>
+<li><b>Optimize for</b> beside the button keeps the recommendation on one device
+class: <b>CPU</b> (the processor, even with a graphics card present), <b>GPU</b>
+(NVIDIA via CUDA first, else Intel graphics via OpenVINO), or <b>NPU</b> (Intel
+NPU via OpenVINO, starting with <code>small</code>). <b>Auto (recommended)</b>
+uses the full order above.</li>
+<li><b>Focus</b> weighs accuracy against speed: <b>Balanced (recommended)</b>
+is the default; <b>Quality</b> picks a more accurate model (Whisper
+<code>large-v3</code> on NVIDIA GPU, Fluid Speech Pro on Parakeet, turbo on a
+fast CPU &mdash; German keeps its fine-tunes); <b>Speed</b> chooses a lighter
+Whisper model on the CPU.</li>
+<li>With <a href="#live-typing">live typing</a> ticked, Auto-configure stays on
+faster-whisper, the only engine that can type while you speak.</li>
+<li>A GPU or NPU that no installed engine can use is greyed out with the reason
+below the list.</li>
+<li><b>Use these settings</b> only fills in the fields: nothing is saved until
+you press <b>Apply</b> or <b>Save</b>, and your spoken language is never changed.</li>
+</ul>
+""",
+    },
     {
         "id": "cuda",
+        "category": "Engines & Hardware",
         "title": "Transcription failed: cublas64_12.dll not found (GPU / CUDA errors)",
         "body": f"""
 <p><b>What it means.</b> <code>cublas64_12.dll</code> is an NVIDIA <b>CUDA&nbsp;12</b>
 library (cuBLAS). {APP_NAME} tried to transcribe on your <b>GPU</b>, but the CUDA
-runtime libraries needed for that are not installed on your system. The portable
-build does not ship them, so loading or running the model on the GPU fails.</p>
+runtime library needed for that is not installed on your system. The portable
+build does not ship it, so loading or running the model on the GPU fails.</p>
 
-<p>{APP_NAME} now <b>falls back to the CPU automatically</b> when these libraries
-are missing, so transcription keeps working — you will see a one-time notice that
-it switched to CPU for the session. The steps below are only needed if you want
-to make CPU the permanent choice, or to run on the GPU on purpose.</p>
+<p>{APP_NAME} <b>falls back to the CPU automatically</b> when CUDA libraries are
+missing, so transcription keeps working &mdash; you will see a one-time notice
+that it switched to CPU for the session. The steps below are only needed if you
+want to make CPU the permanent choice, or to run on the GPU on purpose.</p>
 
-<p><b>Quick fix — works on any PC.</b> Open <b>Settings → Engine → Device</b> and
-set it to <b>CPU</b>. No CUDA required. It is a bit slower but reliable; for the
-small models the difference is minor.</p>
+<p><b>Quick fix &mdash; works on any PC.</b> Open <b>Settings → Engine → Device</b>
+and set it to <b>CPU</b>. No CUDA required. It is a bit slower but reliable; for
+the small models the difference is minor.</p>
 
 <p><b>The recording that failed is not lost.</b> While the history is on, its
 audio is kept for {RETENTION_DAYS}&nbsp;days: once the device is fixed, press <b>Retry</b> on
 its row in <b>Settings → History</b> to transcribe it again.</p>
 
-<p><b>Use the GPU (NVIDIA graphics cards only).</b> You need a recent NVIDIA
-driver plus the CUDA&nbsp;12 runtime library <b>cuBLAS</b>. Either install the
-CUDA Toolkit, or place the required DLLs next to <code>ListenToMe-*.exe</code>
-or in a folder on your <code>PATH</code>. cuDNN is <b>no longer required</b> for
-this backend &mdash; the CTranslate2 wheels since 4.6.3 (what pip resolves today)
-are built without it; only an older, pinned CTranslate2 in a source install
-still needs cuDNN&nbsp;9 for CUDA&nbsp;12.</p>
+<p><b>Use the GPU (NVIDIA graphics cards only).</b> For <b>faster-whisper</b>,
+you need a recent NVIDIA driver plus <b>cuBLAS&nbsp;12 only</b> &mdash; cuDNN is
+<b>not required</b> since CTranslate2&nbsp;4.6.3 (the wheel pip resolves today).
+Either install the CUDA&nbsp;12 Toolkit, or place the cuBLAS&nbsp;12 DLLs next to
+<code>ListenToMe-*.exe</code> or on your <code>PATH</code>. Only an older,
+pinned CTranslate2 (&lt;&nbsp;4.6.3) in a source install still needs cuDNN&nbsp;9.</p>
 
 <p><b>Download links</b></p>
 <ul>
@@ -61,18 +168,19 @@ still needs cuDNN&nbsp;9 for CUDA&nbsp;12.</p>
 <a href="https://github.com/SYSTRAN/faster-whisper#gpu">github.com/SYSTRAN/faster-whisper</a></li>
 </ul>
 
-<p><b>No NVIDIA GPU?</b> Then CUDA cannot work &mdash; use <b>Device = CPU</b>
-(see the quick fix above), or switch to the <b>OpenVINO backend</b> for Intel
-GPUs/NPUs (see the next topic). AMD graphics are not supported for acceleration
-yet.</p>
+<p><b>No NVIDIA GPU?</b> CUDA cannot run without one &mdash; use
+<b>Device = CPU</b>, try the <a href="#parakeet">Parakeet</a> backend on CPU, or
+switch to the <a href="#intel">OpenVINO</a> backend for Intel GPUs/NPUs. AMD
+graphics are not supported for acceleration yet.</p>
 """,
     },
     {
         "id": "intel",
+        "category": "Engines & Hardware",
         "title": "Use an Intel GPU or NPU (OpenVINO backend)",
         "body": f"""
 <p>{APP_NAME} can transcribe on Intel hardware &mdash; the integrated GPU of
-most Intel CPUs, Arc graphics cards and the NPU (&ldquo;AI&nbsp;Boost&rdquo; in
+most Intel CPUs, Arc graphics cards, and the NPU (&ldquo;AI&nbsp;Boost&rdquo; in
 Core&nbsp;Ultra processors) &mdash; through the <b>OpenVINO</b> backend.</p>
 <ul>
 <li>Open <b>Settings → Engine → Backend</b> and select
@@ -80,75 +188,278 @@ Core&nbsp;Ultra processors) &mdash; through the <b>OpenVINO</b> backend.</p>
 GPU, then the NPU, then the CPU.</li>
 <li>The model is downloaded again for this backend (pre-converted
 <code>OpenVINO/whisper-&hellip;-ov</code> models from Hugging Face) &mdash; a
-one-time setup per model and precision.</li>
-<li>GPU/NPU acceleration needs a current Intel graphics / NPU driver. If the
-device cannot run the model, {APP_NAME} falls back to the CPU for the session
-and shows a one-time notice.</li>
+one-time setup per model and precision (<code>int8</code> / <code>fp16</code> /
+<code>int4</code>). Compiled GPU/NPU models are cached locally so later starts
+are fast.</li>
+<li>GPU/NPU acceleration needs a current Intel graphics /
+<a href="https://www.intel.com/content/www/us/en/download/794734/intel-npu-driver-windows.html">NPU driver</a>.
+If the device cannot run the model, {APP_NAME} falls back to the CPU for the
+session and shows a one-time notice.</li>
 <li>Running from source, install the extra first:
-<code>pip install -e ".[openvino]"</code> (or just
-<code>pip install openvino-genai</code>). The portable Windows build ships it
-already.</li>
-<li>Not available on this backend: the <code>distil-&hellip;.en</code> model
-presets and the VAD silence filter.</li>
+<code>pip install -e ".[openvino]"</code> (or <code>pip install openvino-genai</code>).
+The portable Windows build ships it already.</li>
+<li><b>Not available on OpenVINO:</b> the <code>distil-&hellip;.en</code> presets,
+<code>distil-large-v3.5</code>, and the German turbo preset
+(<code>jimmymeister/whisper-large-v3-turbo-german-ct2</code>) &mdash; they are
+hidden while OpenVINO is selected and swapped to the closest supported model.
+The <b>VAD silence filter</b>, <b>beam size</b>, <b>CPU threads</b>, and
+<a href="#live-typing">live typing</a> also do not apply to OpenVINO.</li>
 </ul>
 """,
     },
     {
-        "id": "autoconfig",
-        "title": "Pick the best engine for this PC (Auto-configure)",
-        "body": """
-<p>Not sure which backend, model or device to choose? <b>Settings → Engine →
-Auto-configure for this PC</b> (in the <b>Detected hardware &amp; model
-status</b> box) picks the most accurate setup that still runs well on your
-computer, for the <b>spoken language</b> selected on that page.</p>
+        "id": "parakeet",
+        "category": "Engines & Hardware",
+        "title": "Maximum speed with the Parakeet backend",
+        "body": f"""
+<p>Set <b>Settings → Engine → Backend = Parakeet</b> to run NVIDIA&rsquo;s
+<b>Parakeet TDT</b> via ONNX Runtime &mdash; a fast local engine with built-in
+punctuation and capitalization that transcribes many times faster than Whisper,
+even on a CPU.</p>
 <ul>
-<li>It prefers an NVIDIA graphics card, then the fast <b>Parakeet</b> engine
-(when it is installed and understands your language), then an Intel Arc
-graphics card through OpenVINO, and otherwise the processor &mdash; with a
-smaller model on a weaker one.</li>
-<li><b>Optimize for</b> beside the button keeps the recommendation on one kind
-of device: <b>CPU</b> (the processor, even with a graphics card there),
-<b>GPU</b> (an NVIDIA card first, else the Intel graphics through OpenVINO
-&mdash; a smaller model on graphics that are not an Arc) or <b>NPU</b> (the
-Intel NPU through OpenVINO, starting with the small model). <b>Auto
-(recommended)</b> is the order above. Choosing one changes no engine setting
-by itself.</li>
-<li><b>Focus</b> weighs accuracy against speed. <b>Balanced (recommended)</b>
-is the order above; <b>Quality</b> takes a slower, more accurate model where
-there is one (Whisper large-v3 on an NVIDIA card, Fluid Speech Pro on
-Parakeet &mdash; German keeps its fine-tunes); <b>Speed</b> a lighter Whisper
-model on the processor.</li>
-<li>With <b>live typing</b> ticked it stays on faster-whisper, the only engine
-that can type while you speak.</li>
-<li>A GPU or NPU no installed engine can use is greyed out, with the reason
-below the list &mdash; for example OpenVINO not installed, or no NPU driver.
-Auto-configure then says why it cannot recommend for it instead of picking
-another device.</li>
-<li>Before anything changes it shows what it recommends, why, roughly how much
-it downloads, and every field it would change &mdash; and asks first.</li>
-<li><b>Use these settings</b> only fills in the fields: nothing is saved until
-you press <b>Apply</b> or <b>Save</b>, and the spoken language is never
-changed.</li>
-<li>The setup wizard of the first launch makes the same recommendation as
-<b>Auto</b>:
-<b>Recommended for this PC</b> is preselected on its engine page, and
-<b>Choose manually</b> shows the individual fields instead.</li>
+<li><b><code>parakeet-tdt-0.6b-v3</code> (default):</b> 25 European languages
+(including English and German), auto-detected (~640&nbsp;MB at <code>int8</code>,
+~2.4&nbsp;GB at <code>fp32</code>).</li>
+<li><b><code>parakeet-primeline-de</code>:</b> primeline&rsquo;s German
+fine-tune &mdash; lower German error rates at the same speed, <b>German only</b>
+(~640&nbsp;MB at <code>int8</code>).</li>
+<li><b><code>fluid-speech-pro</code>:</b> FluidVoice&rsquo;s multilingual
+fine-tune &mdash; higher accuracy across all 25 languages, about half as fast as
+<code>v3</code> on a CPU (~800&nbsp;MB at <code>int8</code>, ~2.7&nbsp;GB at
+<code>fp32</code>).</li>
+<li><b>Automatic language detection:</b> the Whisper model preset, language
+dropdown, initial prompt, beam size, VAD filter, and <a href="#live-typing">live
+typing</a> do not apply to Parakeet and are greyed out while it is selected.</li>
+<li><b>Hardware:</b> runs on NVIDIA GPUs (CUDA) or any CPU via ONNX Runtime;
+<code>int8</code> is recommended on CPU, <code>fp32</code> on GPU. The portable
+Windows build ships it already; from source install
+<code>pip install -e ".[parakeet]"</code> (for CUDA from source, swap
+<code>onnxruntime</code> for <code>onnxruntime-gpu</code>).</li>
 </ul>
 """,
     },
+    {
+        "id": "models",
+        "category": "Engines & Hardware",
+        "title": "First recording is slow / where are the models stored",
+        "body": f"""
+<p>Speech models for <b>faster-whisper</b>, <b>OpenVINO</b>, and <b>Parakeet</b>
+are downloaded from Hugging Face <b>on first use</b> (a one-time setup per
+backend and model) and loaded from the local cache on every later run.</p>
+<ul>
+<li><b>Pre-download ahead of time:</b> use <b>Settings → Engine → Download /
+load model</b> to fetch the selected model before your first dictation. Progress
+is shown inline (with a <b>Cancel</b> button) and mirrored on the floating icon
+and tray tooltip.</li>
+<li><b>Model storage folder:</b> view or change the location under
+<b>Settings → Engine → Model download folder</b>. When left empty, {APP_NAME}
+uses the standard Hugging Face cache (honouring <code>HF_HOME</code> and
+<code>HF_HUB_CACHE</code> if set in your environment).</li>
+<li><b>Custom models:</b> choose <b>Custom model id…</b> in the Whisper model
+dropdown to load any CTranslate2 Whisper repository from Hugging Face.</li>
+<li><b>Speed tips:</b> smaller Whisper models (<code>tiny</code>,
+<code>base</code>, <code>small</code>) or the <a href="#parakeet">Parakeet</a>
+backend are fast on CPU; <code>medium</code> and <code>large-v3</code> work best
+on a GPU. Setting your spoken language explicitly (instead of Auto-detect)
+improves both accuracy and speed on Whisper backends.</li>
+</ul>
+""",
+    },
+    # -------------------------------------------------------------- Features
+    {
+        "id": "system-audio",
+        "category": "Features",
+        "title": "Recording system audio (calls, meetings, videos)",
+        "body": f"""
+<p>A second global hotkey records what your computer <i>plays</i> &mdash; calls,
+meetings, videos, or voice messages &mdash; and transcribes it locally with the
+same model. Configure it under <b>Settings → Audio → System audio</b> (empty
+hotkey = off, though <b>Record system audio</b> stays available in the tray and
+floating icon menus).</p>
+<ul>
+<li><b>Windows (portable .exe):</b> works out of the box for every output device
+(including USB headsets) &mdash; the release ships PortAudio with WASAPI
+loopback, showing each output as <code>… [Loopback]</code>.</li>
+<li><b>Windows (from source):</b> enable <i>Stereo Mix</i> in Windows Sound
+Control Panel (Recording tab → right-click → <b>Show Disabled Devices</b>) or
+use a virtual cable such as <a href="https://vb-audio.com/Cable/">VB-CABLE</a>.</li>
+<li><b>Linux:</b> works out of the box via PulseAudio / PipeWire
+<code>Monitor of …</code> sources. <b>macOS:</b> install a virtual output such
+as <a href="https://existential.audio/blackhole/">BlackHole</a>.</li>
+<li><b>Cursor vs clipboard:</b> untick <b>Insert the transcript at the cursor</b>
+under System audio to copy finished meeting transcripts to the clipboard instead
+of pasting them into whichever window is focused when transcription finishes.</li>
+<li><b>Separate defaults:</b> system audio has its own 15-minute default length
+cap (900&nbsp;s) and its own <a href="#assistant">Assistant profile</a>. If no
+loopback device is available, the take is refused rather than silently recording
+your microphone.</li>
+<li><b>Fallback lever:</b> if the bundled PortAudio ever causes audio issues on
+Windows, set <code>"bundled_portaudio": false</code> under
+<code>system_audio</code> in <code>config.json</code> and restart to fall back
+to the wheel&rsquo;s PortAudio (disables WASAPI loopback).</li>
+</ul>
+""",
+    },
+    {
+        "id": "live-typing",
+        "category": "Features",
+        "title": "Live typing while you speak (experimental)",
+        "body": f"""
+<p>Enable <b>Settings → General → Live typing</b> to type stable parts of your
+dictation into the focused field while you are still speaking, with the
+remainder inserted as soon as you stop.</p>
+<ul>
+<li><b>Append-only plain text:</b> never sends Backspace, Enter, or Tab, and
+pauses automatically while <code>Ctrl</code>, <code>Alt</code>,
+<code>Shift</code>, or <code>Win</code> is held (Windows) so stray shortcuts
+cannot trigger.</li>
+<li><b>Requirements:</b> requires the <b>faster-whisper</b> backend (not
+available on OpenVINO or Parakeet). In <b>hold</b> mode, use a modifier-free
+hotkey such as <code>F9</code> so holding the key does not block typing.</li>
+<li><b>Assistant note:</b> live typing skips Assistant post-processing because
+text has already been typed at the cursor.</li>
+</ul>
+""",
+    },
+    {
+        "id": "assistant",
+        "category": "Features",
+        "title": "Assistant (LLM) cleanup & connection setup",
+        "body": f"""
+<p>The optional Assistant sends finished transcripts to an OpenAI-compatible
+<code>/chat/completions</code> endpoint (such as local
+<a href="https://ollama.com">Ollama</a>, LM&nbsp;Studio, llama.cpp, OpenWebUI,
+or a hosted API) to clean up punctuation, formatting, or meeting notes. It is
+off by default.</p>
+<ul>
+<li><b>Shared connection, two independent profiles:</b> configure the API base
+URL (default <code>http://localhost:11434/v1</code>), model, API key,
+temperature, and <b>request timeout</b> (default 120&nbsp;s) once under
+<b>Settings → Assistant → Connection</b>. Then enable and customize
+<b>Microphone dictation</b> and <b>System audio</b> independently &mdash; each
+has its own switch and editable system prompt (with <b>Reset to default…</b>),
+and <b>System audio</b> also accepts an optional <b>model override</b>.</li>
+<li><b>Verify before dictating:</b> pick a profile next to <b>Test connection</b>
+to send a sample sentence and inspect the reply. A running test can be stopped
+at any time with <b>Cancel</b>.</li>
+<li><b>API key visibility:</b> click <b>Show</b> beside the key field to verify
+what you pasted; it masks itself again as soon as you leave the page.</li>
+<li><b>Ollama quick check:</b> install Ollama, pull your model (e.g.
+<code>ollama pull llama3.2</code>), and ensure the Ollama service is running.</li>
+<li><b>Safe fallback:</b> if the request times out or fails, {APP_NAME} inserts
+the raw transcript and shows an actionable notification &mdash; your dictation
+is never lost.</li>
+</ul>
+""",
+    },
+    {
+        "id": "replacements",
+        "category": "Features",
+        "title": "Text replacements & silent-take filter",
+        "body": f"""
+<p>Two built-in post-processing guards under <b>Settings → Engine</b> keep
+finished transcripts clean without needing an LLM.</p>
+<ul>
+<li><b>Text replacements:</b> enter one <code>heard =&gt; written</code> rule
+per line. Matching is case-insensitive on whole words and inserts the right-hand
+side verbatim. An inline status line below the box reports how many rules are
+active and flags any ignored line (for example, a typo using <code>-&gt;</code>).
+You can also highlight a misheard word in <b>Settings → History</b>, right-click
+it, and choose <b>Add a text replacement for &ldquo;…&rdquo;</b>.</li>
+<li><b>Silent takes (invented phrases):</b> Whisper models can hallucinate
+closing phrases (&ldquo;Thank you.&rdquo;, &ldquo;Vielen Dank.&rdquo;, subtitle
+credits) when given silence. {APP_NAME} checks the recording&rsquo;s audio level
+first &mdash; a listed phrase is dropped <b>only</b> when the take itself was
+silent or too quiet. Real speech is never filtered, so a dictated &ldquo;Thank
+you.&rdquo; always lands at the cursor. Edit the phrase list or toggle the
+filter under <b>Settings → Engine → Silent takes</b>.</li>
+</ul>
+""",
+    },
+    {
+        "id": "mute-apps",
+        "category": "Features",
+        "title": "Mute other apps while recording",
+        "body": """
+<p>Under <b>Settings → Integrations</b>, enable <b>Mute other apps while
+recording</b> so voice calls do not transmit your dictation while you speak.</p>
+<ul>
+<li><b>Ready-made presets:</b> use <b>Add app</b> for Discord, Zoom, Slack,
+Microsoft Teams, OBS Studio, or any custom app with a global mute keybind. All
+presets ship disabled until you turn them on.</li>
+<li><b>Push-to-mute (hold) vs Toggle mute:</b> match the mode to the target
+app&rsquo;s keybind. <i>Push-to-mute</i> is stateless and self-correcting;
+<i>Toggle mute</i> taps the key at start and stop.</li>
+<li><b>Global keybind caveats:</b> Discord&rsquo;s <code>Ctrl+Shift+M</code>
+works out of the box; Zoom and Slack require enabling global shortcuts in their
+own settings; Microsoft Teams has no global mute keybind (try Windows&nbsp;11
+<code>Win+Alt+K</code>).</li>
+</ul>
+""",
+    },
+    {
+        "id": "overlay",
+        "category": "Features",
+        "title": "Floating status icon & cursor preview",
+        "body": """
+<p>The floating status icon shows live recording levels, transcribing status,
+and model/update download progress (with percentage ring). Click to start/stop,
+or right-click for quick actions.</p>
+<ul>
+<li><b>Size &amp; placement:</b> choose small (48&nbsp;px), normal (64&nbsp;px),
+or large (96&nbsp;px) under <b>Settings → Overlay → Icon size</b>. The icon
+remembers which monitor you dragged it to, and an always-on-top watchdog brings
+it back if Windows hides it behind another window.</li>
+<li><b>Lost the icon?</b> Choose <b>Reset icon position</b> from the Overlay
+page, the tray menu, or the icon&rsquo;s right-click menu.</li>
+<li><b>Transcript bubble at the mouse pointer:</b> set <b>Settings → Overlay →
+Show the transcript at</b> to <b>Mouse pointer</b> so the post-take flash and
+experimental live preview follow your cursor across monitors. This works even
+with the floating icon switched off, and clicks pass straight through the bubble.</li>
+</ul>
+""",
+    },
+    {
+        "id": "history",
+        "category": "Features",
+        "title": "Transcript history, search & failed takes recovery",
+        "body": f"""
+<p>Every finished transcript is stored locally in <b>Settings → History</b>
+(text only &mdash; audio is never kept for successful recordings).</p>
+<ul>
+<li><b>Fast search (<code>Ctrl+F</code>):</b> search by words, exact
+<code>"quoted phrases"</code>, exclusions (<code>-meeting</code>), or date/time
+stamps (<code>2026-09-05</code>, <code>14:</code>). Press <code>Esc</code> to
+clear and <code>F5</code> to refresh.</li>
+<li><b>Copy &amp; export:</b> copy individual entries, <b>Copy all</b> matching
+rows to the clipboard, or <b>Export…</b> them to a plain text file. The tray and
+floating icon menus also include <b>Copy last transcript</b> and <b>Recent
+transcripts</b> (last 5, numbered <code>1</code>&ndash;<code>5</code>).</li>
+<li><b>Retention:</b> cap the number of entries or set <b>Delete transcripts
+after</b> a number of days (default <i>Never</i>).</li>
+<li><b>Failed takes recovery:</b> when a transcription fails while history is
+enabled, its audio is kept locally for {RETENTION_DAYS}&nbsp;days so you can fix
+the engine or device and press <b>Retry</b> on its row without re-recording.</li>
+</ul>
+""",
+    },
+    # ------------------------------------------------------- Troubleshooting
     {
         "id": "hotkey",
+        "category": "Troubleshooting",
         "title": "The hotkey doesn't start recording",
         "body": f"""
 <p>Another application may already use the same combination, or the global
 listener could not grab it.</p>
 <ul>
-<li><b>Change it.</b> <b>Settings → General → Global hotkey</b>, click
-<b>Change…</b> and press a new combination (a modifier chord such as
-<code>Ctrl+Alt+Space</code> works best).</li>
-<li><b>Hold (push-to-talk) mode:</b> if a key release is missed, recording can
-seem stuck &mdash; stop it with the floating icon, the tray <b>Stop recording</b>
-entry, or wait for the maximum recording length.</li>
+<li><b>Test or change it:</b> open <b>Settings → General → Global hotkey</b>,
+click <b>Test hotkey</b> to verify the combination arrives, or click
+<b>Change…</b> to pick another chord (such as <code>Ctrl+Alt+Space</code>).</li>
+<li><b>Check if paused:</b> make sure <b>Pause hotkey</b> is not ticked in the
+tray or floating icon menu.</li>
+<li><b>Hold (push-to-talk) mode:</b> if a key release is missed, stop recording
+via the floating icon, the tray <b>Stop recording</b> entry, or wait for the
+maximum recording length.</li>
 <li><b>Linux:</b> global hotkeys need an X11 session (Wayland restricts global
 key grabbing). <b>macOS:</b> grant {APP_NAME} the <b>Accessibility</b> permission.</li>
 <li>Confirm the app is running &mdash; its icon sits in the system tray.</li>
@@ -156,48 +467,8 @@ key grabbing). <b>macOS:</b> grant {APP_NAME} the <b>Accessibility</b> permissio
 """,
     },
     {
-        "id": "autostart",
-        "title": "The app doesn't start with Windows (or you just can't see it)",
-        "body": f"""
-<p><b>Start with the system</b> (<b>Settings → General → Startup</b>) registers
-{APP_NAME} with your user account&rsquo;s autostart. The line right below the
-checkbox shows what the system really has on file &mdash; if it says
-<b>Registered with Windows: &hellip;</b>, the entry is in place.</p>
-
-<p><b>Windows can switch the entry off.</b> Task Manager
-(<code>Ctrl+Shift+Esc</code>) &rarr; <b>Startup apps</b> lists it as
-<b>Disabled</b> then, and no amount of re-registering changes that on its own
-&mdash; the switch lives outside the entry. Set it to <b>Enabled</b> there, or
-simply press <b>Save</b> in {APP_NAME}&rsquo;s settings once: with the checkbox
-ticked, saving switches it back on. The same happens in
-<b>Windows Settings → Apps → Startup</b>.</p>
-
-<p><b>It may be running and just invisible.</b> Windows&nbsp;11 hides new tray
-icons in the overflow (<b>^</b>) next to the clock: open it and drag the
-{APP_NAME} icon onto the taskbar to pin it. With
-<b>Start minimized to the system tray</b> ticked, no window opens at logon by
-design &mdash; the floating icon (<b>Settings → Overlay</b>) or the tray icon is
-then the only sign of life. Clicking the tray icon brings the window back.
-Starting the app a second time never opens a second copy; it brings the running
-one to the front.</p>
-
-<p><b>Running from a source checkout?</b> Autostart needs the package to be
-installed in the environment (<code>pip install -e .</code>), because the system
-starts the command without your <code>PYTHONPATH</code>. {APP_NAME} probes this
-and says so below the checkbox instead of registering something that would
-silently do nothing.</p>
-
-<p><b>Moved or replaced the program file?</b> A manually downloaded build under
-a new name leaves the old path registered. {APP_NAME} detects that at startup
-and rewrites the entry by itself &mdash; start it once from the new location.</p>
-
-<p>If it still doesn&rsquo;t come up, check <code>listen-to-me.log</code> in the
-config folder (tray menu &rarr; <b>Open config folder</b>): the startup line is
-written there on every launch.</p>
-""",
-    },
-    {
         "id": "insert",
+        "category": "Troubleshooting",
         "title": "The transcribed text isn't inserted",
         "body": """
 <p>The text is inserted into whatever field currently has focus, using the
@@ -206,42 +477,84 @@ method set in <b>Settings → General → Insert text by</b>.</p>
 <li>Click into the target field first so it has the cursor, then record.</li>
 <li>Some apps block programmatic paste. Switch <b>Insert text by</b> from
 <b>Paste via clipboard</b> to <b>Simulate typing</b>.</li>
+<li><b>Spacing &amp; punctuation helpers:</b> under the same section you can
+enable <b>Add a space after each transcript</b> (for sentence-by-sentence
+dictation) or <b>Leave out the final period</b> (for chat boxes and search bars).</li>
 <li><b>Linux:</b> clipboard paste needs <code>xclip</code> or <code>xsel</code>
 installed.</li>
-<li>Nothing is lost: a transcript that could not be inserted is put on the
-clipboard &mdash; just press <b>Ctrl+V</b> where you want it. Set when that
-happens under <b>Settings → General → Copy the transcript to the clipboard</b>
-(only on failure, always, or never).</li>
-<li>If no field had the focus, the paste goes nowhere and the app cannot see
-it. Set the option above to <b>Always</b>: every transcript then stays on the
-clipboard and a notification (&ldquo;Copied to the clipboard: …&rdquo;)
-confirms it, so <b>Ctrl+V</b> gets the text once you click into a field.</li>
-<li>Every transcript is also kept under <b>Settings → History</b>, each with a
-<b>Copy</b> button.</li>
+<li><b>Nothing is lost:</b> a transcript that could not be inserted is placed on
+the clipboard so <b>Ctrl+V</b> recovers it. Configure when that happens under
+<b>Settings → General → Copy the transcript to the clipboard</b> (only on
+failure, always, or never).</li>
+<li>If no field had focus, set the option above to <b>Always</b> so every
+transcript stays on the clipboard with a &ldquo;Copied to the clipboard: …&rdquo;
+notification. Every transcript is also kept under <b>Settings → History</b>.</li>
 </ul>
 """,
     },
     {
-        "id": "models",
-        "title": "First recording is slow / where are the models stored",
+        "id": "mic-diagnostics",
+        "category": "Troubleshooting",
+        "title": "Microphone & no-speech diagnostics",
         "body": """
-<p>Whisper models are downloaded from Hugging Face <b>on first use</b> (a
-one-time setup that can take a few minutes for the larger models) and then
-loaded from a local cache on every later run &mdash; there is no second
-download.</p>
+<p>When a recording produces no text, {app} inspects the captured audio to tell
+hardware problems apart from unrecognized speech.</p>
 <ul>
-<li>See or change the folder in <b>Settings → Engine → Model download folder</b>
-(empty = the default Hugging Face cache, shown there).</li>
-<li>Smaller models (<code>tiny</code>, <code>base</code>, <code>small</code>) are
-fast on the CPU; <code>medium</code> and <code>large-v3</code> are much happier
-with a GPU.</li>
-<li>Setting your spoken language explicitly (instead of auto-detect) improves
-both accuracy and speed.</li>
+<li><b>Dead microphone warning while speaking:</b> if a microphone take delivers
+pure digital silence for its first 3&nbsp;seconds (wrong device, hardware mute
+switch, or revoked permission), a notification alerts you while you are still
+recording.</li>
+<li><b>Test microphone (3&nbsp;s):</b> open <b>Settings → Audio → Test
+microphone</b> to see a live level bar and an immediate verdict (<i>works</i>,
+<i>too quiet</i>, or <i>no signal</i>).</li>
+<li><b>Unplugged USB headset:</b> if your configured microphone disappears,
+{app} automatically records from the system default for that take and notifies
+you once rather than failing with an audio error.</li>
+<li><b>Quick switch:</b> change the active microphone directly from the
+<b>Tray menu → Microphone</b> submenu without opening Settings.</li>
 </ul>
+""".replace("{app}", APP_NAME),
+    },
+    {
+        "id": "autostart",
+        "category": "Troubleshooting",
+        "title": "The app doesn't start with Windows (or you just can't see it)",
+        "body": f"""
+<p><b>Start with the system</b> (<b>Settings → General → Startup</b>) registers
+{APP_NAME} with your user account&rsquo;s autostart. The status line right below
+the checkbox shows what the system actually has on file &mdash; if it says
+<b>Registered with Windows: &hellip;</b>, the entry is in place.</p>
+
+<p><b>Windows can switch the entry off.</b> Task Manager
+(<code>Ctrl+Shift+Esc</code>) &rarr; <b>Startup apps</b> lists it as
+<b>Disabled</b> then, and re-registering alone does not change that. Set it to
+<b>Enabled</b> there, or press <b>Save</b> in {APP_NAME}&rsquo;s settings once
+with the checkbox ticked to switch it back on. (The same toggle lives in
+<b>Windows Settings → Apps → Startup</b>.)</p>
+
+<p><b>It may be running and just invisible.</b> Windows&nbsp;11 hides new tray
+icons in the overflow (<b>^</b>) next to the clock: open it and drag the
+{APP_NAME} icon onto the taskbar to pin it. With
+<b>Start minimized to the system tray</b> ticked, no window opens at logon by
+design &mdash; clicking the tray icon brings the window back, and launching the
+app a second time always focuses the running instance.</p>
+
+<p><b>Running from a source checkout?</b> Autostart requires the package to be
+installed in the environment (<code>pip install -e .</code>), because the system
+starts the command without your <code>PYTHONPATH</code>.</p>
+
+<p><b>Moved or replaced the program file?</b> Start {APP_NAME} once from the new
+location and it automatically updates the registered autostart path.</p>
+
+<p><b>Check the log:</b> open <b>Tray menu → Open log file</b> (or click any
+&ldquo;see the log file&rdquo; notification) to inspect
+<code>listen-to-me.log</code> directly &mdash; every launch writes a startup
+line there.</p>
 """,
     },
     {
         "id": "ssl",
+        "category": "Troubleshooting",
         "title": "SSL certificate errors behind a corporate proxy",
         "body": f"""
 <p>Corporate proxies often intercept HTTPS traffic with their own
@@ -269,26 +582,8 @@ manually.</li>
 """,
     },
     {
-        "id": "assistant",
-        "title": "Assistant (LLM) cleanup won't connect",
-        "body": """
-<p>The optional assistant sends the raw transcript to an OpenAI-compatible
-<code>/chat/completions</code> endpoint and inserts the cleaned-up answer
-instead. It is off by default.</p>
-<ul>
-<li>Enable it and set the endpoint under <b>Settings → Assistant</b>. The default
-targets a local <a href="https://ollama.com">Ollama</a> at
-<code>http://localhost:11434/v1</code>.</li>
-<li>For Ollama: install it, then pull the model you configured, e.g.
-<code>ollama pull llama3.2</code>, and make sure it is running.</li>
-<li>Hosted services need an <b>API key</b>; most local servers do not.</li>
-<li>If the assistant call fails, {app} inserts the raw transcript and shows a
-notification &mdash; your dictation is never lost.</li>
-</ul>
-""".replace("{app}", APP_NAME),
-    },
-    {
         "id": "factory-reset",
+        "category": "Troubleshooting",
         "title": "Start over: reset to factory settings",
         "body": f"""
 <p>When a setting has been changed past the point of remembering what it was,
@@ -309,26 +604,66 @@ cannot be undone.</li>
 ]
 
 
+def _ordered_categories() -> list[str]:
+    """Return known categories in canonical order plus any extra topic categories."""
+    seen: list[str] = list(HELP_CATEGORIES)
+    for topic in HELP_TOPICS:
+        category = topic.get("category", "General")
+        if category not in seen:
+            seen.append(category)
+    return seen
+
+
+def help_topic_choices() -> list[tuple[str, str]]:
+    """Return ``[(topic_id, "Category: Title"), ...]`` for topic-jump dropdowns."""
+    return [
+        (topic["id"], f'{topic.get("category", "General")}: {topic["title"]}')
+        for topic in HELP_TOPICS
+    ]
+
+
 def help_html() -> str:
     """Assemble the full Help document as a single HTML string.
 
-    Starts with a short lead paragraph and an automatically generated
-    "jump to" list, followed by every topic under its own anchor. Suitable for
+    Starts with a short lead paragraph and a category-grouped table of contents,
+    followed by every topic under its category heading and anchor. Suitable for
     ``QTextBrowser.setHtml`` (with ``setOpenExternalLinks(True)`` the external
-    links open in the default browser and the in-page anchors scroll)."""
+    links open in the default browser and the in-page anchors scroll).
+    """
+    grouped: dict[str, list[dict]] = {}
+    for topic in HELP_TOPICS:
+        grouped.setdefault(topic.get("category", "General"), []).append(topic)
+
+    categories = [cat for cat in _ordered_categories() if grouped.get(cat)]
+
     parts: list[str] = [
-        f"<p>Common questions and fixes for {APP_NAME}. External links open in "
-        "your web browser.</p>",
+        '<a name="top"></a>',
+        f"<p>Quick reference, feature guides, and troubleshooting for {APP_NAME}. "
+        "External links open in your web browser.</p>",
         "<p><b>Jump to</b></p>",
-        "<ul>",
     ]
-    for topic in HELP_TOPICS:
-        parts.append(f'<li><a href="#{topic["id"]}">{topic["title"]}</a></li>')
-    parts.append("</ul>")
-    for topic in HELP_TOPICS:
+    for category in categories:
+        safe_cat = html.escape(category, quote=True)
+        parts.append(f"<p><b>{safe_cat}</b></p>")
+        parts.append("<ul>")
+        for topic in grouped[category]:
+            safe_title = html.escape(topic["title"], quote=True)
+            parts.append(f'<li><a href="#{topic["id"]}">{safe_title}</a></li>')
+        parts.append("</ul>")
+
+    for category in categories:
+        safe_cat = html.escape(category, quote=True)
         parts.append("<hr>")
-        parts.append(f'<h3><a name="{topic["id"]}"></a>{topic["title"]}</h3>')
-        parts.append(topic["body"].strip())
+        parts.append(f"<h2>{safe_cat}</h2>")
+        for topic in grouped[category]:
+            safe_title = html.escape(topic["title"], quote=True)
+            parts.append(
+                f'<h3><a name="{topic["id"]}"></a>'
+                f"<small>[{safe_cat}]</small> {safe_title}</h3>"
+            )
+            parts.append(topic["body"].strip())
+            parts.append('<p><small><a href="#top">Back to top</a></small></p>')
+
     parts.append("<hr>")
     parts.append(
         f'<p>Still stuck? Visit the <a href="{REPO_URL}">project page</a> or '

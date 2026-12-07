@@ -30,13 +30,16 @@ from __future__ import annotations
 import logging
 import threading
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
     QFormLayout,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QRadioButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
     QWizardPage,
@@ -62,6 +65,7 @@ from .choices import (
     openvino_supports_model,
 )
 from .qtutil import elastic_combo, elastic_label
+from .widgets import InfoButton
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +109,39 @@ def hint_label(text: str) -> QLabel:
     return label
 
 
+def hint_with_info(
+    text: str, tooltip: str, *, accessible_name: str = "More information"
+) -> QWidget:
+    """A concise 1-line hint paired with a keyboard-accessible `(i)` button."""
+    row = QWidget()
+    hl = QHBoxLayout(row)
+    hl.setContentsMargins(0, 0, 0, 0)
+    hl.setSpacing(6)
+    label = hint_label(text)
+    elastic_label(label)
+    hl.addWidget(label, 1)
+    hl.addWidget(
+        InfoButton(tooltip, accessible_name=accessible_name, parent=row),
+        0,
+        Qt.AlignmentFlag.AlignTop,
+    )
+    return row
+
+
+def page_body(page: QWizardPage) -> QWidget:
+    """Install a borderless scroll area on `page` and return its content widget."""
+    outer = QVBoxLayout(page)
+    outer.setContentsMargins(0, 0, 0, 0)
+    scroll = QScrollArea(page)
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    body = QWidget()
+    scroll.setWidget(body)
+    outer.addWidget(scroll)
+    return body
+
+
 class _ProbeSignals(QObject):
     """Probe worker → main thread (one probe per page, so no generation)."""
 
@@ -137,7 +174,8 @@ class EnginePage(QWizardPage):
         # another backend restores it (see _on_backend_changed).
         self._model_swapped_from: str | None = None
 
-        layout = QVBoxLayout(self)
+        body = page_body(self)
+        layout = QVBoxLayout(body)
         self.recommended_radio = QRadioButton("Recommended for this PC")
         self.recommended_radio.setToolTip(
             "The most accurate engine setup that still runs well on this computer, "
@@ -148,7 +186,7 @@ class EnginePage(QWizardPage):
         font = self.rec_summary.font()
         font.setBold(True)
         self.rec_summary.setFont(font)
-        self.rec_summary.setWordWrap(True)
+        elastic_label(self.rec_summary)
         self.rec_summary.setContentsMargins(_INDENT, 0, 0, 0)
         layout.addWidget(self.rec_summary)
         # Elastic: a failed probe shows its error here, which can carry a path.
@@ -160,7 +198,7 @@ class EnginePage(QWizardPage):
         # Normal text, not a grey hint: it explains why the page switched to
         # the manual fields — above them, so it is read before them.
         self.note = QLabel("")
-        self.note.setWordWrap(True)
+        elastic_label(self.note)
         self.note.setVisible(False)
         layout.addWidget(self.note)
 
@@ -239,16 +277,20 @@ class EnginePage(QWizardPage):
         )
         form.addRow("Parakeet model:", self.pk_model_combo)
         # Long preset labels must not force the fixed-size wizard wider (see qtutil).
-        elastic_combo(self.model_combo, self.pk_model_combo)
+        elastic_combo(self.backend_combo, self.model_combo, self.pk_model_combo)
 
-        form.addRow(hint_label(
-            "auto is the safe choice — the app falls back to the CPU whenever the "
-            "selected hardware is unavailable. The model is downloaded automatically "
-            "on first use; precision and other details live in Settings → Engine."
-        ))
+        form.addRow(
+            hint_with_info(
+                "“auto” is the safe choice; models download automatically on first use.",
+                "The app falls back to the CPU whenever the selected hardware is "
+                "unavailable. Precision and other details live in Settings → Engine.",
+                accessible_name="About manual engine settings",
+            )
+        )
         # Filled by _on_backend_changed: what the backend does with the other
         # fields, and a model the OpenVINO filter swapped out.
         self._engine_note = hint_label("")
+        elastic_label(self._engine_note)
         form.addRow(self._engine_note)
         self._engine_form = form
         for combo in (
@@ -408,7 +450,7 @@ class EnginePage(QWizardPage):
             # the note must not report a swap the line above undid.
             self._model_swapped_from = None
             self._fill_model_combo(backend, values["model"])
-            self._engine_note.setText(self._note_text(backend, None))
+            self._set_engine_note(self._note_text(backend, None))
         for key, combo in (("device", self.device_combo), ("openvino_device", self.ov_device_combo)):
             if key in values:
                 _select(combo, str(values[key]))
@@ -463,7 +505,11 @@ class EnginePage(QWizardPage):
                 model = self._model_swapped_from
             self._model_swapped_from = None
         self._fill_model_combo(backend, model)
-        self._engine_note.setText(self._note_text(backend, swapped_out))
+        self._set_engine_note(self._note_text(backend, swapped_out))
+
+    def _set_engine_note(self, text: str) -> None:
+        self._engine_note.setText(text)
+        self._engine_form.setRowVisible(self._engine_note, bool(text))
 
     @staticmethod
     def _note_text(backend: str, swapped_out: str | None) -> str:
