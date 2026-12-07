@@ -36,13 +36,21 @@ Never by tag (#22). A tag can be moved to point at different code, and `desktop-
 
 ## PortAudio is pinned by commit SHA too
 
-The `build-windows` job builds `portaudio.dll` from source and ships it in the one-file exe, so system audio (#191, ADR-0009) can capture any output device through WASAPI loopback instead of needing `Stereo Mix` or a virtual cable (#194). `sounddevice` resolves `find_library('portaudio')` — `portaudio.dll` on `PATH` — before its own bundled copy, so the file name is the whole integration. The pin lives in that job's `env` block:
+The release workflow builds `portaudio.dll` from source in a job of its own, `build-portaudio`, and `build-windows` ships it in the one-file exe, so system audio (#191, ADR-0009) can capture any output device through WASAPI loopback instead of needing `Stereo Mix` or a virtual cable (#194). `sounddevice` resolves `find_library('portaudio')` — `portaudio.dll` on `PATH` — before its own bundled copy, so the file name is the whole integration. The pin lives in the `build-portaudio` job's `env` block:
 
 ```yaml
 PORTAUDIO_COMMIT: a4dbf68c51fd32734f32657db64849aac24739e7 # PortAudio master, fetched 2026-09-10
 ```
 
 The last PortAudio release, 19.7.0 (2021), predates loopback support, so this is necessarily a **master commit** and the SHA is the only version identity there is. Same rule as the actions above (#22), for a stronger reason: this is native code inside a binary end users run, and a branch or tag would let a rebuild pull in something else.
+
+### Built in a job of its own
+
+`build-portaudio` runs with `contents: read` and `build-windows` — the one job holding `contents: write`, because it tags the commit and publishes the exe — only receives the finished file (#210, ADR-0012). Fetching third-party source, compiling it and loading the fresh native DLL through `ctypes` (its `DllMain` runs) therefore never happens under a token that can push tags, commits or releases.
+
+- `build-portaudio` needs `check`, makes no checkout — everything it needs is in the workflow file — and ends by recording the DLL's SHA-256 as a job output and uploading the file as the `portaudio-dll` artifact (7 days, like the exe).
+- `build-windows` needs both `check` and `build-portaudio`. It downloads the artifact to the path the DLL was built at (`PORTAUDIO_DLL`, declared in both jobs), and **Check the DLL is the one build-portaudio verified** stops the release unless the file's SHA-256 equals that job output. The download itself fails on a digest mismatch too.
+- What this does **not** change: `build-windows` still runs pip, PyInstaller and the exe's `--selftest`, which loads the bundled DLL, with `contents: write`. Closing that needs a publish-only job — `BACKLOG.md` row 76.
 
 ### Bumping the pin
 
@@ -57,12 +65,12 @@ The last PortAudio release, 19.7.0 (2021), predates loopback support, so this is
 
 ### Verifying a bump
 
-- The build's own gate is the **Verify the PortAudio DLL exports WASAPI loopback** step, and its assertions each prove one thing and not the next one:
+- The build's own gate is the **Verify the PortAudio DLL exports WASAPI loopback** step in `build-portaudio`, and its assertions each prove one thing and not the next one:
   - The `ctypes` load proves the file is a PE that a 64-bit Python can load, so it catches a 32-bit build. It proves **nothing** about the MSVC redistributable: `windows-latest` has Visual Studio and therefore that runtime, so a `/MD`-linked DLL loads on the runner exactly as happily as a `/MT` one.
   - The `PaWasapi_IsLoopback` export proves `PA_USE_WASAPI` was on, because `cmake/portaudio.def.in` drops every `PaWasapi_*` export without it.
   - Parsing the DLL's own PE import table — the import directory and the delay-load one — proves the static runtime took effect, by finding no import from a redistributable family (`vcruntime140.dll`, `msvcp140.dll`, `msvcr120.dll`, `concrt140.dll`; Windows' own `msvcrt.dll` is not one of them and does not fail the gate). Only the file can answer this, which is why the step reads it.
-- End to end the check is the exe's `--selftest` in the **Smoke test executable** step. That is the only place WASAPI exists at all — the Linux `check` job cannot see any of it.
-- Both live in `desktop-release.yml`, which is `workflow_dispatch`-only and guarded to `main`, so **a bump is not verifiable in a PR**: it is verified the first time a release is dispatched after the merge. To check earlier, run the job's `cmake` commands by hand on a Windows machine with Visual Studio 2022 plus CMake and inspect the result with `dumpbin /exports portaudio.dll` and `dumpbin /dependents portaudio.dll` from a Developer Command Prompt.
+- End to end the check is the exe's `--selftest` in the **Smoke test executable** step of `build-windows`. That is the only place WASAPI exists at all — the Linux `check` job cannot see any of it.
+- Both live in `desktop-release.yml`, which is `workflow_dispatch`-only and guarded to `main`, so **a bump is not verifiable in a PR**: it is verified the first time a release is dispatched after the merge. To check earlier, run the `build-portaudio` job's `cmake` commands by hand on a Windows machine with Visual Studio 2022 plus CMake and inspect the result with `dumpbin /exports portaudio.dll` and `dumpbin /dependents portaudio.dll` from a Developer Command Prompt.
 - A DLL that is found but refuses to load costs only the feature, not the app: `sounddevice` wraps the whole `find_library` path in `try: … except OSError` (0.5.6, lines 63-91) and falls back to its own `libportaudio64bit.dll`. That is why the CI gate above loads the DLL itself — the fallback would otherwise hide a broken build until someone looked for a `[Loopback]` device.
 - The version string cannot tell you which DLL got loaded: this master commit still reports `PortAudio V19.7.0-devel` (`paVersionMinor` is still 7 in `src/common/pa_front.c`), exactly what the `sounddevice` wheel's DLL reports. The `PaWasapi_IsLoopback` export and the presence of `[Loopback]` input devices are the discriminators.
 
@@ -70,7 +78,7 @@ The last PortAudio release, 19.7.0 (2021), predates loopback support, so this is
 
 - The DLL comes from a **non-release commit**, so there are no upstream release notes to read: every bump is a judgment call over a raw commit range.
 - It is **unsigned**, like the exe — this changes nothing about the SmartScreen warning.
-- The release job carries a native toolchain step (fetch, CMake configure, MSVC build) and the wall clock it costs, on every dispatch.
+- The release workflow carries a native toolchain job (fetch, CMake configure, MSVC build) — a second Windows runner and the wall clock it costs, on every dispatch.
 - **A source install ships no DLL.** `pip install -e .` leaves `sounddevice` on its own bundled copy, so Windows users running from source still need `Stereo Mix` or a virtual cable.
 
 ## Rollback
