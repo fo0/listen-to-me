@@ -1,6 +1,6 @@
 ---
 name: orca
-description: "Orchestrator mode, this project's default working mode. Short units the main agent does itself; long waits, bulk reads and multi-file work go to role-framed seats, at most 5 in parallel. '/orca <objective>' or '/orca <N> <objective>' runs a delegated objective: steps, a review each, one overall review. Load it for that, for the contract, on '/orca', 'orca mode', 'orchestrator mode', 'orca an/aus', or a question about the width. '/orca off': plain behavior for this session."
+description: "Orchestrator mode, this project's default working mode. Short units the main agent does itself; long waits, bulk reads and multi-file work go to role-framed seats, 5 in parallel by default (1–10). '/orca <objective>' or '/orca <N> <objective>' runs a delegated objective: steps, a review each, one overall review. Load it for that, for the contract, on '/orca', 'orca mode', 'orchestrator mode', 'orca an/aus', or a question about the width. '/orca off': plain behavior for this session."
 argument-hint: "[on|off|status|N] [objective]"
 metadata:
   origin: claude-code-optimizer
@@ -28,21 +28,22 @@ seat in `.claude/agents/`; the roles and their seat criteria are in `CLAUDE.md �
 The text after the skill name is the argument. It arrives substituted at the bottom of this section; parse it in
 this order — the first match wins:
 
-| Argument                    | Reading           | Effect                                                                                                                   |
-| --------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| _(empty)_                   | status            | Report state and width, change nothing                                                                                   |
-| exactly `status`            | status            | Report state and width, change nothing                                                                                   |
-| exactly `on` / `off`        | mode              | `off` → plain Claude Code behavior for the rest of **this** session · `on` → back to orchestrating at the last width set |
-| exactly an integer `N`      | width             | Set the parallel width for this session, change nothing else                                                             |
-| integer `N` **+ more text** | width + objective | Set the width, then run the rest as an **objective run** (below)                                                         |
-| anything else               | objective         | An **objective run** at the current width                                                                                |
+| Argument                                 | Reading           | Effect                                                                                                                   |
+| ---------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| _(empty)_                                | status            | Report state and width, change nothing                                                                                   |
+| exactly `status`                         | status            | Report state and width, change nothing                                                                                   |
+| exactly `on` / `off`                     | mode              | `off` → plain Claude Code behavior for the rest of **this** session · `on` → back to orchestrating at the last width set |
+| exactly an integer `N`                   | width             | Set the parallel width for this session, change nothing else                                                             |
+| integer `N` from 1 to 10 **+ more text** | width + objective | Set the width, then run the rest as an **objective run** (below)                                                         |
+| anything else                            | objective         | An **objective run** at the current width                                                                                |
 
-**The width is 1 to 10.** A number outside that range sets nothing: say so in one line and keep the current width
-(an objective after it still runs).
+**The width is 1 to 10.** A bare number outside that range sets nothing: say so in one line and keep the current
+width. Followed by more text, only a number from 1 to 10 is a width; any other belongs to the objective —
+`/orca 404 page renders blank` is an objective at the current width.
 
 **A control word counts only as the whole argument.** `/orca off` is the mode command; `/orca off-by-one in the
 paginator` is an objective, because "off" is not the entire string. Same for `on` and `status`. An objective that
-genuinely starts with a bare control word gets rephrased, not guessed at.
+genuinely starts with a bare control word, or with a number from 1 to 10, gets rephrased, not guessed at.
 
 **An objective never starts with another slash command.** Claude Code expands stacked skills at the start of a
 message, so `/orca /basic-review src/auth` loads _both_ skills and hands `src/auth` to each — orca never sees the `/basic-review`
@@ -50,7 +51,7 @@ as its objective. Write the objective as prose and name the skill inside it ("re
 delegates it either way.
 
 **The width in `/orca <N> <objective>` is a session setting like any other** — it does not snap back when the run
-ends, and it follows the persistence rule below. `/orca 5` puts it back.
+ends, and it follows the persistence rule below. `/orca 5` puts it back and deletes the width line.
 
 **This invocation's argument:** $ARGUMENTS
 
@@ -62,7 +63,8 @@ directly changes none of this: the mode and a width line in `SCRATCHPAD.md` hold
 
 **Off is a command, never a default.** The next session orchestrates again, because nothing carries `off` forward —
 not this file, not CLAUDE.md, not `SCRATCHPAD.md`. Only a non-default _width_ is worth persisting: write it to
-`SCRATCHPAD.md` → _Current Work_ as `**Orca** — width <N> (<date>)` so a compaction cannot lose it. **A line there is
+`SCRATCHPAD.md` → _Current Work_ as `**Orca** — width <N> (<date>)` so a compaction cannot lose it; a later width
+replaces that line, and width 5 deletes it. **A width line there is
 authority, not staleness** — obey it and say in one sentence that the width came from the scratchpad; the user has
 `/orca 5` if it is wrong. No line means width 5. (Correcting the line to the default instead would throw away the one
 thing it exists to protect: a same-day compaction and a same-day earlier session are indistinguishable from the date.)
@@ -104,9 +106,12 @@ one of the two and says which; only new work runs plain.
    `Agent terminated early due to an API error`, a background failure naming that error, or a partial return marked as cut off by it — hands
    the same assignment, with what it returned, to the `opus-*` seat its description names, and both Fable seats stay
    on their fallbacks for the rest of the session: the wave report says so, and `SCRATCHPAD.md` → _Current Work_ keeps
-   `**Orca** — Fable out (<date>)` so a compaction cannot lose it. A report that opens `⚠ This agent switched to` ran
+   `**Orca** — Fable out (<date>)` so a compaction cannot lose it. That line holds for its own date only: a session
+   on a later date deletes it and seats Fable again. A report that opens `⚠ This agent switched to` ran
    on Claude Code's own fallback chain and counts the same. An overload or connection error is retried once on the
-   same seat first. A weak result is no fallback case (_Rules_), and no fallback seat is picked first.
+   same seat first. A weak result is no fallback case (_Rules_), and no fallback seat is picked first. An `opus-*`
+   seat that ends on such an error has no fallback: its package is not handed to any other seat, and the run stops
+   as at a stop of item 11 and names that error in its report.
    **Never a type whose level the session decides:** `general-purpose`, `Explore`, `Plan` and `subagent_type: fork`
    inherit the session's effort, so none of them is a seat; neither is a `model` or `effort` passed on the call, which
    would override the seat's own — never `sonnet`, never `haiku`. A repo agent of its own is a seat only when its
@@ -150,7 +155,8 @@ one of the two and says which; only new work runs plain.
     one after a push — a cloud session's do — nothing is pushed before the finished work except at a stop or for a
     check the machine cannot run (below): a run that stops early — stuck, a decision, a cut-off — pushes what it
     committed either way: a cloud container keeps nothing, and its report names the packages no milestone has reviewed
-    yet. Never `[skip ci]` to save the run: a squash merge carries every commit message into the default branch, and
+    yet. A stop's push never lands on the default branch: commits made there move to a branch of their own first, named
+    as in objective-run step 1. Never `[skip ci]` to save the run: a squash merge carries every commit message into the default branch, and
     the marker there skips that branch's own workflows. Earlier with CI only for a check the machine cannot run
     (another OS, a secret, a live service), and then once for that check. Nothing gets cheaper in quality: every line
     still passes the full local chain and a full review before the push that runs CI, and CI still gates the PR.
@@ -188,7 +194,9 @@ for. It adds no mechanism: it is the ordering of ones this project already has.
 
 1. **Restate the objective in one sentence, and say what is out of scope.** Both go to `SCRATCHPAD.md` →
    _Current Work_ under `**Orca objective** — <one sentence> (<date>)`, with the out-of-scope list under it. That is
-   what survives a compaction; the conversation is not.
+   what survives a compaction; the conversation is not. **On the default branch, move to a branch of the run's own
+   first** — named as `CLAUDE.md → Git Conventions` says, `claude/<topic>` in a cloud or routine run — so no step
+   commits to the default branch and the push of a stop (contract 11) lands on that branch only.
 2. **Cut it into steps, each with an observable result** — a check that passes, a file that exists, a command that
    exits 0. A step whose result cannot be observed is not a step, it is a hope.
 3. **Per step: build, check the blast radius, commit.** The implementer wave, gated on the scoped checks of
@@ -198,7 +206,9 @@ for. It adds no mechanism: it is the ordering of ones this project already has.
 4. **One overall review over the combined diff at the end,** by an agent that wrote none of it. A boundary that
    moved, a duplication spread over two steps, an interface quietly widened in step four — none of that is visible in
    any single milestone's review.
-5. **Close through `/done`** — the push that runs CI comes here, once (contract 11).
+5. **Close through `/done`** — the push that runs CI comes here, once (contract 11). Before it, delete the
+   `**Orca objective**` line with its out-of-scope list, so the deletion rides in its commit; a run that stops —
+   `/done` on red included — keeps both for the session that picks it up.
 
 **Three stop conditions end the run rather than bend it:** the same defect three times → `.claude/skills/stuck/SKILL.md` ·
 the objective turns out to be the wrong one → say so and stop · a decision only the user can make → stop, with the
