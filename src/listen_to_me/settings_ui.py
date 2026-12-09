@@ -1040,6 +1040,19 @@ class SettingsWindow(QDialog):
         except Exception:
             log.debug("could not update the Home state", exc_info=True)
 
+    def unload_diagnostics_model(self) -> str:
+        """App's "Unload model": free the model "Download / load model" or
+        "Test transcription" loaded. A running one of those is "busy" without
+        touching it — between its load and its decode no lock is held, and an
+        unload there would make the test load the model a second time."""
+        if self._diag_busy and self._diag_kind in ("model", "tx"):
+            return "busy"
+        return self._diag.unload()
+
+    def model_unloaded(self) -> None:
+        """A model was unloaded: the Engine page's "Running on" line named it."""
+        self._refresh_runtime_status()
+
     def history_changed(self) -> None:
         """The stored transcripts or failed takes changed: re-render the
         History page if it is on screen right now, otherwise mark it stale so

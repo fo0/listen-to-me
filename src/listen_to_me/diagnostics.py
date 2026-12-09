@@ -387,6 +387,15 @@ class DiagnosticsEngine:
             return None
         return getattr(self._transcriber, "runtime", None)
 
+    def unload(self) -> str:
+        """Drop the model a diagnostic loaded — "Unload model" frees this copy
+        too, it can hold as much memory as the app's own. Same answers as the
+        backends' unload(): "unloaded", "not_loaded" or "busy", never waiting.
+        The cached transcriber stays; its next diagnostic loads the model again."""
+        if self._transcriber is None:
+            return "not_loaded"
+        return self._transcriber.unload()
+
     def _transcriber_for(self, snapshot: dict):
         from .transcriber import create_transcriber
 
