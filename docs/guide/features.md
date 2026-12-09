@@ -136,7 +136,10 @@ Everything Listen To Me does, in detail. The short version is in the
   menu, in the tray menu (**Reset floating icon position**) and on the Overlay
   settings page — brings it back from wherever a drag or a rearranged monitor
   left it. The tray entry is the one that still works when the icon itself
-  cannot be found or hit any more. While something is downloading — the Whisper
+  cannot be found or hit any more. **Unload model** — in the same right-click
+  menu and in the tray menu — frees the memory the transcription model occupies;
+  the next recording loads it back automatically (from the local cache, no
+  download). While something is downloading — the Whisper
   model on first use, or an app update — the icon turns into a **progress ring
   with the percentage in the middle**, so a multi-minute first download is
   visible at a glance instead of behind a notification that has long since

@@ -15,6 +15,7 @@ public surface of :class:`listen_to_me.transcriber.Transcriber` (``ensure_loaded
 
 from __future__ import annotations
 
+import gc
 import logging
 import math
 import os
@@ -135,6 +136,36 @@ class OpenVinoTranscriber:
         return "CPU"
 
     # ------------------------------------------------------------ loading
+
+    def unload(self) -> str:
+        """Drop the loaded model so its memory goes back to the system.
+
+        Returns "unloaded", "not_loaded" or "busy". Never waits: a load or a
+        transcription in flight holds its lock for as long as it runs, and the
+        caller is the UI thread. The next `ensure_loaded` loads the model again
+        from the local cache — the take after an unload pays that load once.
+        """
+        if not self._lock.acquire(blocking=False):
+            return "busy"
+        try:
+            if not self._use_lock.acquire(blocking=False):
+                return "busy"
+            try:
+                if self._pipe is None:
+                    return "not_loaded"
+                self._pipe = None
+                self._key = None
+                self._device = None
+                self._prompt_memo = None
+            finally:
+                self._use_lock.release()
+        finally:
+            self._lock.release()
+        # The native model is freed when its last reference goes; a cycle
+        # would otherwise keep gigabytes alive until some later collection.
+        gc.collect()
+        log.info("transcription model unloaded on request")
+        return "unloaded"
 
     def ensure_loaded(self, notify=None, progress=None) -> None:
         """Load the Whisper pipeline, reloading if the settings changed.

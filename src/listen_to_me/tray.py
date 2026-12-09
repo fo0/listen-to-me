@@ -310,6 +310,10 @@ def state_label(
     return f"Idle — press {combo} to record"
 
 
+UNLOAD_MODEL_TOOLTIP = (
+    "Free the memory the transcription model occupies. The next recording "
+    "loads it back automatically — that one take starts a little slower."
+)
 _RESET_OVERLAY_TOOLTIP = (
     "Bring the floating icon back to the bottom right — for when it "
     "was dragged off screen or a monitor change left it somewhere "
@@ -344,6 +348,7 @@ class Tray:
         self._act_pause = None
         self._act_overlay = None
         self._act_reset = None
+        self._act_unload = None
         self._act_updates = None
         self._available_update: str | None = None
         self._recent_menu = None
@@ -526,6 +531,14 @@ class Tray:
         menu.addAction(self._act_updates)
         if self._available_update:
             self.set_available_update(self._available_update)
+
+        # Twin of the floating icon's entry, like the reset above: the icon may
+        # be switched off, and the memory is just as occupied then.
+        act_unload = QAction("Unload model", menu)
+        act_unload.setToolTip(UNLOAD_MODEL_TOOLTIP)
+        act_unload.triggered.connect(lambda: app.post("unload_model"))
+        menu.addAction(act_unload)
+        self._act_unload = act_unload
 
         act_config = QAction("Open config folder", menu)
         act_config.setToolTip("Open the folder containing config.json, history.json, and log files.")
