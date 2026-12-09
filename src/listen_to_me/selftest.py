@@ -7246,6 +7246,35 @@ def _transcriber_cpu_fallback():
         assert t2._maybe_force_cpu("cpu", RuntimeError("cublas missing"), None) is False
 
 
+def _model_unload() -> None:
+    """unload() drops the model on every backend, never waits on a busy one,
+    and leaves the transcriber reporting itself as not loaded."""
+    from .config import DEFAULTS
+    from .transcriber import Transcriber
+    from .transcriber_openvino import OpenVinoTranscriber
+    from .transcriber_parakeet import ParakeetTranscriber
+
+    for cls, attr in (
+        (Transcriber, "_model"),
+        (OpenVinoTranscriber, "_pipe"),
+        (ParakeetTranscriber, "_model"),
+    ):
+        t = cls(dict(DEFAULTS))
+        assert t.unload() == "not_loaded", cls
+        setattr(t, attr, object())
+        t._key = t._current_key()
+        # A transcription in flight holds _use_lock, a load holds _lock:
+        # neither may be waited for, and neither may lose its model.
+        for lock in (t._use_lock, t._lock):
+            with lock:
+                assert t.unload() == "busy", cls
+            assert getattr(t, attr) is not None, cls
+        assert t.unload() == "unloaded", cls
+        assert getattr(t, attr) is None and not t.loaded, cls
+        assert t.runtime is None, cls
+        assert not t._lock.locked() and not t._use_lock.locked(), cls
+
+
 def _compute_type_resolution():
     """"auto" for device/compute type resolves against what CTranslate2
     reports — int8 on the CPU (never the float32 that "default" widened the
@@ -11997,6 +12026,11 @@ def _overlay_menu_follows_the_state():
             overlay._act_copy.trigger()
             overlay._act_reset.trigger()
             assert stub.posts == [("copy_last",), ("reset_overlay_position",)], stub.posts
+            # "Unload model" posts its own event and says the model comes back.
+            assert "next recording" in overlay._act_unload.toolTip()
+            stub.posts.clear()
+            overlay._act_unload.trigger()
+            assert stub.posts == [("unload_model",)], stub.posts
 
             # The icon's own tooltip says so too, re-rendered by the
             # refresh_status App calls after the toggle — a pause is no state
@@ -19558,6 +19592,7 @@ _LIGHT_CHECKS = [
     ("CUDA error detection", _cuda_error_detection),
     ("transcriber CPU fallback", _transcriber_cpu_fallback),
     ("compute type resolution", _compute_type_resolution),
+    ("model unload frees and reports", _model_unload),
     ("foreign-script runs are stripped", _hallucination_script_filter),
     ("segment drop reasons", _hallucination_segment_drop_reason),
     ("whisper decode carries the hallucination guards", _whisper_decode_guards),

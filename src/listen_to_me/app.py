@@ -1482,6 +1482,8 @@ class App:
             self._set_input_device(payload)
         elif kind == "reset_overlay_position":
             self._reset_overlay_position()
+        elif kind == "unload_model":
+            self._unload_model()
         elif kind == "cancel":
             if self.state == STATE_PROCESSING:
                 self._withhold_transcript()
@@ -3031,6 +3033,41 @@ class App:
             self.notify(OVERLAY_HIDDEN_MESSAGE)
         else:
             self.notify("Could not save the settings — see the log file.", force=True)
+
+    def _unload_model(self) -> None:
+        """Free the memory the transcription model holds.
+
+        Reported either way, forced past the notification setting: the entry
+        was clicked on purpose, and "nothing happened" would be
+        indistinguishable from "freed". The next take loads the model again
+        (`_warm_up_model` starts that the moment the recording does).
+        """
+        if self.state != STATE_IDLE:
+            self.notify(
+                "The model is in use — unload it once the recording or "
+                "transcription has finished.",
+                force=True,
+            )
+            return
+        try:
+            result = self.transcriber.unload()
+        except Exception:
+            log.exception("could not unload the transcription model")
+            self.notify("Could not unload the model — see the log file.", force=True)
+            return
+        if result == "unloaded":
+            self.notify(
+                "Model unloaded — its memory is free again. The next "
+                "recording loads it back automatically.",
+                force=True,
+            )
+        elif result == "busy":
+            self.notify(
+                "The model is loading or in use right now — try again in a moment.",
+                force=True,
+            )
+        else:
+            self.notify("No model is loaded — there is nothing to free.", force=True)
 
     def _reset_overlay_position(self) -> None:
         """Move the floating icon back to its default corner.

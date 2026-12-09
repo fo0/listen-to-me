@@ -24,6 +24,7 @@ GPU provider is active forces the CPU for the session and retries once.
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import threading
@@ -199,6 +200,35 @@ class ParakeetTranscriber:
         return _PROVIDER_LABELS.get(provider, provider), _quantization(self._key[1]) or "fp32"
 
     # ------------------------------------------------------------ loading
+
+    def unload(self) -> str:
+        """Drop the loaded model so its memory goes back to the system.
+
+        Returns "unloaded", "not_loaded" or "busy". Never waits: a load or a
+        transcription in flight holds its lock for as long as it runs, and the
+        caller is the UI thread. The next `ensure_loaded` loads the model again
+        from the local cache — the take after an unload pays that load once.
+        """
+        if not self._lock.acquire(blocking=False):
+            return "busy"
+        try:
+            if not self._use_lock.acquire(blocking=False):
+                return "busy"
+            try:
+                if self._model is None:
+                    return "not_loaded"
+                self._model = None
+                self._key = None
+                self._providers = None
+            finally:
+                self._use_lock.release()
+        finally:
+            self._lock.release()
+        # The native model is freed when its last reference goes; a cycle
+        # would otherwise keep gigabytes alive until some later collection.
+        gc.collect()
+        log.info("transcription model unloaded on request")
+        return "unloaded"
 
     def ensure_loaded(self, notify=None, progress=None) -> None:
         """Load the Parakeet model, reloading if the settings changed.

@@ -45,6 +45,7 @@ from .keymap import hotkey_label
 # and name the same take identically. A second copy here would be a second
 # thing to keep in step. (tray.py imports nothing from overlay.py — no cycle.)
 from .tray import (
+    UNLOAD_MODEL_TOOLTIP,
     _CANCEL_LABEL,
     _SYSTEM_START_LABEL,
     _apply_cancel_entry,
@@ -636,6 +637,10 @@ class Overlay:
         act_updates.setToolTip("Check whether a newer version is available.")
         act_help = self._menu.addAction("Help / Troubleshooting", lambda: app.post("help"))
         act_help.setToolTip("Open the in-app help and troubleshooting guide.")
+        self._act_unload = self._menu.addAction(
+            "Unload model", lambda: app.post("unload_model")
+        )
+        self._act_unload.setToolTip(UNLOAD_MODEL_TOOLTIP)
         # Right here as well as on the Overlay settings page: the icon you want
         # to move back is the one you are already right-clicking, and reaching
         # the settings page means finding the icon or the tray first.
