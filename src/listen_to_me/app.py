@@ -3035,7 +3035,9 @@ class App:
             self.notify("Could not save the settings — see the log file.", force=True)
 
     def _unload_model(self) -> None:
-        """Free the memory the transcription model holds.
+        """Free the memory the transcription models hold: the app's own and the
+        one an open Settings window's diagnostics loaded ("Download / load
+        model", "Test transcription") — that copy is as large as the app's.
 
         Reported either way, forced past the notification setting: the entry
         was clicked on purpose, and "nothing happened" would be
@@ -3049,19 +3051,47 @@ class App:
                 force=True,
             )
             return
+        results: list[str] = []
+        failed = False
         try:
-            result = self.transcriber.unload()
+            results.append(self.transcriber.unload())
         except Exception:
             log.exception("could not unload the transcription model")
-            self.notify("Could not unload the model — see the log file.", force=True)
-            return
-        if result == "unloaded":
-            self.notify(
+            failed = True
+        window = self._settings_window
+        if window is not None:
+            # Python-side only, so a window _open_settings deleted still
+            # answers here; a RuntimeError from it is the backend's, not
+            # Qt's — model_unloaded() below is where a deleted one shows.
+            try:
+                results.append(window.unload_diagnostics_model())
+            except Exception:
+                log.exception("could not unload the settings diagnostics model")
+                failed = True
+        if "unloaded" in results:
+            if window is not None:
+                try:
+                    window.model_unloaded()
+                except RuntimeError:
+                    self._settings_window = None
+                except Exception:
+                    log.debug("could not refresh the settings window", exc_info=True)
+            message = (
                 "Model unloaded — its memory is free again. The next "
-                "recording loads it back automatically.",
-                force=True,
+                "recording loads it back automatically."
             )
-        elif result == "busy":
+            if "busy" in results:
+                # Either side: the app's own may be warming up while idle.
+                message += (
+                    " Another copy is loading or in use right now and stays "
+                    "loaded — try again in a moment."
+                )
+            elif failed:
+                message += " Another copy could not be unloaded — see the log file."
+            self.notify(message, force=True)
+        elif failed:
+            self.notify("Could not unload the model — see the log file.", force=True)
+        elif "busy" in results:
             self.notify(
                 "The model is loading or in use right now — try again in a moment.",
                 force=True,

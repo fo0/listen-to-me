@@ -7275,6 +7275,124 @@ def _model_unload() -> None:
         assert not t._lock.locked() and not t._use_lock.locked(), cls
 
 
+def _model_unload_covers_settings_diagnostics() -> None:
+    """"Unload model" frees the Settings diagnostics' model too (#477): a
+    running model check or transcription test is busy and left alone, the
+    outcomes combine into one notification, and the Engine page's "Running
+    on" line is refreshed once something was unloaded."""
+    from types import SimpleNamespace
+
+    from listen_to_me.app import STATE_IDLE, STATE_RECORDING, App
+    from listen_to_me.diagnostics import DiagnosticsEngine
+    from listen_to_me.settings_ui import SettingsWindow
+
+    class _Model:
+        def __init__(self, result):
+            self.result = result
+            self.calls = 0
+
+        def unload(self):
+            self.calls += 1
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+
+    engine = DiagnosticsEngine()
+    assert engine.unload() == "not_loaded"
+    engine._transcriber = _Model("unloaded")
+    assert engine.unload() == "unloaded" and engine._transcriber.calls == 1
+
+    # The window's half, through the unbound methods: a running model check
+    # or transcription test is busy without reaching its transcriber; the
+    # microphone test uses none, so it does not block the unload.
+    refreshed: list[int] = []
+    window = SimpleNamespace(
+        _diag_busy=True,
+        _diag_kind="tx",
+        _diag=SimpleNamespace(unload=lambda: "unloaded"),
+        _refresh_runtime_status=lambda: refreshed.append(1),
+    )
+    for kind, expected in (("tx", "busy"), ("model", "busy"), ("mic", "unloaded")):
+        window._diag_kind = kind
+        assert SettingsWindow.unload_diagnostics_model(window) == expected, kind
+    window._diag_busy, window._diag_kind = False, None
+    assert SettingsWindow.unload_diagnostics_model(window) == "unloaded"
+    SettingsWindow.model_unloaded(window)
+    assert refreshed == [1]
+
+    class _Window:
+        def __init__(self, result):
+            self.result = result
+            self.refreshed = 0
+            self.deleted = False
+
+        def unload_diagnostics_model(self):
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+
+        def model_unloaded(self):
+            if self.deleted:
+                raise RuntimeError("Internal C++ object already deleted.")
+            self.refreshed += 1
+
+    def run(app_result, window_result, state=STATE_IDLE, deleted=False):
+        fake = SimpleNamespace(
+            state=state,
+            transcriber=_Model(app_result),
+            _settings_window=None if window_result is None else _Window(window_result),
+            notes=[],
+        )
+        if fake._settings_window is not None:
+            fake._settings_window.deleted = deleted
+        fake.notify = lambda message, force=False: fake.notes.append((str(message), force))
+        App._unload_model(fake)
+        assert len(fake.notes) == 1 and fake.notes[0][1] is True, fake.notes
+        return fake, fake.notes[0][0]
+
+    # Either copy unloaded is "unloaded", and the open window is refreshed.
+    for app_result, window_result in (
+        ("unloaded", "not_loaded"),
+        ("not_loaded", "unloaded"),
+        ("unloaded", "unloaded"),
+        ("unloaded", None),
+    ):
+        fake, note = run(app_result, window_result)
+        assert note.startswith("Model unloaded"), (app_result, window_result, note)
+        assert "try again" not in note, note
+        if fake._settings_window is not None:
+            assert fake._settings_window.refreshed == 1
+    # One freed, one busy: both are said.
+    for app_result, window_result in (("unloaded", "busy"), ("busy", "unloaded")):
+        _fake, note = run(app_result, window_result)
+        assert note.startswith("Model unloaded") and "try again" in note, note
+    # Busy with nothing freed is busy, and nothing is refreshed.
+    for app_result, window_result in (("busy", "not_loaded"), ("not_loaded", "busy")):
+        fake, note = run(app_result, window_result)
+        assert note.startswith("The model is loading or in use"), note
+        assert fake._settings_window.refreshed == 0
+    # "Nothing loaded" only when nothing was loaded anywhere.
+    for window_result in ("not_loaded", None):
+        _fake, note = run("not_loaded", window_result)
+        assert note.startswith("No model is loaded"), note
+    # A window deleted by _open_settings is dropped, not an error.
+    fake, note = run("unloaded", "not_loaded", deleted=True)
+    assert note.startswith("Model unloaded") and fake._settings_window is None, note
+    # A RuntimeError from the diagnostics unload is the backend's: logged and
+    # named, and the window — still open — is kept.
+    fake, note = run("unloaded", RuntimeError("native"))
+    assert "log file" in note and fake._settings_window is not None, note
+    # A failing unload is named, unless the other copy was freed.
+    _fake, note = run(RuntimeError("boom"), "not_loaded")
+    assert note.startswith("Could not unload"), note
+    _fake, note = run(RuntimeError("boom"), "unloaded")
+    assert note.startswith("Model unloaded") and "log file" in note, note
+    # The state guard comes first: nothing is touched mid-take.
+    fake, note = run("unloaded", "unloaded", state=STATE_RECORDING)
+    assert note.startswith("The model is in use"), note
+    assert fake.transcriber.calls == 0
+
+
 def _compute_type_resolution():
     """"auto" for device/compute type resolves against what CTranslate2
     reports — int8 on the CPU (never the float32 that "default" widened the
@@ -19593,6 +19711,7 @@ _LIGHT_CHECKS = [
     ("transcriber CPU fallback", _transcriber_cpu_fallback),
     ("compute type resolution", _compute_type_resolution),
     ("model unload frees and reports", _model_unload),
+    ("model unload covers the settings diagnostics", _model_unload_covers_settings_diagnostics),
     ("foreign-script runs are stripped", _hallucination_script_filter),
     ("segment drop reasons", _hallucination_segment_drop_reason),
     ("whisper decode carries the hallucination guards", _whisper_decode_guards),
