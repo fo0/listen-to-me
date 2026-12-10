@@ -11,7 +11,7 @@ ADR-0012 moved the PortAudio build out of `build-windows` into `build-portaudio`
 
 ## Decision
 
-We will publish the release from a job of its own, `publish`, which alone holds `contents: write`. `build-windows` drops to `contents: read` and ends at **Upload build artifact**, handing on the exe as the `ListenToMe-windows` artifact and the tag, date-time, asset name and the exe's SHA-256 as job outputs. `publish` checks out the full history, downloads the exe, attaches it only after its SHA-256 matches that output, and runs the changelog and release steps unchanged. It runs no pip, no PyInstaller and never starts the exe.
+We will publish the release from a job of its own, `publish`, which alone holds `contents: write`. `build-windows` drops to `contents: read` and ends at **Upload build artifact**, handing on the exe as the `ListenToMe-windows` artifact and the tag, date-time, asset name and the exe's SHA-256 as job outputs. `publish` checks out the full history, downloads the exe, attaches it only after its SHA-256 matches that output and the tag, date-time and asset name match exactly the format the `meta` step writes (the tag carrying this run's number), and runs the changelog and release steps unchanged. It runs no pip, no PyInstaller and never starts the exe.
 
 ## Consequences
 

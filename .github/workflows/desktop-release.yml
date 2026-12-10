@@ -335,9 +335,9 @@ jobs:
     runs-on: windows-latest
     # Same reason as the cap in ci.yml, with more at stake: this job installs
     # the full dependency set and runs PyInstaller, and the release waits on
-    # it. A hung pip mirror or PyInstaller pass would
-    # otherwise occupy a Windows runner for GitHub's 6-hour default while the
-    # release shows "in progress" instead of failing. Measured: 5m45s end to
+    # it. A hung pip mirror or PyInstaller pass would otherwise occupy a
+    # Windows runner for GitHub's 6-hour default while the release shows
+    # "in progress" instead of failing. Measured: 5m45s end to
     # end on run 34 (PyInstaller 2m36s, dependency install 1m11s), when the 35s
     # PortAudio build was still part of this job. 30 minutes is more than 5x
     # what is left — room for a cold cache or a slow runner, while a hang is
@@ -567,6 +567,40 @@ jobs:
           fi
         env:
           EXPECTED: ${{ needs.build-windows.outputs.exe-sha256 }}
+
+      # build-windows runs pip, PyInstaller and the exe, so its outputs are
+      # only as trustworthy as that code. They become the release tag, its
+      # name and the `files:` pattern below, so a forged value could re-point
+      # an old tag or attach other files. Each must match exactly what the
+      # `meta` step writes — `$NOW` is `date -u +'%Y-%m-%d %H:%M'`, the tag
+      # carries this run's number — and tag and asset must name that same
+      # minute.
+      - name: Check the release metadata from build-windows
+        shell: bash
+        run: |
+          DATE_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}'
+          fail=0
+          if [[ ! "$DATETIME" =~ ^($DATE_RE)\ ([0-9]{2}):([0-9]{2})\ UTC$ ]]; then
+            echo "::error::Unexpected release date-time from build-windows."
+            exit 1
+          fi
+          DATE="${BASH_REMATCH[1]}"
+          HHMM="${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+          if [[ ! "$TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.${GITHUB_RUN_NUMBER}$ ]] \
+            || [ "$TAG" != "v${DATE//-/.}.${GITHUB_RUN_NUMBER}" ]; then
+            echo "::error::Unexpected release tag from build-windows."
+            fail=1
+          fi
+          if [[ ! "$ASSET" =~ ^ListenToMe-$DATE_RE-[0-9]{4}-win64\.exe$ ]] \
+            || [ "$ASSET" != "ListenToMe-$DATE-$HHMM-win64.exe" ]; then
+            echo "::error::Unexpected release asset name from build-windows."
+            fail=1
+          fi
+          exit "$fail"
+        env:
+          TAG: ${{ needs.build-windows.outputs.tag }}
+          DATETIME: ${{ needs.build-windows.outputs.datetime }}
+          ASSET: ${{ needs.build-windows.outputs.asset }}
 
       - name: Rename release asset
         shell: bash
