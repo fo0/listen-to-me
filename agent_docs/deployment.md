@@ -5,6 +5,7 @@ Offloaded from `CLAUDE.md` (context budget). CLAUDE.md keeps trigger + pipeline 
 ## Trigger & pipeline
 
 - **Trigger:** manual `workflow_dispatch` on `.github/workflows/desktop-release.yml`. It builds the Windows one-file exe and publishes a GitHub Release tagged `vYYYY.MM.DD.<run>`. A guard job fails any dispatch from a ref other than `main`.
+- **Job graph:** `guard` → `check` → `build-portaudio` → `build-windows` → `publish`. Every job runs with `contents: read` except `publish`, the only one holding `contents: write`: it downloads the smoke-tested exe, checks its SHA-256 against `build-windows`'s output, writes the changelog and creates the Release. It runs no pip, no PyInstaller and never starts the exe (#481, ADR-0013).
 - **Verification reuse:** `desktop-release.yml` calls the `ci.yml` `check` job via `workflow_call`, so a release can never be built from a red tree.
 - **PRs** only run the `ci.yml` `check` job — never a build, never a release.
 - **Distribution:** portable single-file `ListenToMe-<date>-<hhmm>-win64.exe` (UTC timestamp) attached to the Release. The in-app updater (`updater.py`) offers newer releases from the GitHub Releases API.
@@ -27,7 +28,7 @@ Merge gate: `.claude/skills/pr/SKILL.md → /pr merge`.
 
 ## GitHub Actions are pinned by commit SHA
 
-Never by tag (#22). A tag can be moved to point at different code, and `desktop-release.yml` runs with `contents: write` and publishes the exe the in-app updater hands to users.
+Never by tag (#22). A tag can be moved to point at different code, and `desktop-release.yml` publishes the exe the in-app updater hands to users — its `publish` job with `contents: write`.
 
 - Format: `uses: owner/repo@<40-hex-sha> # vX.Y.Z`
 - To bump one, resolve the new SHA first: `git ls-remote --tags https://github.com/<owner>/<repo>`. For an annotated tag take the `^{}` line — that is the commit.
@@ -46,11 +47,11 @@ The last PortAudio release, 19.7.0 (2021), predates loopback support, so this is
 
 ### Built in a job of its own
 
-`build-portaudio` runs with `contents: read` and `build-windows` — the one job holding `contents: write`, because it tags the commit and publishes the exe — only receives the finished file (#210, ADR-0012). Fetching third-party source, compiling it and loading the fresh native DLL through `ctypes` (its `DllMain` runs) therefore never happens under a token that can push tags, commits or releases.
+`build-portaudio` runs with `contents: read` and `build-windows` only receives the finished file (#210, ADR-0012). Fetching third-party source, compiling it and loading the fresh native DLL through `ctypes` (its `DllMain` runs) therefore never happens under a token that can push tags, commits or releases.
 
 - `build-portaudio` needs `check`, makes no checkout — everything it needs is in the workflow file — and ends by recording the DLL's SHA-256 as a job output and uploading the file as the `portaudio-dll` artifact (7 days, like the exe).
 - `build-windows` needs both `check` and `build-portaudio`. It downloads the artifact to the path the DLL was built at (`PORTAUDIO_DLL`, declared in both jobs), and **Check the DLL is the one build-portaudio verified** stops the release unless the file's SHA-256 equals that job output. The download itself fails on a digest mismatch too.
-- What this does **not** change: `build-windows` still runs pip, PyInstaller and the exe's `--selftest`, which loads the bundled DLL, with `contents: write`. Closing that needs a publish-only job — `BACKLOG.md` row 76.
+- Since #481 (ADR-0013) `build-windows` runs with `contents: read` too: pip, PyInstaller and the exe's `--selftest`, which loads the bundled DLL, no longer run under a token that can publish. The job ends by recording the exe's SHA-256 as a job output — with the `meta` step's tag, date-time and asset name — and uploading `ListenToMe.exe` as the `ListenToMe-windows` artifact. `publish` (`contents: write`, `ubuntu-latest`) checks out the full history (`fetch-depth: 0`, `persist-credentials: false`), downloads the artifact, stops the release unless its SHA-256 equals that output, stops it too unless tag, date-time and asset name match exactly the format the `meta` step writes (tag `v<date>.<this run's number>`, all three naming the same minute) — so a compromised `build-windows` cannot re-point an old tag or widen the `files:` pattern — copies it to the asset name and runs the changelog and release steps unchanged.
 
 ### Bumping the pin
 

@@ -9,8 +9,9 @@ on:
 
 # Read by default; only the job that publishes the release asks for write.
 # The guard job runs two echoes, the check job declares its own read
-# permission and build-portaudio compiles and loads third-party native code
-# (#210), so handing any of them a token that can push tags, commits and
+# permission, build-portaudio compiles and loads third-party native code
+# (#210) and build-windows installs packages, runs PyInstaller and starts the
+# exe (#481), so handing any of them a token that can push tags, commits and
 # releases bought nothing and widened what a compromised step could do.
 permissions:
   contents: read
@@ -29,8 +30,8 @@ jobs:
     # Two echoes and a ref comparison — 3 seconds on run 34. Without a cap even
     # this job falls back to GitHub's 6-hour default, and a runner that never
     # reports holds the whole release behind it: `check` needs this one first,
-    # `build-portaudio` needs `check`, and `build-windows` needs both. 5 minutes
-    # is all runner startup.
+    # `build-portaudio` needs `check`, `build-windows` needs both, and `publish`
+    # needs `build-windows`. 5 minutes is all runner startup.
     timeout-minutes: 5
     steps:
       - name: Ensure the workflow was dispatched from main
@@ -333,39 +334,51 @@ jobs:
     needs: [check, build-portaudio]
     runs-on: windows-latest
     # Same reason as the cap in ci.yml, with more at stake: this job installs
-    # the full dependency set and runs PyInstaller, and it is the only one
-    # holding `contents: write`. A hung pip mirror or PyInstaller pass would
-    # otherwise occupy a Windows runner for GitHub's 6-hour default while the
-    # release shows "in progress" instead of failing. Measured: 5m45s end to
+    # the full dependency set and runs PyInstaller, and the release waits on
+    # it. A hung pip mirror or PyInstaller pass would otherwise occupy a
+    # Windows runner for GitHub's 6-hour default while the release shows
+    # "in progress" instead of failing. Measured: 5m45s end to
     # end on run 34 (PyInstaller 2m36s, dependency install 1m11s), when the 35s
     # PortAudio build was still part of this job. 30 minutes is more than 5x
     # what is left — room for a cold cache or a slow runner, while a hang is
     # still reported inside the hour.
     timeout-minutes: 30
-    # The one job that needs it: the release-creation step below tags the
-    # commit and uploads the exe.
+    # Declared, not inherited, for the same reason as build-portaudio's: pip
+    # builds whatever sdists it resolves, PyInstaller runs its hooks and the
+    # smoke test starts the exe, which loads every native library it bundles.
+    # None of that needs more than a read token, so the job ends at the
+    # artifact upload and `publish` alone holds `contents: write` (#481).
     permissions:
-      contents: write
+      contents: read
+    # The release metadata travels to `publish` as job outputs, so the tag,
+    # name and asset file name are the ones computed here — the version
+    # stamped into the exe — and not a second `date` call a minute later.
+    # exe-sha256 lets `publish` assert it attaches the very file the smoke
+    # test passed.
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      datetime: ${{ steps.meta.outputs.datetime }}
+      asset: ${{ steps.meta.outputs.asset }}
+      exe-sha256: ${{ steps.exe-digest.outputs.sha256 }}
     env:
       # Where build-portaudio's DLL is downloaded to — the path it was built at
       # there. Its own directory, not build/: that one is PyInstaller's
       # --workpath and --clean removes the temporary files in there.
       PORTAUDIO_DLL: portaudio/out/bin/portaudio.dll
     steps:
-      # Third-party actions are pinned by commit SHA, not by tag: this job runs
-      # with contents: write and publishes the exe the in-app updater offers, so
-      # a moved tag on any step here would reach end-user machines. Update
-      # deliberately, keeping the trailing comment in sync with the SHA.
+      # Third-party actions are pinned by commit SHA, not by tag: this job
+      # builds the exe the in-app updater offers, so a moved tag on any step
+      # here would reach end-user machines. Update deliberately, keeping the
+      # trailing comment in sync with the SHA.
+      #
+      # A shallow checkout: the history `git describe` / `git log` read is
+      # fetched by `publish`, which writes the changelog; nothing here runs git.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          # This is the one job whose token can push tags and publish releases,
-          # and the steps after the checkout run third-party code with it on
-          # disk: pip builds whatever sdists it resolves, PyInstaller runs its
-          # hooks, the smoke test runs the exe. None of them needs it. The git
-          # that runs later is local only (`git describe` / `git log` against
-          # the history this checkout already fetched), and the release step
-          # receives the token as an action input, not through .git/config.
+          # The steps after the checkout run third-party code: pip builds
+          # whatever sdists it resolves, PyInstaller runs its hooks, the smoke
+          # test runs the exe. None of them needs a token on disk, read-only or
+          # not.
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -479,20 +492,123 @@ jobs:
             exit 1
           }
 
-      - name: Rename release asset
+      # Hashed after the smoke test passed, so `publish` can assert that the file
+      # it attaches is this one — the same hand-over check build-windows makes
+      # for build-portaudio's DLL.
+      - name: Record the exe's SHA-256
+        id: exe-digest
         shell: bash
-        # Through env, like TAG above: an expression expanded into the script
-        # text becomes shell code, an environment variable stays data.
-        run: cp "dist/ListenToMe.exe" "dist/$ASSET"
-        env:
-          ASSET: ${{ steps.meta.outputs.asset }}
+        run: |
+          SHA256="$(sha256sum dist/ListenToMe.exe | cut -d' ' -f1)"
+          echo "ListenToMe.exe sha256: $SHA256"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
 
+      # The last step of this job: everything after it needs `contents: write`
+      # and lives in `publish`, which never runs pip, PyInstaller or the exe.
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ListenToMe-windows
           path: dist/ListenToMe.exe
           retention-days: 7
+
+  publish:
+    name: Publish release
+    # build-windows already waits for check and build-portaudio, so a release
+    # is still never published from a red tree or with an unverified DLL.
+    needs: build-windows
+    # Nothing here is Windows-specific: git, a file copy and the release API.
+    runs-on: ubuntu-latest
+    # A full-history checkout, an artifact download and one API call. 10
+    # minutes is generous for that and still reports a hung upload long before
+    # GitHub's 6-hour default would.
+    timeout-minutes: 10
+    # The one job that needs it: the release-creation step below tags the
+    # commit and uploads the exe (#481). It runs no third-party build code —
+    # no pip, no PyInstaller, and the exe is copied, never started.
+    permissions:
+      contents: write
+    steps:
+      # Pinned by commit SHA like every action in this file (#22): this job
+      # holds the token that can push tags and publish the exe the in-app
+      # updater offers, so a moved tag on any step here would reach end-user
+      # machines.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history and its tags: the changelog step runs
+          # `git describe` to find the previous release and `git log` over the
+          # range since then.
+          fetch-depth: 0
+          # This is the one job whose token can push tags and publish releases,
+          # and nothing here needs it on disk: the git that runs later is local
+          # only (`git describe` / `git log` against the history this checkout
+          # already fetched), and the release step receives the token as an
+          # action input, not through .git/config.
+          persist-credentials: false
+
+      # After the checkout, which would otherwise clean the directory again.
+      # digest-mismatch is passed although `error` is the default, for the same
+      # reason as the DLL download in build-windows.
+      - name: Download the Windows executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ListenToMe-windows
+          path: dist
+          digest-mismatch: error
+
+      - name: Check the exe is the one build-windows smoke-tested
+        shell: bash
+        run: |
+          ACTUAL="$(sha256sum dist/ListenToMe.exe | cut -d' ' -f1)"
+          echo "ListenToMe.exe sha256: $ACTUAL (expected: $EXPECTED)"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::The downloaded ListenToMe.exe is not the file build-windows smoke-tested."
+            exit 1
+          fi
+        env:
+          EXPECTED: ${{ needs.build-windows.outputs.exe-sha256 }}
+
+      # build-windows runs pip, PyInstaller and the exe, so its outputs are
+      # only as trustworthy as that code. They become the release tag, its
+      # name and the `files:` pattern below, so a forged value could re-point
+      # an old tag or attach other files. Each must match exactly what the
+      # `meta` step writes — `$NOW` is `date -u +'%Y-%m-%d %H:%M'`, the tag
+      # carries this run's number — and tag and asset must name that same
+      # minute.
+      - name: Check the release metadata from build-windows
+        shell: bash
+        run: |
+          DATE_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}'
+          fail=0
+          if [[ ! "$DATETIME" =~ ^($DATE_RE)\ ([0-9]{2}):([0-9]{2})\ UTC$ ]]; then
+            echo "::error::Unexpected release date-time from build-windows."
+            exit 1
+          fi
+          DATE="${BASH_REMATCH[1]}"
+          HHMM="${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+          if [[ ! "$TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.${GITHUB_RUN_NUMBER}$ ]] \
+            || [ "$TAG" != "v${DATE//-/.}.${GITHUB_RUN_NUMBER}" ]; then
+            echo "::error::Unexpected release tag from build-windows."
+            fail=1
+          fi
+          if [[ ! "$ASSET" =~ ^ListenToMe-$DATE_RE-[0-9]{4}-win64\.exe$ ]] \
+            || [ "$ASSET" != "ListenToMe-$DATE-$HHMM-win64.exe" ]; then
+            echo "::error::Unexpected release asset name from build-windows."
+            fail=1
+          fi
+          exit "$fail"
+        env:
+          TAG: ${{ needs.build-windows.outputs.tag }}
+          DATETIME: ${{ needs.build-windows.outputs.datetime }}
+          ASSET: ${{ needs.build-windows.outputs.asset }}
+
+      - name: Rename release asset
+        shell: bash
+        # Through env: an expression expanded into the script text becomes
+        # shell code, an environment variable stays data.
+        run: cp "dist/ListenToMe.exe" "dist/$ASSET"
+        env:
+          ASSET: ${{ needs.build-windows.outputs.asset }}
 
       - name: Generate changelog
         id: changelog
@@ -525,13 +641,13 @@ jobs:
             echo "$DELIM"
           } >> "$GITHUB_OUTPUT"
         env:
-          ASSET: ${{ steps.meta.outputs.asset }}
+          ASSET: ${{ needs.build-windows.outputs.asset }}
 
       - name: Create release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: "Listen To Me ${{ steps.meta.outputs.datetime }} (build ${{ github.run_number }})"
+          tag_name: ${{ needs.build-windows.outputs.tag }}
+          name: "Listen To Me ${{ needs.build-windows.outputs.datetime }} (build ${{ github.run_number }})"
           body: ${{ steps.changelog.outputs.body }}
           target_commitish: ${{ github.sha }}
-          files: dist/${{ steps.meta.outputs.asset }}
+          files: dist/${{ needs.build-windows.outputs.asset }}
