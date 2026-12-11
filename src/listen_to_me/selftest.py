@@ -19678,6 +19678,7 @@ def _home_whats_new_and_persistent_update_state():
     """Home What's New dialog, processing-state cancel button, and
     App.record_update_check() propagation across app, tray, sidebar badge,
     Home alert bar, and Updates banner without a network call (#471)."""
+    from PySide6.QtCore import QRect
     from PySide6.QtWidgets import QLabel
 
     from listen_to_me import theme, tray as tray_module, updater
@@ -19712,6 +19713,22 @@ def _home_whats_new_and_persistent_update_state():
                     lbl for lbl in dlg.findChildren(QLabel) if lbl.text().startswith("• ")
                 ]
                 assert 1 <= len(bullets) <= 5, len(bullets)
+                # Expanding the full changelog grows the dialog, but never
+                # past the height the screen has to offer (a 1600×900 laptop
+                # at 150 %: ~570 px — the offscreen screen is far taller).
+                class _ShortScreen:
+                    def availableGeometry(self):
+                        return QRect(0, 0, 1067, 540)
+
+                dlg.screen = lambda: _ShortScreen()
+                dlg.show()
+                dlg.move(0, 300)  # low on the screen: growing has to move it up
+                app.processEvents()  # the frame margins are known once it is up
+                dlg._toggle_full_changelog()
+                assert not dlg.full_browser.isHidden(), "full changelog stayed hidden"
+                frame = dlg.frameGeometry()
+                assert frame.height() <= 540, frame
+                assert frame.top() >= 0 and frame.bottom() <= 539, frame
             finally:
                 _delete_now(app, dlg)
 

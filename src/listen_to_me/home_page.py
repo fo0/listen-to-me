@@ -21,8 +21,8 @@ import html
 import logging
 import time
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QGuiApplication, QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
     QDialog,
@@ -237,7 +237,22 @@ class WhatsNewDialog(QDialog):
             "Hide full changelog" if showing else "Show full changelog"
         )
         if showing:
-            self.resize(max(self.width(), 560), max(self.height(), 560))
+            height = max(self.height(), 560)
+            # Never taller than the screen the dialog is on, title bar
+            # included, and moved up when growing pushed its bottom edge past
+            # the screen's: a 1600×900 laptop at 150 % has about 570 usable
+            # pixels, and whatever lies below them — Close — sits under the
+            # taskbar (as SettingsWindow._clamp_to_screen).
+            screen = self.screen() or QGuiApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen is not None else QRect()
+            if avail.height() > 0:
+                frame = max(0, self.frameGeometry().height() - self.height())
+                height = min(height, avail.height() - frame)
+            self.resize(max(self.width(), 560), height)
+            if avail.height() > 0:
+                overflow = self.frameGeometry().bottom() - avail.bottom()
+                if overflow > 0:
+                    self.move(self.x(), max(avail.top(), self.y() - overflow))
         else:
             self.adjustSize()
 
