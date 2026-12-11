@@ -1032,6 +1032,18 @@ class SettingsWindow(QDialog):
         # The Home hub lists "Assistant: On" among the active features.
         self.home.refresh()
 
+    def sync_overlay(self) -> None:
+        """Re-tick "Show floating microphone icon" from the config (called by
+        App._sync_overlay_switch on the Qt main thread) — the trap
+        `sync_language` closes, for the tray's "Show floating icon" and the
+        icon's own "Hide floating icon": this window's Save writes the box as
+        it stands, so without this it put back the icon the user had just
+        hidden (#489). The saved snapshot follows, so closing the window asks
+        about nothing.
+        """
+        self.chk_o_enabled.setChecked(bool(self.cfg["overlay"]["enabled"]))
+        self._saved_snapshot["overlay"]["enabled"] = self.chk_o_enabled.isChecked()
+
     def set_app_state(self, state: str) -> None:
         """Mirror the app state into the Home hero (called by App._set_state
         on the Qt main thread)."""

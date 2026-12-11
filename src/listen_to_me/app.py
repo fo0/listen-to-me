@@ -1499,6 +1499,7 @@ class App:
             if self.overlay is not None:
                 self.overlay.set_visible(bool(ocfg["enabled"]))
             self.tray.set_state(self.state)  # refresh the "Show floating icon" tick
+            self._sync_overlay_switch()
         elif kind == "hide_overlay":
             self._hide_overlay()
         elif kind == "set_language":
@@ -3121,6 +3122,23 @@ class App:
             return
         self.post("update_check_result", (releases, time.strftime("%H:%M"), complete))
 
+    def _sync_overlay_switch(self) -> None:
+        """Hand a floating-icon switch made outside the settings window (tray
+        menu, the icon's own menu) to an open one. Its Save writes the Overlay
+        page's checkbox as it stands, so a window opened before the switch
+        silently undid it (#489) — the same trap `_set_language` and
+        `_toggle_assistant` close for their settings. Main thread only.
+        """
+        window = self._settings_window
+        if window is None:
+            return
+        try:
+            window.sync_overlay()
+        except RuntimeError:
+            self._settings_window = None
+        except Exception:
+            log.exception("could not update the open settings window's floating-icon switch")
+
     def _hide_overlay(self) -> None:
         """"Hide floating icon" on the icon's own right-click menu.
 
@@ -3142,6 +3160,7 @@ class App:
         if self.overlay is not None:
             self.overlay.set_visible(False)
         self.tray.set_state(self.state)  # refresh the "Show floating icon" tick
+        self._sync_overlay_switch()
         if saved:
             self.notify(OVERLAY_HIDDEN_MESSAGE)
         else:

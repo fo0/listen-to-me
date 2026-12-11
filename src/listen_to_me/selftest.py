@@ -13218,6 +13218,77 @@ def _tray_switches_the_assistant():
             _ensure_qapp().processEvents()
 
 
+def _icon_switch_reaches_open_settings():
+    """BR-02 (#489): hiding the floating icon from the tray or from its own
+    menu survives the Save of a settings window that was already open.
+
+    The window's Save writes the Overlay page's checkbox as it stands, so a
+    window opened before the switch put `overlay.enabled` back to true and the
+    icon came back. Both ways of switching now correct the open window — and
+    leave it with nothing "unsaved", like the tray's other switches do.
+    """
+    import types
+
+    from listen_to_me.app import App
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+
+        class _Window:
+            synced = 0
+
+            def sync_overlay(self):
+                self.synced += 1
+
+        class _OverlayApp:
+            _sync_overlay_switch = App._sync_overlay_switch
+
+            def __init__(self, cfg):
+                self.cfg = cfg
+                self.state = "idle"
+                self.overlay = None
+                self.tray = types.SimpleNamespace(set_state=lambda state: None)
+                self.notes: list[str] = []
+                self._settings_window = _Window()
+
+            def notify(self, message, force=False):
+                self.notes.append(str(message))
+
+        fake = _OverlayApp(stub.cfg)
+        ocfg = fake.cfg["overlay"]
+        assert ocfg["enabled"] is True, "the icon ships switched on"
+        App._handle(fake, "toggle_overlay", None)  # the tray's "Show floating icon"
+        assert ocfg["enabled"] is False and fake._settings_window.synced == 1
+        App._handle(fake, "toggle_overlay", None)
+        assert ocfg["enabled"] is True and fake._settings_window.synced == 2
+        App._hide_overlay(fake)  # the icon's own "Hide floating icon"
+        assert ocfg["enabled"] is False and fake._settings_window.synced == 3
+        # A window Qt has already destroyed is forgotten, not a crash.
+        fake._settings_window.sync_overlay = lambda: (_ for _ in ()).throw(RuntimeError())
+        App._handle(fake, "toggle_overlay", None)
+        assert fake._settings_window is None
+
+        # The real window: what its Save would write follows the switch.
+        ocfg["enabled"] = True
+        window = SettingsWindow(stub)
+        try:
+            assert window.chk_o_enabled.isChecked()
+            ocfg["enabled"] = False
+            window.sync_overlay()
+            assert not window.chk_o_enabled.isChecked()
+            assert window._collect()["overlay"]["enabled"] is False, "Save would undo the hide"
+            assert window._collect() == window._saved_snapshot, "a tray switch left it unsaved"
+            ocfg["enabled"] = True
+            window.sync_overlay()
+            assert window.chk_o_enabled.isChecked()
+            assert window._collect() == window._saved_snapshot
+        finally:
+            window.deleteLater()
+            _ensure_qapp().processEvents()
+
+
 def _tray_switches_the_microphone():
     """The tray's "Microphone" submenu, App's half of it and the open
     settings window it has to keep in step.
@@ -20058,6 +20129,7 @@ _LIGHT_CHECKS = [
     ("tray switches the dictation language", _tray_switches_the_dictation_language),
     ("tray switches the microphone", _tray_switches_the_microphone),
     ("tray switches the assistant", _tray_switches_the_assistant),
+    ("floating icon switch reaches open settings", _icon_switch_reaches_open_settings),
     ("assistant rewrite keeps the original", _assistant_rewrite_keeps_the_original),
     ("tray survives a missing notification area", _tray_survives_a_missing_notification_area),
     ("source-aware controls stop their take", _source_aware_controls_stop_their_take),
