@@ -602,6 +602,23 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **The assistant timeout holds for a reply that trickles in.** An endpoint
+  that sent its answer a few bytes at a time kept the app in "transcribing"
+  far beyond the configured timeout; the raw transcript is now inserted once
+  the timeout is over.
+- **Hiding the floating icon survives an open settings window.** Save or Apply
+  in a window that was already open brought the icon back.
+- **"Copy last transcript" no longer copies an older one.** With the history
+  off, the newest dictation is not stored; the entry now says so instead of
+  handing over the last stored transcript.
+- **Deleting a word with a replacement rule leaves no double space.**
+- **An assistant prompt saved empty shows the built-in prompt it falls back
+  to**, instead of an empty field while the prompt is in force.
+- **A history row with a damaged timestamp can be deleted.**
+- **Docs: system audio on Linux** needs an ALSA alias for the monitor source
+  ([Recording system audio](docs/guide/system-audio.md)); it does not work out
+  of the box as the guide said.
+
 - **Auto-configure no longer switches live typing off.** With live typing
   ticked it stays on faster-whisper, the only engine that can type while you
   speak, instead of picking Parakeet or OpenVINO.

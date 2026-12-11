@@ -1032,6 +1032,21 @@ class SettingsWindow(QDialog):
         # The Home hub lists "Assistant: On" among the active features.
         self.home.refresh()
 
+    def sync_overlay(self) -> None:
+        """Re-tick "Show floating microphone icon" from the config (called by
+        App._sync_overlay_switch on the Qt main thread) — the trap
+        `sync_language` closes, for the tray's "Show floating icon" and the
+        icon's own "Hide floating icon": this window's Save writes the box as
+        it stands, so without this it put back the icon the user had just
+        hidden (#489). The saved snapshot follows, so closing the window asks
+        about nothing.
+        """
+        self.chk_o_enabled.setChecked(bool(self.cfg["overlay"]["enabled"]))
+        self._saved_snapshot["overlay"]["enabled"] = self.chk_o_enabled.isChecked()
+        # "Reset position" follows the applied setting: there is an icon to
+        # move back again, or there no longer is one.
+        self._refresh_overlay_reset_button()
+
     def set_app_state(self, state: str) -> None:
         """Mirror the app state into the Home hero (called by App._set_state
         on the Qt main thread)."""
@@ -1330,7 +1345,8 @@ class SettingsWindow(QDialog):
             "End every inserted transcript with one space, so the next dictation into the "
             "same field does not stick to the end of this one. Leave it off for "
             "single-line fields such as a search box or a file name, which would keep "
-            "the space. The history and any copy on the clipboard stay without it.",
+            "the space. The history and any copy on the clipboard stay without it — "
+            "except the copy “always” keeps after a paste, which is what was pasted.",
         )
         iv.addWidget(self.chk_append_space)
         self.chk_drop_period = self._checkbox(
@@ -1339,7 +1355,8 @@ class SettingsWindow(QDialog):
             "Insert a transcript without the period it ends with — for chat messages, "
             "search boxes and short notes, where a dictated “See you at noon.” should "
             "arrive as “See you at noon”. An ellipsis, “?” and “!” stay. The history "
-            "and any copy on the clipboard keep the period.",
+            "and any copy on the clipboard keep the period — except the copy “always” "
+            "keeps after a paste, which is what was pasted.",
         )
         iv.addWidget(self.chk_drop_period)
         live_typing_tip = (
@@ -7827,6 +7844,7 @@ class SettingsWindow(QDialog):
                 "the reason.",
             )
         self.app.apply_settings()
+        self._show_stored_prompts()
         previous, self._saved_snapshot = self._saved_snapshot, self._collect()
         # A saved device/precision/model change invalidates the loaded model
         # (or swapped the transcriber), so the "Running on" line changes too.
@@ -7849,6 +7867,23 @@ class SettingsWindow(QDialog):
         # refresh that makes the window agree with what was just saved.
         self._offered_download = self._offer_model_download(previous)
         return True
+
+    def _show_stored_prompts(self) -> None:
+        """After a save, put the built-in prompt into a prompt field that was
+        saved empty.
+
+        `_collect` stores the default for an empty field — an assistant
+        profile cannot run without a prompt — but the field itself stayed
+        blank: the window showed "no prompt" while the next take was rewritten
+        with one, and nothing on screen said which (#489). What is in force is
+        what the field shows.
+        """
+        for edit, default in (
+            (self.a_prompt_edit, DEFAULT_ASSISTANT_PROMPT),
+            (self.a_sys_prompt_edit, DEFAULT_SYSTEM_AUDIO_PROMPT),
+        ):
+            if not edit.toPlainText().strip():
+                edit.setPlainText(default)
 
     def _offer_model_download(self, previous: dict) -> bool:
         """After a saved model/backend/precision change, offer to fetch the

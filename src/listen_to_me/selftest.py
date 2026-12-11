@@ -511,6 +511,33 @@ def _copy_last_transcript_says_why_there_is_nothing():
         app = _App(store, False)
         app._copy_last_transcript()
         assert app.copied == ["kept"] and app.messages == []
+        # BR-03 (#489): once a take has produced a transcript the history
+        # did not take, "last" is no longer the stored one — copying "kept"
+        # with a "Copied to the clipboard" receipt would hand over an older
+        # dictation as the one just made. Say why instead, and lead to the page.
+        from listen_to_me.app import (
+            LAST_TRANSCRIPT_UNSTORED_MESSAGE,
+            LAST_TRANSCRIPT_UNWRITTEN_MESSAGE,
+            notification_target,
+        )
+
+        app = _App(store, False)
+        app.last_transcript_unstored = True
+        app._copy_last_transcript()
+        assert app.copied == [], "an older transcript was copied as the last one"
+        assert app.messages == [(LAST_TRANSCRIPT_UNSTORED_MESSAGE, True)]
+        assert notification_target(LAST_TRANSCRIPT_UNSTORED_MESSAGE) == ("page", "History")
+        # History on, but its write failed: the switch is not the place to
+        # send the user — the log file says why.
+        app = _App(store, True)
+        app.last_transcript_unstored = True
+        app._copy_last_transcript()
+        assert app.copied == [] and app.messages == [(LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, True)]
+        assert notification_target(LAST_TRANSCRIPT_UNWRITTEN_MESSAGE) == ("log", "")
+        # The next stored transcript is the last one again.
+        app.last_transcript_unstored = False
+        app._copy_last_transcript()
+        assert app.copied == ["kept"]
 
     # Any other failure of the second read is still an answer, never a raise
     # into the menu handler.
@@ -1172,6 +1199,21 @@ def _history_delete_one_entry():
         # A stored timestamp an older build wrote as a string still matches.
         store.add("stringly", timestamp=5.0)
         assert store.remove("stringly", "5.0") is True
+        # BR-09 (#489): a stamp that is no usable number still names its own
+        # row. The History page hands back the value it was given, and "never
+        # equal" left such a row on screen with a Delete that always answered
+        # "no longer in the history". Read back from the file, as the page does.
+        kept = store._load()  # in stored order, to write the file back with
+        junk = ["yesterday", float("nan"), float("inf"), [1, 2]]
+        store._save(kept + [{"time": stamp, "text": f"junk {i}"} for i, stamp in enumerate(junk)])
+        for row in [e for e in store.entries() if str(e.get("text")).startswith("junk")]:
+            assert store.remove(row["text"], row.get("time")) is True, row
+        assert [e["text"] for e in store._load()] == [e["text"] for e in kept]
+        # …and it still does not match a different stamp of the same text.
+        store._save(kept + [{"time": "yesterday", "text": "junk"}])
+        assert store.remove("junk", "today") is False
+        assert store.remove("junk", 5.0) is False
+        assert store.remove("junk", "yesterday") is True
         # Same text at a different second: only the named entry goes.
         store.add("repeat", timestamp=6.0)
         store.add("between", timestamp=7.0)
@@ -1754,7 +1796,17 @@ def _text_replacements():
     assert apply_replacements("scala scalable", "scala => Scala") == "Scala scalable"
     # Multi-word search terms and an empty replacement (dropping a filler).
     assert apply_replacements("cuber netes rocks", "cuber netes => Kubernetes") == "Kubernetes rocks"
-    assert apply_replacements("so like this", "like =>").strip() == "so  this".strip()
+    # BR-05 (#489): deleting a word takes the blank that separated it from
+    # its neighbour along — "so  this" with two spaces is what used to reach
+    # the cursor and the history. One blank stays between two words, none is
+    # left at either end of the text or in front of punctuation, and a line
+    # break next to the word is not spacing to tidy away.
+    assert apply_replacements("so like this", "like =>") == "so this"
+    assert apply_replacements("Like this", "like =>") == "this"
+    assert apply_replacements("just this like", "like =>") == "just this"
+    assert apply_replacements("just like. Next", "like =>") == "just. Next"
+    assert apply_replacements("one\nlike two", "like =>") == "one\ntwo"
+    assert apply_replacements("(like)", "like =>") == "()"
     # Rules run in the order they are written.
     assert apply_replacements("a", "a => b\nb => c") == "c"
     # A term that is not a word at either end still matches (no \b guard there).
@@ -3054,6 +3106,11 @@ def _hiding_the_icon_says_where_it_comes_back():
 
     class _App:
         _handle, _hide_overlay = App._handle, App._hide_overlay
+        # Both switches hand their result to an open settings window (#489);
+        # none is open here — that half is `floating icon switch reaches open
+        # settings`.
+        _sync_overlay_switch = App._sync_overlay_switch
+        _settings_window = None
 
         def __init__(self):
             self.cfg = _Cfg(overlay={"enabled": True})
@@ -3188,16 +3245,23 @@ def _assistant_rewrite_keeps_the_original():
             app.take("Second note")
             assert app.inserted[-1] == "Second note"
             assert app.assistant_original is None
+            # …and it reached the history, so it is the "last transcript".
+            assert app.last_transcript_unstored is False
 
             # Not stored (history off or unwritable): not kept either.
             cfg["assistant"]["enabled"] = True
             cfg["history_enabled"] = False
             app.take("Private words")
             assert app.assistant_original is None
+            # BR-03 (#489): the worker is what tells "Copy last transcript"
+            # that the newest one is not in the history — for both causes.
+            assert app.last_transcript_unstored is True
             cfg["history_enabled"] = True
             app.history.broken = True
+            app.last_transcript_unstored = False
             app.take("Private words")
             assert app.assistant_original is None
+            assert app.last_transcript_unstored is True
             app.history.broken = False
 
             # The newest stored transcript is no longer the rewrite (cleared,
@@ -8230,6 +8294,7 @@ def _config_clamps_out_of_range_values():
     fake also covers the bounds around its response body, since the clamped
     timeout is what they are measured against."""
     import logging
+    import time
     import types
 
     from listen_to_me import assistant, config
@@ -8259,23 +8324,39 @@ def _config_clamps_out_of_range_values():
         assert not [m for m in records if "selftest.text" in m]
 
         sent: list[dict] = []
+        reads: list[int] = []  # socket reads per response, newest last
+        trickle = [0]  # bytes per read; 0 = the default 10
         body = b'{"choices": [{"message": {"content": "refined"}}]}'
 
         class _Response:
             def raise_for_status(self):
                 pass
 
-            def iter_content(self, size):
-                # In two pieces, so the size cap and the deadline are both
-                # checked more than once per response.
-                yield body[:10]
-                yield body[10:]
+            def __init__(self):
+                # The reader takes the body from `raw.read1` — what one socket
+                # read delivered — not from `iter_content`, which only hands a
+                # chunk over once it is full (#489). At most 10 bytes a read,
+                # so the size cap and the deadline are both checked more than
+                # once per response.
+                left = [body]
+                reads.append(0)
+
+                def read1(amt, decode_content=None):
+                    reads[-1] += 1
+                    piece = left[0][: min(amt, trickle[0] or 10)]
+                    left[0] = left[0][len(piece) :]
+                    return piece
+
+                self.raw = types.SimpleNamespace(read1=read1)
 
             def close(self):
                 pass
 
         def _post(url, json=None, headers=None, timeout=None, verify=None, stream=None):
-            sent.append({"url": url, "payload": json, "timeout": timeout, "stream": stream})
+            sent.append(
+                {"url": url, "payload": json, "timeout": timeout, "stream": stream,
+                 "headers": headers}
+            )
             return _Response()
 
         fake = types.ModuleType("requests")
@@ -8312,6 +8393,77 @@ def _config_clamps_out_of_range_values():
                 assert "exceeded" in str(exc), exc
             else:
                 raise AssertionError("refine accepted an unbounded response body")
+            # BR-01 (#489): a reply that arrives one byte per read is given
+            # up on at the deadline. Read through `iter_content` it never was:
+            # that call returns only once its chunk is full, so the whole
+            # trickle sat inside one call and a 5 s timeout took minutes. The
+            # clock is faked — one second per look at it — so the check needs
+            # no real waiting: the 5 s the clamp allows are over after a
+            # handful of one-byte reads, long before the body is.
+            body = b'{"choices": [{"message": {"content": "' + b"x" * 400 + b'"}}]}'
+            trickle[0] = 1
+            ticks = iter(range(10_000))
+            real_time = assistant.time
+            assistant.time = types.SimpleNamespace(monotonic=lambda: float(next(ticks)))
+            try:
+                assistant.refine("hello", acfg)
+            except assistant.AssistantError as exc:
+                assert "in time" in str(exc), exc
+            else:
+                raise AssertionError("a trickling response outlived the timeout")
+            finally:
+                assistant.time = real_time
+                trickle[0] = 0
+            assert reads[-1] < 20, f"the deadline was only noticed after {reads[-1]} reads"
+            # Asked for uncompressed: while decompressing, urllib3 loops inside
+            # one read and the deadline above is not looked at.
+            assert sent[-1]["headers"]["Accept-Encoding"] == "identity", sent[-1]
+            # urllib3 older than 2.2 has no `read1`, and requests still
+            # accepts it: the body is then read the old way, not refused with
+            # an AttributeError on every take.
+            body = b'{"choices": [{"message": {"content": "refined"}}]}'
+
+            real_response = _Response
+            _Response = type(  # noqa: F811 — the stand-in _post hands out
+                "_Response",
+                (),
+                {
+                    "raw": object(),
+                    "raise_for_status": lambda self: None,
+                    "iter_content": lambda self, size: iter((body,)),
+                    "close": lambda self: None,
+                },
+            )
+            try:
+                assert assistant.refine("hello", acfg) == "refined"
+            finally:
+                _Response = real_response
+            # A read urllib3 itself gives up on is the timeout it is, and a
+            # body that breaks off is named as that — not a connection-pool
+            # repr in the notification. Only where urllib3 is installed (the
+            # light CI run has no requests, hence none of its transport).
+            try:
+                from urllib3.exceptions import ProtocolError, ReadTimeoutError
+            except ImportError:
+                ProtocolError = ReadTimeoutError = None
+            if ReadTimeoutError is not None:
+                for error, wording in (
+                    (ReadTimeoutError(None, "http://x", "Read timed out."), "in time"),
+                    (ProtocolError("Connection broken"), "broke off"),
+                ):
+
+                    def _failing(amt, decode_content=None, error=error):
+                        raise error
+
+                    try:
+                        assistant._read_body(
+                            types.SimpleNamespace(raw=types.SimpleNamespace(read1=_failing)),
+                            time.monotonic() + 60,
+                        )
+                    except assistant.AssistantError as exc:
+                        assert wording in str(exc), exc
+                    else:
+                        raise AssertionError("a transport error was swallowed")
             # A body that is not JSON at all names the assistant, not urllib3.
             body = b"<html>502 Bad Gateway</html>"
             try:
@@ -13177,6 +13329,80 @@ def _tray_switches_the_assistant():
             acfg["enabled"] = False
             window.sync_assistant()
             assert not window.chk_a_enabled.isChecked()
+            assert window._collect() == window._saved_snapshot
+        finally:
+            window.deleteLater()
+            _ensure_qapp().processEvents()
+
+
+def _icon_switch_reaches_open_settings():
+    """BR-02 (#489): hiding the floating icon from the tray or from its own
+    menu survives the Save of a settings window that was already open.
+
+    The window's Save writes the Overlay page's checkbox as it stands, so a
+    window opened before the switch put `overlay.enabled` back to true and the
+    icon came back. Both ways of switching now correct the open window — and
+    leave it with nothing "unsaved", like the tray's other switches do.
+    """
+    import types
+
+    from listen_to_me.app import App
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+
+        class _Window:
+            synced = 0
+
+            def sync_overlay(self):
+                self.synced += 1
+
+        class _OverlayApp:
+            _sync_overlay_switch = App._sync_overlay_switch
+
+            def __init__(self, cfg):
+                self.cfg = cfg
+                self.state = "idle"
+                self.overlay = None
+                self.tray = types.SimpleNamespace(set_state=lambda state: None)
+                self.notes: list[str] = []
+                self._settings_window = _Window()
+
+            def notify(self, message, force=False):
+                self.notes.append(str(message))
+
+        fake = _OverlayApp(stub.cfg)
+        ocfg = fake.cfg["overlay"]
+        assert ocfg["enabled"] is True, "the icon ships switched on"
+        App._handle(fake, "toggle_overlay", None)  # the tray's "Show floating icon"
+        assert ocfg["enabled"] is False and fake._settings_window.synced == 1
+        App._handle(fake, "toggle_overlay", None)
+        assert ocfg["enabled"] is True and fake._settings_window.synced == 2
+        App._hide_overlay(fake)  # the icon's own "Hide floating icon"
+        assert ocfg["enabled"] is False and fake._settings_window.synced == 3
+        # A window Qt has already destroyed is forgotten, not a crash.
+        fake._settings_window.sync_overlay = lambda: (_ for _ in ()).throw(RuntimeError())
+        App._handle(fake, "toggle_overlay", None)
+        assert fake._settings_window is None
+
+        # The real window: what its Save would write follows the switch.
+        ocfg["enabled"] = True
+        window = SettingsWindow(stub)
+        try:
+            assert window.chk_o_enabled.isChecked()
+            ocfg["enabled"] = False
+            window.sync_overlay()
+            assert not window.chk_o_enabled.isChecked()
+            assert window._collect()["overlay"]["enabled"] is False, "Save would undo the hide"
+            assert window._collect() == window._saved_snapshot, "a tray switch left it unsaved"
+            # "Reset position" has no icon to move any more — and gets it back.
+            assert not window.overlay_reset_button.isEnabled()
+            ocfg["enabled"] = True
+            window.sync_overlay()
+            assert window.chk_o_enabled.isChecked()
+            assert window.overlay_reset_button.isEnabled()
             assert window._collect() == window._saved_snapshot
         finally:
             window.deleteLater()
@@ -18920,6 +19146,41 @@ def _assistant_connection_fields_show_their_shape():
             app.processEvents()
 
 
+def _saved_empty_prompt_shows_what_was_stored():
+    """BR-06 (#489): a prompt field saved empty shows the built-in prompt the
+    save stored for it.
+
+    `_collect` writes the default for an empty field, so the profile keeps
+    working — but the field stayed blank after Apply: the page said "no
+    prompt" while the next take was rewritten with one. Both profiles, and a
+    prompt the user did write is left exactly as written. Nothing is left
+    "unsaved" by the correction."""
+    from listen_to_me.config import DEFAULT_ASSISTANT_PROMPT, DEFAULT_SYSTEM_AUDIO_PROMPT
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        window = SettingsWindow(stub)
+        try:
+            # Validation needs pynput, which the light run lacks — the prompt
+            # fields are not what it checks here (both profiles are off).
+            window._validate = lambda values: True
+            window.a_prompt_edit.setPlainText("   ")
+            window.a_sys_prompt_edit.setPlainText("")
+            assert window._apply_values()
+            assert stub.cfg["assistant"]["system_prompt"] == DEFAULT_ASSISTANT_PROMPT
+            assert window.a_prompt_edit.toPlainText() == DEFAULT_ASSISTANT_PROMPT
+            assert window.a_sys_prompt_edit.toPlainText() == DEFAULT_SYSTEM_AUDIO_PROMPT
+            assert window._collect() == window._saved_snapshot, "the correction reads as an edit"
+            window.a_prompt_edit.setPlainText("my own prompt")
+            assert window._apply_values()
+            assert window.a_prompt_edit.toPlainText() == "my own prompt"
+            assert stub.cfg["assistant"]["system_prompt"] == "my own prompt"
+        finally:
+            window.force_close()
+
+
 def _save_refuses_an_assistant_profile_with_no_prompt():
     """Save refuses an enabled assistant profile that cannot produce a
     request, names the profile it means, and puts the caret in the field the
@@ -20060,6 +20321,7 @@ _LIGHT_CHECKS = [
     ("tray switches the dictation language", _tray_switches_the_dictation_language),
     ("tray switches the microphone", _tray_switches_the_microphone),
     ("tray switches the assistant", _tray_switches_the_assistant),
+    ("floating icon switch reaches open settings", _icon_switch_reaches_open_settings),
     ("assistant rewrite keeps the original", _assistant_rewrite_keeps_the_original),
     ("tray survives a missing notification area", _tray_survives_a_missing_notification_area),
     ("source-aware controls stop their take", _source_aware_controls_stop_their_take),
@@ -20085,6 +20347,7 @@ _LIGHT_CHECKS = [
      _system_audio_hint_names_the_outputs_it_cannot_record),
     ("save refuses an assistant profile with no prompt",
      _save_refuses_an_assistant_profile_with_no_prompt),
+    ("saved empty prompt shows what was stored", _saved_empty_prompt_shows_what_was_stored),
     ("settings updates lists the release history",
      _settings_updates_lists_the_release_history),
     ("home stat cards are buttons to a screen reader", _home_stat_cards_are_buttons),

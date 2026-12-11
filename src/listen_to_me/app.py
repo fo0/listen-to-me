@@ -776,6 +776,22 @@ def nothing_to_copy_message(history, history_enabled) -> str:
     return "No transcript in the history yet."
 
 
+# What "Copy last transcript" says when the newest transcript is not in the
+# history while older ones are: there is something stored, but not what the
+# entry promises. Two causes, two sentences — the switch is the wrong place to
+# send someone whose history is on and whose disk refused the write. Each names
+# a place a click on the notification opens (Settings → History, the log file).
+LAST_TRANSCRIPT_UNSTORED_MESSAGE = (
+    "The last transcript was not stored, so it cannot be copied — see "
+    "“Keep a history of transcribed text” in Settings → History. Older "
+    "transcripts are under “Recent transcripts”."
+)
+LAST_TRANSCRIPT_UNWRITTEN_MESSAGE = (
+    "The last transcript could not be written to the history, so it cannot be "
+    "copied — see the log file. Older transcripts are under “Recent transcripts”."
+)
+
+
 # What "Hide floating icon" on the icon's own menu says. The click removes the
 # very surface it was made on, and the way back (the tray entry, the Overlay
 # page) was nowhere in sight — so the icon went away without a word. Leads with
@@ -990,6 +1006,19 @@ def _apply_rules(text: str, rules: list[tuple[str, str]]) -> str:
                 pattern = r"\b" + pattern
             if find[-1].isalnum() or find[-1] == "_":
                 pattern = pattern + r"\b"
+            if not replace:
+                # An empty right-hand side deletes the word — and the blank
+                # that separated it from its neighbour with it. Removing the
+                # word alone left "over the  dog" in the inserted text and in
+                # the history (#489). Spaces and tabs only: a line break next
+                # to the word is the text's structure, not its spacing.
+                text = re.sub(
+                    r"([ \t]*)" + pattern + r"([ \t]*)",
+                    lambda m: " " if m.group(1) and m.group(2) else "",
+                    text,
+                    flags=re.IGNORECASE,
+                )
+                continue
             # A backslash or \1 in the replacement is literal text here, not a
             # group reference — the user wrote a word, not a regex.
             text = re.sub(pattern, replace.replace("\\", r"\\"), text, flags=re.IGNORECASE)
@@ -1115,6 +1144,12 @@ class App:
         # so without this an assistant that mangled a dictation (or turned a
         # meeting into a summary) left no way back to the words themselves.
         self.assistant_original: tuple[str, str] | None = None
+        # True while the newest transcript is one the history does not hold
+        # (history off, or its write failed): "Copy last transcript" must then
+        # not hand over the older one that happens to be stored (#489). Set by
+        # the `process` worker next to `assistant_original`, read by the menu
+        # handler on the main thread.
+        self.last_transcript_unstored = False
         self._live_typer = None  # per-take live-typing worker (livetype.py)
         self._quitting = False  # set by _quit; guards UI opened after shutdown
         self._quit_asking = False  # the "quit anyway?" question is open
@@ -1499,6 +1534,7 @@ class App:
             if self.overlay is not None:
                 self.overlay.set_visible(bool(ocfg["enabled"]))
             self.tray.set_state(self.state)  # refresh the "Show floating icon" tick
+            self._sync_overlay_switch()
         elif kind == "hide_overlay":
             self._hide_overlay()
         elif kind == "set_language":
@@ -2094,6 +2130,7 @@ class App:
                             kept = True
                         except Exception:
                             log.exception("could not add transcript to history")
+                    self.last_transcript_unstored = not kept
                     where = "It is in Settings → History." if kept else "It was discarded."
                     self.notify(
                         "Transcript not inserted — it looks like a recognition error "
@@ -2148,6 +2185,7 @@ class App:
             self.assistant_original = (
                 (full_text, original) if kept and original and original != full_text else None
             )
+            self.last_transcript_unstored = not kept
             held = False
             if withhold is not None:
                 # Read as late as possible: a click that arrives while the
@@ -2537,6 +2575,19 @@ class App:
         except Exception:
             log.exception("could not read the transcript history")
             self.notify("Could not read the transcript history.", force=True)
+            return
+        if text and getattr(self, "last_transcript_unstored", False):
+            # The newest transcript never reached the history, so `text` is an
+            # older one. Copying it under "last transcript" — with a "Copied
+            # to the clipboard" receipt — hands the user words they did not
+            # just dictate (#489). Say why instead; the stored ones stay one
+            # click away under "Recent transcripts".
+            self.notify(
+                LAST_TRANSCRIPT_UNWRITTEN_MESSAGE
+                if self.cfg["history_enabled"]
+                else LAST_TRANSCRIPT_UNSTORED_MESSAGE,
+                force=True,
+            )
             return
         if not text:
             # Never a silent no-op — and never "yet" for a history that is off
@@ -3121,6 +3172,23 @@ class App:
             return
         self.post("update_check_result", (releases, time.strftime("%H:%M"), complete))
 
+    def _sync_overlay_switch(self) -> None:
+        """Hand a floating-icon switch made outside the settings window (tray
+        menu, the icon's own menu) to an open one. Its Save writes the Overlay
+        page's checkbox as it stands, so a window opened before the switch
+        silently undid it (#489) — the same trap `_set_language` and
+        `_toggle_assistant` close for their settings. Main thread only.
+        """
+        window = self._settings_window
+        if window is None:
+            return
+        try:
+            window.sync_overlay()
+        except RuntimeError:
+            self._settings_window = None
+        except Exception:
+            log.exception("could not update the open settings window's floating-icon switch")
+
     def _hide_overlay(self) -> None:
         """"Hide floating icon" on the icon's own right-click menu.
 
@@ -3142,6 +3210,7 @@ class App:
         if self.overlay is not None:
             self.overlay.set_visible(False)
         self.tray.set_state(self.state)  # refresh the "Show floating icon" tick
+        self._sync_overlay_switch()
         if saved:
             self.notify(OVERLAY_HIDDEN_MESSAGE)
         else:

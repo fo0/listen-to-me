@@ -28,12 +28,41 @@ The app records from an ordinary **input** device that carries the computer's
 output. On the released Windows exe there is one for every output device and
 you do not have to do anything; everywhere else it depends on the platform.
 
-| Platform                          | What to do                                                                                                                                                                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Windows** (the downloaded exe)  | Nothing. The exe ships its own PortAudio with WASAPI loopback, so **every** output device also shows up as a recordable “… [Loopback]” input — including a USB headset that has no “Stereo Mix”. **Automatic** picks the one for your current output.                                       |
-| **Windows** (running from source) | `pip install -e .` ships no such DLL, so this is the old situation: enable “Stereo Mix” in the Windows sound control panel (Recording tab → right-click → **Show Disabled Devices**), or install a virtual audio cable such as [VB-CABLE](https://vb-audio.com/Cable/) and play through it. |
-| **Linux**                         | Nothing. Select the “Monitor of …” source that belongs to your output device — PulseAudio and PipeWire provide one for every output. The app picks it automatically.                                                                                                                        |
-| **macOS**                         | macOS has no loopback device of its own — install a virtual output device such as [BlackHole](https://existential.audio/blackhole/) and route the playback through it.                                                                                                                      |
+| Platform                          | What to do                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Windows** (the downloaded exe)  | Nothing. The exe ships its own PortAudio with WASAPI loopback, so **every** output device also shows up as a recordable “… [Loopback]” input — including a USB headset that has no “Stereo Mix”. **Automatic** picks the one for your current output.                                                                                                                                  |
+| **Windows** (running from source) | `pip install -e .` ships no such DLL, so this is the old situation: enable “Stereo Mix” in the Windows sound control panel (Recording tab → right-click → **Show Disabled Devices**), or install a virtual audio cable such as [VB-CABLE](https://vb-audio.com/Cable/) and play through it.                                                                                            |
+| **Linux**                         | Usually one step, see [Linux: giving the app a monitor device](#linux-giving-the-app-a-monitor-device). PulseAudio and PipeWire have a “Monitor of …” source for every output, but the app only sees the devices PortAudio lists through ALSA, and a monitor source is normally not among them — the take is then refused and Settings → Audio says that no loopback device was found. |
+| **macOS**                         | macOS has no loopback device of its own — install a virtual output device such as [BlackHole](https://existential.audio/blackhole/) and route the playback through it.                                                                                                                                                                                                                 |
+
+### Linux: giving the app a monitor device
+
+On a PulseAudio or PipeWire desktop the app talks to the sound server through
+ALSA, and ALSA shows it `pulse` and `default` — not the per-output monitor
+sources. Until the app can pick those itself
+([#490](https://github.com/fo0/listen-to-me/issues/490)), one ALSA alias makes a
+monitor source visible under a name the app recognises:
+
+1. Find the monitor source of the output you listen to:
+   `pactl list short sources` — it ends in `.monitor`, for example
+   `alsa_output.pci-0000_00_1f.3.analog-stereo.monitor`.
+2. Add this to `~/.asoundrc` (create the file if it does not exist), with that
+   name as `device`:
+
+   ```
+   pcm.loopback_speakers {
+       type pulse
+       device "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
+       hint { show on  description "Loopback of my speakers" }
+   }
+   ```
+
+3. Restart the app. Settings → Audio → **System audio** → **Device** now lists
+   `loopback_speakers` under _Loopback devices_, and **Automatic** picks it.
+
+The alias has to carry `loopback` in its name: that is what the app goes by, and
+a device it does not recognise as a loopback device is refused rather than
+recorded from — it could be a microphone.
 
 **If an update ever breaks audio, `system_audio.bundled_portaudio` is the way
 back.** The bundled binary answers for **all** audio in the exe, not just
