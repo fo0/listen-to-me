@@ -32,7 +32,7 @@ HELP_TOPICS: list[dict] = [
         "id": "recording-modes",
         "category": "Quick Reference",
         "title": "Push-to-talk vs Toggle & recording controls",
-        "body": f"""
+        "body": """
 <p>Dictate from any application using the global hotkey (default
 <code>Ctrl+Alt+Space</code>), the floating status icon, the tray menu, or the
 <b>Home</b> page.</p>
@@ -61,7 +61,7 @@ floating icon menu while gaming or using remote desktop (resets on restart).</li
         "id": "shortcuts",
         "category": "Quick Reference",
         "title": "Keyboard shortcuts & log files",
-        "body": f"""
+        "body": """
 <p><b>Settings window shortcuts</b></p>
 <ul>
 <li><code>Ctrl+S</code> &mdash; Apply all changes from any field without closing
@@ -211,7 +211,7 @@ The <b>VAD silence filter</b>, <b>beam size</b>, <b>CPU threads</b>, and
         "id": "parakeet",
         "category": "Engines & Hardware",
         "title": "Maximum speed with the Parakeet backend",
-        "body": f"""
+        "body": """
 <p>Set <b>Settings → Engine → Backend = Parakeet</b> to run NVIDIA&rsquo;s
 <b>Parakeet TDT</b> via ONNX Runtime &mdash; a fast local engine with built-in
 punctuation and capitalization that transcribes many times faster than Whisper,
@@ -270,7 +270,7 @@ improves both accuracy and speed on Whisper backends.</li>
         "id": "system-audio",
         "category": "Features",
         "title": "Recording system audio (calls, meetings, videos)",
-        "body": f"""
+        "body": """
 <p>A second global hotkey records what your computer <i>plays</i> &mdash; calls,
 meetings, videos, or voice messages &mdash; and transcribes it locally with the
 same model. Configure it under <b>Settings → Audio → System audio</b> (empty
@@ -304,7 +304,7 @@ to the wheel&rsquo;s PortAudio (disables WASAPI loopback).</li>
         "id": "live-typing",
         "category": "Features",
         "title": "Live typing while you speak (experimental)",
-        "body": f"""
+        "body": """
 <p>Enable <b>Settings → General → Live typing</b> to type stable parts of your
 dictation into the focused field while you are still speaking, with the
 remainder inserted as soon as you stop.</p>

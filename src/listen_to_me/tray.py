@@ -338,6 +338,12 @@ def _make_tray_icon(state: str, *, badge: str | None = None):
     return tray_icon(state)
 
 
+def _state_icon(state: str, source: str):
+    """The tray QIcon for `state`, badged while a system-audio take records."""
+    badge = "system" if state == "recording" and source == SOURCE_SYSTEM else None
+    return _make_tray_icon(state, badge=badge)
+
+
 class Tray:
     def __init__(self, app):
         self.app = app
@@ -910,8 +916,7 @@ class Tray:
         if self._icon is None:
             return
         state = getattr(self.app, "state", "idle")
-        badge = "system" if state == "recording" and self._source() == SOURCE_SYSTEM else None
-        self._icon.setIcon(_make_tray_icon(state, badge=badge))
+        self._icon.setIcon(_state_icon(state, self._source()))
 
     def _sync_menu_state(self, state: str | None = None) -> None:
         """Keep toggle, pause, overlay and reset actions in step with app state."""
@@ -968,8 +973,7 @@ class Tray:
         # combination that really stops it (see state_label).
         source = self._source()
         label = state_label(state, self.app.cfg, paused=paused, source=source)
-        badge = "system" if state == "recording" and source == SOURCE_SYSTEM else None
-        self._icon.setIcon(_make_tray_icon(state, badge=badge))
+        self._icon.setIcon(_state_icon(state, source))
         # A download outlives the state change that started it (the model is
         # fetched during "processing"), so it keeps the line it is on.
         self._icon.setToolTip(f"{APP_NAME} — {self._progress or label}")

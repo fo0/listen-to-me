@@ -197,10 +197,12 @@ def latest_highlights(
         return "", []
     heading = f"{section.version} ({section.date})" if section.date else section.version
     # Keep Added and Changed in their original order ahead of Fixed, then any others.
-    tier_map = {"Added": 0, "Changed": 1, "Fixed": 2}
     ranked = sorted(
         enumerate(section.entries),
-        key=lambda item: (tier_map.get(item[1].category, 3), item[0]),
+        key=lambda item: (
+            _CATEGORY_PRIORITY.get(item[1].category, len(_CATEGORY_ORDER)),
+            item[0],
+        ),
     )
     return heading, [entry for _, entry in ranked[:limit]]
 
@@ -214,6 +216,11 @@ def _truncate_bullet(text: str, max_len: int = 140) -> str:
     if not clipped:
         clipped = text[: max_len - 1]
     return f"{clipped}…"
+
+
+def _clean_release_line(text: str) -> str:
+    """Plain text of one release-note line, without its trailing commit hash."""
+    return _COMMIT_HASH_RE.sub("", _strip_markdown(text)).strip()
 
 
 def extract_release_bullets(body: str, limit: int = 5) -> list[str]:
@@ -237,8 +244,7 @@ def extract_release_bullets(body: str, limit: int = 5) -> list[str]:
         current_bullet = []
         if _BOILERPLATE_RE.search(raw):
             return
-        cleaned = _strip_markdown(raw)
-        cleaned = _COMMIT_HASH_RE.sub("", cleaned).strip()
+        cleaned = _clean_release_line(raw)
         if cleaned:
             bullets.append(_truncate_bullet(cleaned))
 
@@ -262,8 +268,7 @@ def extract_release_bullets(body: str, limit: int = 5) -> list[str]:
         if current_bullet:
             current_bullet.append(stripped)
         else:
-            cleaned = _strip_markdown(stripped)
-            cleaned = _COMMIT_HASH_RE.sub("", cleaned).strip()
+            cleaned = _clean_release_line(stripped)
             if cleaned:
                 prose_fallback.append(_truncate_bullet(cleaned))
 
