@@ -19736,6 +19736,10 @@ def _home_whats_new_and_persistent_update_state():
             assert not home._alert_bar.isHidden(), "Home alert bar stayed hidden"
             assert home._alert_action.text() == "Review && update", home._alert_action.text()
             assert future_tag in home._alert_label.text(), home._alert_label.text()
+            # The action button carries the alert it belongs to for a screen reader.
+            voiced = home._alert_action.accessibleDescription()
+            assert voiced.startswith(f"{home._alert_label.text()}. "), voiced
+            assert voiced.endswith(home._alert_action.toolTip()), voiced
             assert window._updates_auto_checked is True, "Updates page would re-query network"
             assert future_tag in window.update_banner_title.text(), window.update_banner_title.text()
         finally:
