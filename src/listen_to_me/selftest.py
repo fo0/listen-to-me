@@ -19686,8 +19686,8 @@ def _home_whats_new_and_persistent_update_state():
 
     from listen_to_me import theme, tray as tray_module, updater
     from listen_to_me.app import App
-    from listen_to_me.home_page import WhatsNewDialog
     from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.whats_new_dialog import WhatsNewDialog
 
     app = _ensure_qapp()
     theme.apply_theme(app)

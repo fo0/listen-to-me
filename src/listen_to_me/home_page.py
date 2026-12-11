@@ -21,11 +21,10 @@ import html
 import logging
 import time
 
-from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QGuiApplication, QPainter
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -34,12 +33,11 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QStyle,
     QStyleOption,
-    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
-from . import APP_NAME, __version__, changelog
+from . import __version__
 from .choices import (
     SOURCE_MIC,
     SOURCE_SYSTEM,
@@ -57,6 +55,7 @@ from .qtutil import copy_with_feedback, elastic_label, tab_after
 # three surfaces now and they must never disagree about the same second.
 # (tray.py imports nothing from this module — no cycle.)
 from .tray import format_duration, transcribing_label
+from .whats_new_dialog import WhatsNewDialog, _format_tag, _is_dev_version
 
 log = logging.getLogger(__name__)
 
@@ -121,140 +120,11 @@ _PAUSED_HINT = (
 )
 
 
-def _is_dev_version(version: str) -> bool:
-    v = (version or "").strip().lower()
-    return not v or "dev" in v or v.startswith("0.0.0")
-
-
 def _version_pill_label(version: str) -> str:
     if _is_dev_version(version):
         return "What's new"
     prefix = "" if version.lower().startswith("v") else "v"
     return f"{prefix}{version} · What's new"
-
-
-def _format_tag(tag: str) -> str:
-    clean = str(tag or "").strip()
-    if not clean:
-        return ""
-    return clean if clean.lower().startswith("v") else f"v{clean}"
-
-
-class WhatsNewDialog(QDialog):
-    """Compact modal dialog showing the latest highlights and expandable full
-    release history from CHANGELOG.md."""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setModal(True)
-        self.setWindowTitle(f"What's new in {APP_NAME}")
-        self.setMinimumWidth(460)
-        self.resize(540, 360)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 16)
-        root.setSpacing(10)
-
-        title = QLabel(f"What's new in {APP_NAME}")
-        title.setProperty("role", "title")
-        elastic_label(title, min_chars=16)
-        root.addWidget(title)
-
-        heading, highlights = changelog.latest_highlights(limit=5)
-        installed = (
-            f"Development build ({__version__})"
-            if _is_dev_version(__version__)
-            else f"Installed version: {_format_tag(__version__)}"
-        )
-        subtitle_text = f"{heading} · {installed}" if heading else installed
-        subtitle = QLabel(subtitle_text)
-        subtitle.setProperty("role", "hint")
-        elastic_label(subtitle, min_chars=16)
-        root.addWidget(subtitle)
-
-        summary_card = QFrame()
-        summary_card.setProperty("card", "stat")
-        summary_box = QVBoxLayout(summary_card)
-        summary_box.setContentsMargins(14, 12, 14, 12)
-        summary_box.setSpacing(6)
-        if highlights:
-            for entry in highlights[:5]:
-                safe_title = html.escape(entry.title, quote=True)
-                if entry.detail:
-                    brief = entry.detail.split(". ", 1)[0].rstrip(".")
-                    if len(brief) > 130:
-                        brief = brief[:129].rsplit(" ", 1)[0].rstrip(" ,;:-—–") + "…"
-                    else:
-                        brief = f"{brief}."
-                    safe_detail = html.escape(brief, quote=True)
-                    bullet_html = f"<b>{safe_title}</b> — {safe_detail}"
-                else:
-                    bullet_html = f"<b>{safe_title}</b>"
-                bullet = QLabel(f"• {bullet_html}")
-                bullet.setTextFormat(Qt.TextFormat.RichText)
-                bullet.setOpenExternalLinks(False)
-                elastic_label(bullet, min_chars=20)
-                summary_box.addWidget(bullet)
-        else:
-            empty = QLabel("No changelog entries are available in this build.")
-            empty.setProperty("role", "hint")
-            elastic_label(empty, min_chars=16)
-            summary_box.addWidget(empty)
-        root.addWidget(summary_card)
-
-        self.full_browser = QTextBrowser()
-        self.full_browser.setReadOnly(True)
-        self.full_browser.setOpenLinks(False)
-        self.full_browser.setOpenExternalLinks(False)
-        self.full_browser.setAccessibleName("Full release changelog")
-        self.full_browser.setMinimumHeight(200)
-        self.full_browser.setHtml(changelog.changelog_html())
-        self.full_browser.setVisible(False)
-        root.addWidget(self.full_browser, 1)
-
-        footer = QHBoxLayout()
-        footer.setSpacing(10)
-        self.toggle_button = QPushButton("Show full changelog")
-        self.toggle_button.setAutoDefault(False)
-        self.toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.toggle_button.setToolTip("Expand or collapse the complete release history.")
-        self.toggle_button.clicked.connect(self._toggle_full_changelog)
-        footer.addWidget(self.toggle_button)
-        footer.addStretch(1)
-
-        self.close_button = QPushButton("Close")
-        self.close_button.setProperty("accent", True)
-        self.close_button.setDefault(True)
-        self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.close_button.clicked.connect(self.accept)
-        footer.addWidget(self.close_button)
-        root.addLayout(footer)
-
-    def _toggle_full_changelog(self) -> None:
-        showing = self.full_browser.isHidden()
-        self.full_browser.setVisible(showing)
-        self.toggle_button.setText(
-            "Hide full changelog" if showing else "Show full changelog"
-        )
-        if showing:
-            height = max(self.height(), 560)
-            # Never taller than the screen the dialog is on, title bar
-            # included, and moved up when growing pushed its bottom edge past
-            # the screen's: a 1600×900 laptop at 150 % has about 570 usable
-            # pixels, and whatever lies below them — Close — sits under the
-            # taskbar (as SettingsWindow._clamp_to_screen).
-            screen = self.screen() or QGuiApplication.primaryScreen()
-            avail = screen.availableGeometry() if screen is not None else QRect()
-            if avail.height() > 0:
-                frame = max(0, self.frameGeometry().height() - self.height())
-                height = min(height, avail.height() - frame)
-            self.resize(max(self.width(), 560), height)
-            if avail.height() > 0:
-                overflow = self.frameGeometry().bottom() - avail.bottom()
-                if overflow > 0:
-                    self.move(self.x(), max(avail.top(), self.y() - overflow))
-        else:
-            self.adjustSize()
 
 
 class _StatCard(QAbstractButton):
