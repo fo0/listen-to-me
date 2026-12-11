@@ -7822,6 +7822,7 @@ class SettingsWindow(QDialog):
                 "the reason.",
             )
         self.app.apply_settings()
+        self._show_stored_prompts()
         previous, self._saved_snapshot = self._saved_snapshot, self._collect()
         # A saved device/precision/model change invalidates the loaded model
         # (or swapped the transcriber), so the "Running on" line changes too.
@@ -7844,6 +7845,23 @@ class SettingsWindow(QDialog):
         # refresh that makes the window agree with what was just saved.
         self._offered_download = self._offer_model_download(previous)
         return True
+
+    def _show_stored_prompts(self) -> None:
+        """After a save, put the built-in prompt into a prompt field that was
+        saved empty.
+
+        `_collect` stores the default for an empty field — an assistant
+        profile cannot run without a prompt — but the field itself stayed
+        blank: the window showed "no prompt" while the next take was rewritten
+        with one, and nothing on screen said which (#489). What is in force is
+        what the field shows.
+        """
+        for edit, default in (
+            (self.a_prompt_edit, DEFAULT_ASSISTANT_PROMPT),
+            (self.a_sys_prompt_edit, DEFAULT_SYSTEM_AUDIO_PROMPT),
+        ):
+            if not edit.toPlainText().strip():
+                edit.setPlainText(default)
 
     def _offer_model_download(self, previous: dict) -> bool:
         """After a saved model/backend/precision change, offer to fetch the

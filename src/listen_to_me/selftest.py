@@ -19049,6 +19049,41 @@ def _assistant_connection_fields_show_their_shape():
             app.processEvents()
 
 
+def _saved_empty_prompt_shows_what_was_stored():
+    """BR-06 (#489): a prompt field saved empty shows the built-in prompt the
+    save stored for it.
+
+    `_collect` writes the default for an empty field, so the profile keeps
+    working — but the field stayed blank after Apply: the page said "no
+    prompt" while the next take was rewritten with one. Both profiles, and a
+    prompt the user did write is left exactly as written. Nothing is left
+    "unsaved" by the correction."""
+    from listen_to_me.config import DEFAULT_ASSISTANT_PROMPT, DEFAULT_SYSTEM_AUDIO_PROMPT
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        window = SettingsWindow(stub)
+        try:
+            # Validation needs pynput, which the light run lacks — the prompt
+            # fields are not what it checks here (both profiles are off).
+            window._validate = lambda values: True
+            window.a_prompt_edit.setPlainText("   ")
+            window.a_sys_prompt_edit.setPlainText("")
+            assert window._apply_values()
+            assert stub.cfg["assistant"]["system_prompt"] == DEFAULT_ASSISTANT_PROMPT
+            assert window.a_prompt_edit.toPlainText() == DEFAULT_ASSISTANT_PROMPT
+            assert window.a_sys_prompt_edit.toPlainText() == DEFAULT_SYSTEM_AUDIO_PROMPT
+            assert window._collect() == window._saved_snapshot, "the correction reads as an edit"
+            window.a_prompt_edit.setPlainText("my own prompt")
+            assert window._apply_values()
+            assert window.a_prompt_edit.toPlainText() == "my own prompt"
+            assert stub.cfg["assistant"]["system_prompt"] == "my own prompt"
+        finally:
+            window.force_close()
+
+
 def _save_refuses_an_assistant_profile_with_no_prompt():
     """Save refuses an enabled assistant profile that cannot produce a
     request, names the profile it means, and puts the caret in the field the
@@ -20181,6 +20216,7 @@ _LIGHT_CHECKS = [
      _system_audio_hint_names_the_outputs_it_cannot_record),
     ("save refuses an assistant profile with no prompt",
      _save_refuses_an_assistant_profile_with_no_prompt),
+    ("saved empty prompt shows what was stored", _saved_empty_prompt_shows_what_was_stored),
     ("settings updates lists the release history",
      _settings_updates_lists_the_release_history),
     ("home stat cards are buttons to a screen reader", _home_stat_cards_are_buttons),
