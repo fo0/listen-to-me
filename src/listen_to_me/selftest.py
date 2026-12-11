@@ -12927,6 +12927,112 @@ def _tray_switches_the_dictation_language():
         assert fake._settings_window.synced == 1
 
 
+def _tray_switches_the_assistant():
+    """The tray's "Assistant post-processing" switch and App's half of it.
+
+    The tick follows the microphone profile on every opening (the Assistant
+    page writes the same key), the entry only posts, and App flips the
+    microphone profile alone — never the system-audio one, whose switch stays
+    next to the line naming where recorded meetings go. A profile that could
+    not produce a request is not switched on; the refusal points at the page
+    that fixes it. The receipt names the endpoint's host, never a credential
+    in its URL, and an open settings window is corrected.
+    """
+    import json
+
+    from listen_to_me import tray as tray_module
+    from listen_to_me.app import App, notification_target
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        tray = tray_module.Tray(stub)
+        tray.start()
+        try:
+            action = tray._act_assistant
+            assert action is not None and action.isCheckable()
+            assert action in tray._menu.actions()
+            tray._menu.aboutToShow.emit()
+            assert not action.isChecked(), "the assistant ships off"
+            stub.cfg["assistant"]["enabled"] = True
+            tray._menu.aboutToShow.emit()
+            assert action.isChecked(), "the tick must follow the config"
+            # Read like the worker reads it: a hand-edited "false" is off.
+            stub.cfg["assistant"]["enabled"] = "false"
+            tray._menu.aboutToShow.emit()
+            assert not action.isChecked()
+            stub.posts.clear()
+            action.trigger()
+            assert stub.posts == [("toggle_assistant",)], stub.posts
+            assert stub.cfg["assistant"]["enabled"] == "false", "the tray must not write"
+        finally:
+            tray.stop()
+
+        class _Window:
+            def __init__(self):
+                self.synced = 0
+
+            def sync_assistant(self):
+                self.synced += 1
+
+        class _AssistantApp:
+            def __init__(self, cfg):
+                self.cfg = cfg
+                self.state = "idle"
+                self.notes: list[str] = []
+                self._settings_window = _Window()
+
+            def notify(self, message, force=False):
+                self.notes.append(str(message))
+
+        fake = _AssistantApp(stub.cfg)
+        acfg = fake.cfg["assistant"]
+        acfg["enabled"] = False
+        acfg["system_audio"]["enabled"] = False
+        acfg["base_url"] = "https://user:secret@llm.example.com:8443/v1"
+        App._toggle_assistant(fake)
+        assert acfg["enabled"] is True
+        assert acfg["system_audio"]["enabled"] is False, "only the microphone profile"
+        assert fake._settings_window.synced == 1
+        note = fake.notes[-1]
+        assert "llm.example.com:8443" in note and acfg["model"] in note, note
+        assert "secret" not in note and "user" not in note, note
+        assert json.loads(Path(tmp, "config.json").read_text())["assistant"]["enabled"] is True
+        App._toggle_assistant(fake)
+        assert acfg["enabled"] is False and fake._settings_window.synced == 2
+        assert "off" in fake.notes[-1], fake.notes[-1]
+
+        # Nothing to send to: stays off, and the click leads to the page.
+        acfg["base_url"] = ""
+        App._toggle_assistant(fake)
+        assert acfg["enabled"] is False, "switched on without an endpoint"
+        assert fake._settings_window.synced == 2
+        assert "no API base URL" in fake.notes[-1], fake.notes[-1]
+        assert notification_target(fake.notes[-1]) == ("page", "Assistant")
+        # Switching OFF is never refused, however broken the profile is.
+        acfg["enabled"] = True
+        App._toggle_assistant(fake)
+        assert acfg["enabled"] is False
+
+        # The real window: the switch follows, and nothing is left "unsaved".
+        from listen_to_me.settings_ui import SettingsWindow
+
+        acfg["base_url"] = "http://localhost:11434/v1"
+        window = SettingsWindow(stub)
+        try:
+            acfg["enabled"] = True
+            window.sync_assistant()
+            assert window.chk_a_enabled.isChecked()
+            assert window._collect() == window._saved_snapshot, "a tray switch left it unsaved"
+            acfg["enabled"] = False
+            window.sync_assistant()
+            assert not window.chk_a_enabled.isChecked()
+            assert window._collect() == window._saved_snapshot
+        finally:
+            window.deleteLater()
+            _ensure_qapp().processEvents()
+
+
 def _tray_switches_the_microphone():
     """The tray's "Microphone" submenu, App's half of it and the open
     settings window it has to keep in step.
@@ -19766,6 +19872,7 @@ _LIGHT_CHECKS = [
     ("the log file can be reached", _the_log_file_can_be_reached),
     ("tray switches the dictation language", _tray_switches_the_dictation_language),
     ("tray switches the microphone", _tray_switches_the_microphone),
+    ("tray switches the assistant", _tray_switches_the_assistant),
     ("tray survives a missing notification area", _tray_survives_a_missing_notification_area),
     ("source-aware controls stop their take", _source_aware_controls_stop_their_take),
     ("surfaces name an unreadable history", _surfaces_name_an_unreadable_history),

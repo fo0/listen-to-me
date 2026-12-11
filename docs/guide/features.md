@@ -262,6 +262,12 @@ Everything Listen To Me does, in detail. The short version is in the
   never asks the audio system, so it cannot hang. Until any list has been read
   (the Audio page, the Home page, this submenu or a recording), a chosen device
   shows the plain "Microphone".
+- **Switch the assistant from the tray** — **Assistant post-processing** in the
+  tray menu turns the assistant on or off for microphone dictations, so a
+  cleanup wanted for a mail does not follow you into a command line. The tick
+  follows Settings → Assistant, a notification names the model and host the
+  dictations go to, and system audio keeps its own switch on that page — see
+  [Assistant](assistant.md).
 - **Home hub** — the main window opens on a **Home page**: the live recording
   state with a big **Start/Stop** button (red while recording), your hotkey
   shown as key caps, at-a-glance cards for the active engine/model, language

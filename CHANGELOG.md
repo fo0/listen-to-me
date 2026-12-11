@@ -14,6 +14,11 @@ changes at a glance.
 
 ### Added
 
+- **Assistant switch in the tray menu.** **Assistant post-processing** turns
+  the assistant on or off for microphone dictations without opening the
+  settings window, and the notification names the model and host the
+  dictations go to. A profile with no usable endpoint stays off and points at
+  Settings → Assistant; the system-audio switch stays on that page.
 - **System-audio transcripts to the clipboard.** Settings → Audio → _System
   audio_ → **Insert the transcript at the cursor** can now be switched off: a
   recorded meeting's transcript is then copied to the clipboard instead of

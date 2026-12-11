@@ -36,6 +36,15 @@ recorded meeting — minutes, a summary, a translation. The two switches are
 independent: turning the assistant on for dictations does not turn it on for
 system audio, and a profile whose prompt is empty stays off.
 
+**Assistant post-processing** in the tray menu switches the _Microphone
+dictation_ profile on and off without opening the settings window — cleanup
+wanted for a mail, not for a command line. The tick follows the Assistant page,
+and a notification names the model and host the dictations now go to. A profile
+that could not send a request (no base URL, no model) stays off and the
+notification points at Settings → Assistant. The _System audio_ switch is not in
+the tray on purpose: it stays on the page, next to the line that names where
+recorded meetings would be sent.
+
 **Test connection** on the Assistant page sends one short sample sentence to the
 endpoint with the values currently entered (no _Save_ needed) and shows what
 comes back. The dropdown beside the button picks **which profile** it goes

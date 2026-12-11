@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from .updater import Release
@@ -785,6 +786,24 @@ OVERLAY_HIDDEN_MESSAGE = (
 )
 
 
+def _endpoint_host(url) -> str:
+    """The host (and port) of an assistant base URL, for a sentence.
+
+    Never the netloc: a URL may carry "user:password@" in front of the host,
+    and a notification is no place for a credential.
+    """
+    try:
+        parts = urlsplit(str(url))
+        host = parts.hostname or ""
+        if ":" in host:  # IPv6, bracketed again so the port stays readable
+            host = f"[{host}]"
+        if host and parts.port:
+            host = f"{host}:{parts.port}"
+    except ValueError:  # an unparsable port
+        host = ""
+    return host or "the configured endpoint"
+
+
 # The pages of the main window a notification can name as "Settings → <Page>".
 # Mirrors SettingsWindow's sidebar (the self-test holds the two together); Home
 # is left out, no message sends anybody there.
@@ -1480,6 +1499,8 @@ class App:
             self._set_language(str(payload))
         elif kind == "set_input_device":
             self._set_input_device(payload)
+        elif kind == "toggle_assistant":
+            self._toggle_assistant()
         elif kind == "reset_overlay_position":
             self._reset_overlay_position()
         elif kind == "unload_model":
@@ -2430,6 +2451,54 @@ class App:
             self._settings_window = None
         except Exception:
             log.exception("could not update the open settings window's input device")
+
+    def _toggle_assistant(self) -> None:
+        """Tray → "Assistant post-processing": flip the microphone profile.
+
+        Only the microphone profile: the system-audio switch stays on the
+        Assistant page, beside the line that names where recorded meetings
+        would be sent. Switching on a profile that cannot produce a request is
+        refused here, where the user still has the Settings page to fix it in —
+        the same check Save runs — instead of failing after the next dictation.
+        The open settings window is corrected as for the language.
+        """
+        acfg = self.cfg["assistant"]
+        turn_on = not assistant.profile(acfg, SOURCE_MIC)["enabled"]
+        if turn_on:
+            problem = assistant.config_problem(assistant.profile(dict(acfg, enabled=True)))
+            if problem is not None:
+                self.notify(
+                    f"Assistant post-processing stays off — {problem[1]}. "
+                    "Set it up in Settings → Assistant.",
+                    force=True,
+                )
+                return
+        acfg["enabled"] = turn_on
+        if turn_on:
+            resolved = assistant.profile(acfg, SOURCE_MIC)
+            text = (
+                f"Assistant post-processing: on — dictations go to {resolved['model']} "
+                f"at {_endpoint_host(resolved['base_url'])}"
+            )
+        else:
+            text = "Assistant post-processing: off — dictations are inserted as recognized"
+        if self.cfg.save():
+            self.notify(f"{text}.", force=True)
+        else:
+            self.notify(
+                f"{text} — but the settings could not be saved, so the old switch "
+                "is back after a restart. See the log file.",
+                force=True,
+            )
+        window = self._settings_window
+        if window is None:
+            return
+        try:
+            window.sync_assistant()
+        except RuntimeError:
+            self._settings_window = None
+        except Exception:
+            log.exception("could not update the open settings window's assistant switch")
 
     def _copy_last_transcript(self) -> None:
         """Put the most recent transcript back on the clipboard.
