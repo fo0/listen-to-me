@@ -776,6 +776,17 @@ def nothing_to_copy_message(history, history_enabled) -> str:
     return "No transcript in the history yet."
 
 
+# What "Copy last transcript" says when the newest transcript is not in the
+# history (switched off, or the write failed) while older ones are: there is
+# something stored, but not what the entry promises. Names Settings → History
+# so a click on the notification opens the page with the switch.
+LAST_TRANSCRIPT_UNSTORED_MESSAGE = (
+    "The last transcript was not stored, so it cannot be copied — see "
+    "“Keep a history of transcribed text” in Settings → History. Older "
+    "transcripts are under “Recent transcripts”."
+)
+
+
 # What "Hide floating icon" on the icon's own menu says. The click removes the
 # very surface it was made on, and the way back (the tray entry, the Overlay
 # page) was nowhere in sight — so the icon went away without a word. Leads with
@@ -1115,6 +1126,12 @@ class App:
         # so without this an assistant that mangled a dictation (or turned a
         # meeting into a summary) left no way back to the words themselves.
         self.assistant_original: tuple[str, str] | None = None
+        # True while the newest transcript is one the history does not hold
+        # (history off, or its write failed): "Copy last transcript" must then
+        # not hand over the older one that happens to be stored (#489). Set by
+        # the `process` worker next to `assistant_original`, read by the menu
+        # handler on the main thread.
+        self.last_transcript_unstored = False
         self._live_typer = None  # per-take live-typing worker (livetype.py)
         self._quitting = False  # set by _quit; guards UI opened after shutdown
         self._quit_asking = False  # the "quit anyway?" question is open
@@ -2095,6 +2112,7 @@ class App:
                             kept = True
                         except Exception:
                             log.exception("could not add transcript to history")
+                    self.last_transcript_unstored = not kept
                     where = "It is in Settings → History." if kept else "It was discarded."
                     self.notify(
                         "Transcript not inserted — it looks like a recognition error "
@@ -2149,6 +2167,7 @@ class App:
             self.assistant_original = (
                 (full_text, original) if kept and original and original != full_text else None
             )
+            self.last_transcript_unstored = not kept
             held = False
             if withhold is not None:
                 # Read as late as possible: a click that arrives while the
@@ -2538,6 +2557,14 @@ class App:
         except Exception:
             log.exception("could not read the transcript history")
             self.notify("Could not read the transcript history.", force=True)
+            return
+        if text and getattr(self, "last_transcript_unstored", False):
+            # The newest transcript never reached the history, so `text` is an
+            # older one. Copying it under "last transcript" — with a "Copied
+            # to the clipboard" receipt — hands the user words they did not
+            # just dictate (#489). Say why instead; the stored ones stay one
+            # click away under "Recent transcripts".
+            self.notify(LAST_TRANSCRIPT_UNSTORED_MESSAGE, force=True)
             return
         if not text:
             # Never a silent no-op — and never "yet" for a history that is off

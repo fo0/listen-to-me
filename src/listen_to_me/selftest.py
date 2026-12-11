@@ -511,6 +511,22 @@ def _copy_last_transcript_says_why_there_is_nothing():
         app = _App(store, False)
         app._copy_last_transcript()
         assert app.copied == ["kept"] and app.messages == []
+        # BR-03 (#489): once a take has produced a transcript the history
+        # did not take, "last" is no longer the stored one — copying "kept"
+        # with a "Copied to the clipboard" receipt would hand over an older
+        # dictation as the one just made. Say why instead, and lead to the page.
+        from listen_to_me.app import LAST_TRANSCRIPT_UNSTORED_MESSAGE, notification_target
+
+        app = _App(store, False)
+        app.last_transcript_unstored = True
+        app._copy_last_transcript()
+        assert app.copied == [], "an older transcript was copied as the last one"
+        assert app.messages == [(LAST_TRANSCRIPT_UNSTORED_MESSAGE, True)]
+        assert notification_target(LAST_TRANSCRIPT_UNSTORED_MESSAGE) == ("page", "History")
+        # The next stored transcript is the last one again.
+        app.last_transcript_unstored = False
+        app._copy_last_transcript()
+        assert app.copied == ["kept"]
 
     # Any other failure of the second read is still an answer, never a raise
     # into the menu handler.
