@@ -26,7 +26,8 @@ Everything Listen To Me does, in detail. The short version is in the
   Windows **exe records any output device with no setup at all** — it ships
   its own PortAudio with WASAPI loopback
   ([ADR-0010](../adr/0010-the-windows-release-ships-its-own-portaudio.md)),
-  so “Stereo Mix” is no longer needed there; Linux needs nothing either, while
+  so “Stereo Mix” is no longer needed there; Linux usually needs one ALSA alias
+  for the output's monitor source, while
   a source install on Windows and any macOS install still need a loopback
   device the system provides — see
   [Recording system audio](system-audio.md).
@@ -35,7 +36,10 @@ Everything Listen To Me does, in detail. The short version is in the
   instead of losing the transcript. **Add a space after each transcript**
   (Settings → General) keeps sentence-by-sentence dictation into one field from
   sticking together ("…the report.Next sentence") — the history and any
-  clipboard copy stay without the space, and it is off by default because a
+  clipboard copy stay without the space (one exception: with paste mode and
+  _Copy the transcript to the clipboard_ = **always**, the clipboard holds
+  exactly what was pasted, space and dropped period included, so pasting it
+  again gives the same text), and it is off by default because a
   single-line field such as a search box would keep it. **Leave out the final
   period** (same place) inserts "See you at noon." as "See you at noon" — for
   chat messages and search boxes, where Whisper's closing period is one more
@@ -220,7 +224,8 @@ Everything Listen To Me does, in detail. The short version is in the
   hiding, and Copy, Export and Copy all keep handing over the whole text.
   The newest one is a single click away: **Copy last transcript** in the
   tray menu and in the floating icon's right-click menu puts it straight back
-  on the clipboard — and a **Recent transcripts** submenu in both of those
+  on the clipboard (when the newest transcript was not stored — the history is
+  off — it says so instead of copying an older one) — and a **Recent transcripts** submenu in both of those
   menus lists the last five, so the one before last is a click away too,
   whichever of the two icons you work from, and ends with **Open history…**
   for everything older. The entries are numbered `1`–`5`, newest first: with

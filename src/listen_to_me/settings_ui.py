@@ -1336,7 +1336,8 @@ class SettingsWindow(QDialog):
             "End every inserted transcript with one space, so the next dictation into the "
             "same field does not stick to the end of this one. Leave it off for "
             "single-line fields such as a search box or a file name, which would keep "
-            "the space. The history and any copy on the clipboard stay without it.",
+            "the space. The history and any copy on the clipboard stay without it — "
+            "except the copy “always” keeps after a paste, which is what was pasted.",
         )
         iv.addWidget(self.chk_append_space)
         self.chk_drop_period = self._checkbox(
@@ -1345,7 +1346,8 @@ class SettingsWindow(QDialog):
             "Insert a transcript without the period it ends with — for chat messages, "
             "search boxes and short notes, where a dictated “See you at noon.” should "
             "arrive as “See you at noon”. An ellipsis, “?” and “!” stay. The history "
-            "and any copy on the clipboard keep the period.",
+            "and any copy on the clipboard keep the period — except the copy “always” "
+            "keeps after a paste, which is what was pasted.",
         )
         iv.addWidget(self.chk_drop_period)
         live_typing_tip = (
