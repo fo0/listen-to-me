@@ -46,19 +46,30 @@ def _read_body(response, deadline: float) -> bytes:
     Both limits raise `AssistantError`, which is what the caller in
     ``app._process`` already turns into "assistant failed" plus the raw
     transcript — the dictation still lands at the cursor.
+
+    Read with ``raw.read1``, not ``iter_content``: that one hands a chunk over
+    only once it is *full* (or the stream ended), so a reply that arrives one
+    byte per second kept this loop inside a single call for as long as it took
+    to finish — the deadline below was never looked at, and a 5 s timeout
+    became minutes of "processing" (#489). ``read1`` returns what one socket
+    read delivered. A read that delivers nothing is still bounded by the
+    socket timeout `requests` was given, so the whole transfer ends after the
+    configured timeout plus at most one such read.
     """
     chunks: list[bytes] = []
     size = 0
-    for chunk in response.iter_content(_READ_CHUNK_BYTES):
-        if chunk:
-            chunks.append(chunk)
-            size += len(chunk)
-            if size > _MAX_RESPONSE_BYTES:
-                raise AssistantError(
-                    f"the assistant response exceeded {_MAX_RESPONSE_BYTES // 1024} KiB"
-                )
-        # Checked per chunk, including the empty keep-alive ones: a stalled
-        # transfer is exactly a stream that keeps arriving without finishing.
+    while True:
+        chunk = response.raw.read1(_READ_CHUNK_BYTES, decode_content=True)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+        if size > _MAX_RESPONSE_BYTES:
+            raise AssistantError(
+                f"the assistant response exceeded {_MAX_RESPONSE_BYTES // 1024} KiB"
+            )
+        # Checked after every read: a stalled transfer is exactly a stream
+        # that keeps arriving without finishing.
         if time.monotonic() > deadline:
             raise AssistantError("the assistant did not finish its response in time")
     return b"".join(chunks)

@@ -8259,17 +8259,30 @@ def _config_clamps_out_of_range_values():
         assert not [m for m in records if "selftest.text" in m]
 
         sent: list[dict] = []
+        reads: list[int] = []  # socket reads per response, newest last
+        trickle = [0]  # bytes per read; 0 = the default 10
         body = b'{"choices": [{"message": {"content": "refined"}}]}'
 
         class _Response:
             def raise_for_status(self):
                 pass
 
-            def iter_content(self, size):
-                # In two pieces, so the size cap and the deadline are both
-                # checked more than once per response.
-                yield body[:10]
-                yield body[10:]
+            def __init__(self):
+                # The reader takes the body from `raw.read1` — what one socket
+                # read delivered — not from `iter_content`, which only hands a
+                # chunk over once it is full (#489). At most 10 bytes a read,
+                # so the size cap and the deadline are both checked more than
+                # once per response.
+                left = [body]
+                reads.append(0)
+
+                def read1(amt, decode_content=None):
+                    reads[-1] += 1
+                    piece = left[0][: min(amt, trickle[0] or 10)]
+                    left[0] = left[0][len(piece) :]
+                    return piece
+
+                self.raw = types.SimpleNamespace(read1=read1)
 
             def close(self):
                 pass
@@ -8312,6 +8325,28 @@ def _config_clamps_out_of_range_values():
                 assert "exceeded" in str(exc), exc
             else:
                 raise AssertionError("refine accepted an unbounded response body")
+            # BR-01 (#489): a reply that arrives one byte per read is given
+            # up on at the deadline. Read through `iter_content` it never was:
+            # that call returns only once its chunk is full, so the whole
+            # trickle sat inside one call and a 5 s timeout took minutes. The
+            # clock is faked — one second per look at it — so the check needs
+            # no real waiting: the 5 s the clamp allows are over after a
+            # handful of one-byte reads, long before the body is.
+            body = b'{"choices": [{"message": {"content": "' + b"x" * 400 + b'"}}]}'
+            trickle[0] = 1
+            ticks = iter(range(10_000))
+            real_time = assistant.time
+            assistant.time = types.SimpleNamespace(monotonic=lambda: float(next(ticks)))
+            try:
+                assistant.refine("hello", acfg)
+            except assistant.AssistantError as exc:
+                assert "in time" in str(exc), exc
+            else:
+                raise AssertionError("a trickling response outlived the timeout")
+            finally:
+                assistant.time = real_time
+                trickle[0] = 0
+            assert reads[-1] < 20, f"the deadline was only noticed after {reads[-1]} reads"
             # A body that is not JSON at all names the assistant, not urllib3.
             body = b"<html>502 Bad Gateway</html>"
             try:
