@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -33,33 +33,6 @@ _OK_DISABLED_TOOLTIP = (
     "or press a modifier plus a key / F-key to apply immediately."
 )
 _CANCEL_TOOLTIP = "Close without changing the hotkey (Esc)."
-
-
-def _fallback_info_icon(color: str, size: int = 16) -> QIcon:
-    """Crisp 2× QPainter `(i)` icon used if `glyphs.GLYPH_NAMES` has no `"info"`."""
-    scale = 2
-    pm = QPixmap(size * scale, size * scale)
-    pm.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pm)
-    try:
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.scale(size * scale / 20.0, size * scale / 20.0)
-        pen = QPen(QColor(color))
-        pen.setWidthF(1.7)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        path = QPainterPath()
-        path.addEllipse(QPointF(10.0, 10.0), 7.0, 7.0)
-        path.moveTo(10.0, 6.2)
-        path.lineTo(10.0, 6.5)
-        path.moveTo(10.0, 9.2)
-        path.lineTo(10.0, 14.0)
-        painter.drawPath(path)
-    finally:
-        painter.end()
-    pm.setDevicePixelRatio(scale)
-    return QIcon(pm)
 
 
 class InfoButton(QToolButton):
@@ -88,12 +61,7 @@ class InfoButton(QToolButton):
 
     def recolor(self) -> None:
         """Refresh the `(i)` icon colour for the active light/dark theme."""
-        color = theme.tokens()["muted"]
-        if "info" in glyphs.GLYPH_NAMES:
-            icon = glyphs.glyph_icon("info", color, size=16)
-        else:
-            icon = _fallback_info_icon(color, size=16)
-        self.setIcon(icon)
+        self.setIcon(glyphs.glyph_icon("info", theme.tokens()["muted"], size=16))
 
     def _show_tooltip(self) -> None:
         text = self.toolTip()
