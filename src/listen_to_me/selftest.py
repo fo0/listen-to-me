@@ -1188,6 +1188,21 @@ def _history_delete_one_entry():
         # A stored timestamp an older build wrote as a string still matches.
         store.add("stringly", timestamp=5.0)
         assert store.remove("stringly", "5.0") is True
+        # BR-09 (#489): a stamp that is no usable number still names its own
+        # row. The History page hands back the value it was given, and "never
+        # equal" left such a row on screen with a Delete that always answered
+        # "no longer in the history". Read back from the file, as the page does.
+        kept = store._load()  # in stored order, to write the file back with
+        junk = ["yesterday", float("nan"), float("inf"), [1, 2]]
+        store._save(kept + [{"time": stamp, "text": f"junk {i}"} for i, stamp in enumerate(junk)])
+        for row in [e for e in store.entries() if str(e.get("text")).startswith("junk")]:
+            assert store.remove(row["text"], row.get("time")) is True, row
+        assert [e["text"] for e in store._load()] == [e["text"] for e in kept]
+        # …and it still does not match a different stamp of the same text.
+        store._save(kept + [{"time": "yesterday", "text": "junk"}])
+        assert store.remove("junk", "today") is False
+        assert store.remove("junk", 5.0) is False
+        assert store.remove("junk", "yesterday") is True
         # Same text at a different second: only the named entry goes.
         store.add("repeat", timestamp=6.0)
         store.add("between", timestamp=7.0)

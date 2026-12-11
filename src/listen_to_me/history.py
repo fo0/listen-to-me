@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -383,11 +384,19 @@ def _same_time(stored, wanted) -> bool:
     Compared numerically with a sub-millisecond tolerance instead of `==` on
     the raw values: the stored one came back through a JSON round-trip and an
     older build (or a hand-edit) may have written it as an int or a string, so
-    a strict comparison would refuse to match the very row the user clicked."""
+    a strict comparison would refuse to match the very row the user clicked.
+
+    A stamp that is no usable number — "yesterday", NaN, Infinity, a list —
+    matches itself: the History page hands back the value it read from this
+    same file, and with "never equal" such a row could be shown but not
+    deleted, short of clearing the whole history (#489)."""
     try:
-        return abs(float(stored) - float(wanted)) < 1e-6
+        a, b = float(stored), float(wanted)
     except (TypeError, ValueError, OverflowError):
-        return False
+        return type(stored) is type(wanted) and stored == wanted
+    if math.isfinite(a) and math.isfinite(b):
+        return abs(a - b) < 1e-6
+    return a == b or (math.isnan(a) and math.isnan(b))
 
 
 def _expired(entry: dict, cutoff: float) -> bool:
