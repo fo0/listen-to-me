@@ -1020,6 +1020,18 @@ class SettingsWindow(QDialog):
         # The Home hub names the microphone on a stat card.
         self.home.refresh()
 
+    def sync_assistant(self) -> None:
+        """Re-tick the microphone profile's switch from the config (called by
+        App._toggle_assistant on the Qt main thread) — the trap
+        `sync_language` closes, for the tray's "Assistant post-processing".
+        The saved snapshot follows, so closing the window asks about nothing.
+        """
+        on = assistant_profile(self.cfg["assistant"], SOURCE_MIC)["enabled"]
+        self.chk_a_enabled.setChecked(on)
+        self._saved_snapshot["assistant"]["enabled"] = self.chk_a_enabled.isChecked()
+        # The Home hub lists "Assistant: On" among the active features.
+        self.home.refresh()
+
     def set_app_state(self, state: str) -> None:
         """Mirror the app state into the Home hero (called by App._set_state
         on the Qt main thread)."""

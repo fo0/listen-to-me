@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, REPO_URL
+from .assistant import profile as assistant_profile
 from .choices import (
     LANGUAGES,
     SOURCE_MIC,
@@ -71,6 +72,7 @@ def system_stop_label(cfg) -> str:
 # kept away from the cursor — by then the user may well be typing in another
 # window, which is where a long take's text would otherwise be pasted.
 _CANCEL_LABEL = "Cancel recording"
+_ASSISTANT_LABEL = "Assistant post-processing"
 _WITHHOLD_LABEL = "Don't insert this transcript"
 _WITHHOLD_TOOLTIP = (
     "The transcription keeps running, but its text will not be inserted at the "
@@ -346,6 +348,8 @@ class Tray:
         self._act_system = None  # the second source's start/stop entry (#191)
         self._act_cancel = None
         self._act_pause = None
+        self._act_assistant = None
+        self._act_original = None
         self._act_overlay = None
         self._act_reset = None
         self._act_unload = None
@@ -415,6 +419,18 @@ class Tray:
         act_copy.setToolTip("Put the text of the most recent recording back on the clipboard.")
         act_copy.triggered.connect(lambda: app.post("copy_last"))
         menu.addAction(act_copy)
+
+        # The words as recognized, when the assistant rewrote the newest
+        # transcript — the rewrite is what was inserted and stored. Shown only
+        # then, like "Cancel recording" only while there is a take.
+        self._act_original = QAction("Copy last transcript without the assistant", menu)
+        self._act_original.setToolTip(
+            "Put the newest transcript on the clipboard as it was recognized, "
+            "before the assistant rewrote it. Kept until the next transcript."
+        )
+        self._act_original.triggered.connect(lambda: app.post("copy_original"))
+        self._act_original.setVisible(False)
+        menu.addAction(self._act_original)
 
         # …and the ones before it. Reaching the second-newest transcript meant
         # opening Settings and walking the sidebar to History — four steps for
@@ -490,6 +506,22 @@ class Tray:
         # may wait for, and only once somebody points at it.
         menu.aboutToShow.connect(self._sync_mic_title)
         self._sync_mic_title()
+
+        # The assistant's microphone profile, for the third setting that
+        # changes between two takes: cleanup wanted for a mail, not for a
+        # command line or a code comment. Only the microphone profile — the
+        # system-audio one sends recorded meetings to the endpoint, and its
+        # switch stays on the Assistant page, next to the line naming where
+        # they would go.
+        self._act_assistant = QAction(_ASSISTANT_LABEL, menu)
+        self._act_assistant.setCheckable(True)
+        self._act_assistant.setToolTip(
+            "Send microphone dictations through the assistant before they are "
+            "inserted — the same switch as Settings → Assistant → Microphone "
+            "dictation. System audio keeps its own switch there."
+        )
+        self._act_assistant.triggered.connect(lambda: app.post("toggle_assistant"))
+        menu.addAction(self._act_assistant)
 
         self._act_pause = QAction("Pause hotkey", menu)
         self._act_pause.setCheckable(True)
@@ -904,6 +936,19 @@ class Tray:
             _apply_cancel_entry(self._act_cancel, state)
         if self._act_pause is not None:
             self._act_pause.setChecked(paused)
+        if self._act_original is not None:
+            self._act_original.setVisible(
+                getattr(self.app, "assistant_original", None) is not None
+            )
+        if self._act_assistant is not None:
+            # Re-read on every opening: the Assistant page writes the same key.
+            # Read the way the worker reads it, so a hand-edited "false"
+            # never shows a tick.
+            try:
+                assistant_on = assistant_profile(self.app.cfg["assistant"], SOURCE_MIC)["enabled"]
+            except Exception:
+                assistant_on = False
+            self._act_assistant.setChecked(assistant_on)
         overlay_on = bool(self.app.cfg["overlay"]["enabled"])
         if self._act_overlay is not None:
             self._act_overlay.setChecked(overlay_on)
