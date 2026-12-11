@@ -197,10 +197,12 @@ def latest_highlights(
         return "", []
     heading = f"{section.version} ({section.date})" if section.date else section.version
     # Keep Added and Changed in their original order ahead of Fixed, then any others.
-    tier_map = {"Added": 0, "Changed": 1, "Fixed": 2}
     ranked = sorted(
         enumerate(section.entries),
-        key=lambda item: (tier_map.get(item[1].category, 3), item[0]),
+        key=lambda item: (
+            _CATEGORY_PRIORITY.get(item[1].category, len(_CATEGORY_ORDER)),
+            item[0],
+        ),
     )
     return heading, [entry for _, entry in ranked[:limit]]
 
