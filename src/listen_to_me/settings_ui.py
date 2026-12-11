@@ -1113,8 +1113,14 @@ class SettingsWindow(QDialog):
         return page, layout
 
     @staticmethod
-    def _with_beta_badge(widget: QWidget, info_tooltip: str | None = None) -> QWidget:
-        """Place a subtle BETA pill (and optional InfoButton) beside `widget`."""
+    def _with_beta_badge(
+        widget: QWidget, info_tooltip: str | None = None, *, info_name: str = "More information"
+    ) -> QWidget:
+        """Place a subtle BETA pill (and optional InfoButton) beside `widget`.
+
+        Pass `info_name` with the tooltip, as "About <topic>" like every other
+        InfoButton: the default name tells a screen reader nothing about which
+        option the button explains."""
         row = QWidget()
         hl = QHBoxLayout(row)
         hl.setContentsMargins(0, 0, 0, 0)
@@ -1125,7 +1131,7 @@ class SettingsWindow(QDialog):
         badge.setToolTip("Experimental feature — behavior may change in future releases.")
         hl.addWidget(badge)
         if info_tooltip:
-            hl.addWidget(InfoButton(info_tooltip, accessible_name="More information", parent=row))
+            hl.addWidget(InfoButton(info_tooltip, accessible_name=info_name, parent=row))
         hl.addStretch(1)
         return row
 
@@ -1350,7 +1356,11 @@ class SettingsWindow(QDialog):
             self.cfg["live_typing"],
             live_typing_tip,
         )
-        iv.addWidget(self._with_beta_badge(self.chk_live_typing, info_tooltip=live_typing_tip))
+        iv.addWidget(
+            self._with_beta_badge(
+                self.chk_live_typing, info_tooltip=live_typing_tip, info_name="About live typing"
+            )
+        )
         # Why the box is greyed out (backend) or why live typing would stay
         # off with the hotkey entered (hold mode + a modifier / typable key):
         # App skips the feature for such a take with nothing but a log line,
@@ -2485,7 +2495,13 @@ class SettingsWindow(QDialog):
             ocfg["live_preview"],
             live_preview_tip,
         )
-        cv.addWidget(self._with_beta_badge(self.chk_o_live, info_tooltip=live_preview_tip))
+        cv.addWidget(
+            self._with_beta_badge(
+                self.chk_o_live,
+                info_tooltip=live_preview_tip,
+                info_name="About the live transcript preview",
+            )
+        )
         # With the two previews above rather than in a card of its own: it
         # says where their text appears, and it governs both of them.
         anchor_row = QWidget()
@@ -3256,12 +3272,13 @@ class SettingsWindow(QDialog):
         self.help_find_edit.setAccessibleName("Find in help")
         self.help_find_edit.setToolTip(
             "Jump to the next place these words appear. Enter finds the next "
-            "match, the arrows step through them, and the search wraps around "
-            "at the end of the page; the line beside the buttons says which "
-            "match is selected and how many there are. Esc clears the field."
+            "match, Previous and Next (F3 / Shift+F3) step through them, and the "
+            "search wraps around at the end of the page; the line beside the "
+            "buttons says which match is selected and how many there are. Esc "
+            "clears the field."
         )
         # Typing restarts from the top, so the first match is reached while
-        # still typing; Enter and the arrows step on from wherever that landed.
+        # still typing; Enter and Previous / Next step on from wherever that landed.
         self.help_find_edit.textChanged.connect(self._on_help_find_changed)
         # Not returnPressed: QLineEdit ignores the key after emitting it, so
         # Enter stepped to the next match *and* fell through to Save, closing

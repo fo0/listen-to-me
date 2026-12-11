@@ -617,6 +617,12 @@ class HomePage(QWidget):
         self._alert_label.setText(message)
         self._alert_action.setText(action_text)
         self._alert_action.setToolTip(tooltip)
+        # The button's text alone ("Resume", "Open history") says nothing about
+        # what it acts on — the message is a sibling label, not a label
+        # relation, and "Open history" is also the Recent transcripts button
+        # further down. The description carries the alert to a screen reader;
+        # Qt reads it instead of the tooltip, so the tooltip rides along.
+        self._alert_action.setAccessibleDescription(f"{message}. {tooltip}")
         self._alert_callback = callback
         if bool(self._alert_action.property("accent")) != accent:
             self._alert_action.setProperty("accent", accent)

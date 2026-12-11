@@ -13809,6 +13809,9 @@ def _help_page_find():
                 QKeySequence.StandardKey.FindPrevious,
             ):
                 assert QKeySequence(standard) in bound, standard
+            # …and the field's tooltip names them, and the buttons as they are labelled.
+            find_tip = window.help_find_edit.toolTip()
+            assert "Previous and Next (F3 / Shift+F3)" in find_tip, find_tip
 
             # Stepping actually moves, and wrapping keeps it honest — a term
             # that is in the document never reports a failure, whichever
@@ -19619,6 +19622,19 @@ def _info_button_and_hotkey_dialog():
     finally:
         _delete_now(app, btn)
 
+    # Every (i) button in Settings names the option it explains: none falls
+    # back to the generic "More information", and no two share a name.
+    from listen_to_me.settings_ui import SettingsWindow
+
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            names = [b.accessibleName() for b in window.findChildren(widgets.InfoButton)]
+            assert names and "More information" not in names, names
+            assert len(names) == len(set(names)), names
+        finally:
+            _delete_now(app, window)
+
     dlg = widgets.HotkeyCaptureDialog()
     try:
         assert dlg._display.wordWrap() is True, "HotkeyCaptureDialog._display is not word-wrapped"
@@ -19665,6 +19681,7 @@ def _home_whats_new_and_persistent_update_state():
     """Home What's New dialog, processing-state cancel button, and
     App.record_update_check() propagation across app, tray, sidebar badge,
     Home alert bar, and Updates banner without a network call (#471)."""
+    from PySide6.QtCore import QRect
     from PySide6.QtWidgets import QLabel
 
     from listen_to_me import theme, tray as tray_module, updater
@@ -19699,6 +19716,22 @@ def _home_whats_new_and_persistent_update_state():
                     lbl for lbl in dlg.findChildren(QLabel) if lbl.text().startswith("• ")
                 ]
                 assert 1 <= len(bullets) <= 5, len(bullets)
+                # Expanding the full changelog grows the dialog, but never
+                # past the height the screen has to offer (a 1600×900 laptop
+                # at 150 %: ~570 px — the offscreen screen is far taller).
+                class _ShortScreen:
+                    def availableGeometry(self):
+                        return QRect(0, 0, 1067, 540)
+
+                dlg.screen = lambda: _ShortScreen()
+                dlg.show()
+                dlg.move(0, 300)  # low on the screen: growing has to move it up
+                app.processEvents()  # the frame margins are known once it is up
+                dlg._toggle_full_changelog()
+                assert not dlg.full_browser.isHidden(), "full changelog stayed hidden"
+                frame = dlg.frameGeometry()
+                assert frame.height() <= 540, frame
+                assert frame.top() >= 0 and frame.bottom() <= 539, frame
             finally:
                 _delete_now(app, dlg)
 
@@ -19736,6 +19769,10 @@ def _home_whats_new_and_persistent_update_state():
             assert not home._alert_bar.isHidden(), "Home alert bar stayed hidden"
             assert home._alert_action.text() == "Review && update", home._alert_action.text()
             assert future_tag in home._alert_label.text(), home._alert_label.text()
+            # The action button carries the alert it belongs to for a screen reader.
+            voiced = home._alert_action.accessibleDescription()
+            assert voiced.startswith(f"{home._alert_label.text()}. "), voiced
+            assert voiced.endswith(home._alert_action.toolTip()), voiced
             assert window._updates_auto_checked is True, "Updates page would re-query network"
             assert future_tag in window.update_banner_title.text(), window.update_banner_title.text()
         finally:
