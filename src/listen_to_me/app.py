@@ -1001,6 +1001,19 @@ def _apply_rules(text: str, rules: list[tuple[str, str]]) -> str:
                 pattern = r"\b" + pattern
             if find[-1].isalnum() or find[-1] == "_":
                 pattern = pattern + r"\b"
+            if not replace:
+                # An empty right-hand side deletes the word — and the blank
+                # that separated it from its neighbour with it. Removing the
+                # word alone left "over the  dog" in the inserted text and in
+                # the history (#489). Spaces and tabs only: a line break next
+                # to the word is the text's structure, not its spacing.
+                text = re.sub(
+                    r"([ \t]*)" + pattern + r"([ \t]*)",
+                    lambda m: " " if m.group(1) and m.group(2) else "",
+                    text,
+                    flags=re.IGNORECASE,
+                )
+                continue
             # A backslash or \1 in the replacement is literal text here, not a
             # group reference — the user wrote a word, not a regex.
             text = re.sub(pattern, replace.replace("\\", r"\\"), text, flags=re.IGNORECASE)

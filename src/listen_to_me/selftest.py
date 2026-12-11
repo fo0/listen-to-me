@@ -1770,7 +1770,17 @@ def _text_replacements():
     assert apply_replacements("scala scalable", "scala => Scala") == "Scala scalable"
     # Multi-word search terms and an empty replacement (dropping a filler).
     assert apply_replacements("cuber netes rocks", "cuber netes => Kubernetes") == "Kubernetes rocks"
-    assert apply_replacements("so like this", "like =>").strip() == "so  this".strip()
+    # BR-05 (#489): deleting a word takes the blank that separated it from
+    # its neighbour along — "so  this" with two spaces is what used to reach
+    # the cursor and the history. One blank stays between two words, none is
+    # left at either end of the text or in front of punctuation, and a line
+    # break next to the word is not spacing to tidy away.
+    assert apply_replacements("so like this", "like =>") == "so this"
+    assert apply_replacements("Like this", "like =>") == "this"
+    assert apply_replacements("just this like", "like =>") == "just this"
+    assert apply_replacements("just like. Next", "like =>") == "just. Next"
+    assert apply_replacements("one\nlike two", "like =>") == "one\ntwo"
+    assert apply_replacements("(like)", "like =>") == "()"
     # Rules run in the order they are written.
     assert apply_replacements("a", "a => b\nb => c") == "c"
     # A term that is not a word at either end still matches (no \b guard there).
