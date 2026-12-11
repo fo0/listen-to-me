@@ -3095,6 +3095,11 @@ def _hiding_the_icon_says_where_it_comes_back():
 
     class _App:
         _handle, _hide_overlay = App._handle, App._hide_overlay
+        # Both switches hand their result to an open settings window (#489);
+        # none is open here — that half is `floating icon switch reaches open
+        # settings`.
+        _sync_overlay_switch = App._sync_overlay_switch
+        _settings_window = None
 
         def __init__(self):
             self.cfg = _Cfg(overlay={"enabled": True})
