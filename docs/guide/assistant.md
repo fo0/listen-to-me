@@ -35,8 +35,9 @@ starting point meant to be replaced by whatever you actually want out of a
 recorded meeting — minutes, a summary, a translation. The two switches are
 independent: turning the assistant on for dictations does not turn it on for
 system audio. A prompt field saved empty gets the built-in prompt back — the
-field shows it after the save; only a hand-edited `config.json` can leave a
-profile without a prompt, and such a profile stays off.
+field shows it after the save. Only a hand-edited `config.json` can leave a
+profile without a prompt; each take then reports “no system prompt is set” and
+the raw transcript is inserted.
 
 **Assistant post-processing** in the tray menu switches the _Microphone
 dictation_ profile on and off without opening the settings window — cleanup

@@ -1043,6 +1043,9 @@ class SettingsWindow(QDialog):
         """
         self.chk_o_enabled.setChecked(bool(self.cfg["overlay"]["enabled"]))
         self._saved_snapshot["overlay"]["enabled"] = self.chk_o_enabled.isChecked()
+        # "Reset position" follows the applied setting: there is an icon to
+        # move back again, or there no longer is one.
+        self._refresh_overlay_reset_button()
 
     def set_app_state(self, state: str) -> None:
         """Mirror the app state into the Home hero (called by App._set_state

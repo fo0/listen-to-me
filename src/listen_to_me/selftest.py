@@ -515,7 +515,11 @@ def _copy_last_transcript_says_why_there_is_nothing():
         # did not take, "last" is no longer the stored one — copying "kept"
         # with a "Copied to the clipboard" receipt would hand over an older
         # dictation as the one just made. Say why instead, and lead to the page.
-        from listen_to_me.app import LAST_TRANSCRIPT_UNSTORED_MESSAGE, notification_target
+        from listen_to_me.app import (
+            LAST_TRANSCRIPT_UNSTORED_MESSAGE,
+            LAST_TRANSCRIPT_UNWRITTEN_MESSAGE,
+            notification_target,
+        )
 
         app = _App(store, False)
         app.last_transcript_unstored = True
@@ -523,6 +527,13 @@ def _copy_last_transcript_says_why_there_is_nothing():
         assert app.copied == [], "an older transcript was copied as the last one"
         assert app.messages == [(LAST_TRANSCRIPT_UNSTORED_MESSAGE, True)]
         assert notification_target(LAST_TRANSCRIPT_UNSTORED_MESSAGE) == ("page", "History")
+        # History on, but its write failed: the switch is not the place to
+        # send the user — the log file says why.
+        app = _App(store, True)
+        app.last_transcript_unstored = True
+        app._copy_last_transcript()
+        assert app.copied == [] and app.messages == [(LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, True)]
+        assert notification_target(LAST_TRANSCRIPT_UNWRITTEN_MESSAGE) == ("log", "")
         # The next stored transcript is the last one again.
         app.last_transcript_unstored = False
         app._copy_last_transcript()
@@ -3234,16 +3245,23 @@ def _assistant_rewrite_keeps_the_original():
             app.take("Second note")
             assert app.inserted[-1] == "Second note"
             assert app.assistant_original is None
+            # …and it reached the history, so it is the "last transcript".
+            assert app.last_transcript_unstored is False
 
             # Not stored (history off or unwritable): not kept either.
             cfg["assistant"]["enabled"] = True
             cfg["history_enabled"] = False
             app.take("Private words")
             assert app.assistant_original is None
+            # BR-03 (#489): the worker is what tells "Copy last transcript"
+            # that the newest one is not in the history — for both causes.
+            assert app.last_transcript_unstored is True
             cfg["history_enabled"] = True
             app.history.broken = True
+            app.last_transcript_unstored = False
             app.take("Private words")
             assert app.assistant_original is None
+            assert app.last_transcript_unstored is True
             app.history.broken = False
 
             # The newest stored transcript is no longer the rewrite (cleared,
@@ -8276,6 +8294,7 @@ def _config_clamps_out_of_range_values():
     fake also covers the bounds around its response body, since the clamped
     timeout is what they are measured against."""
     import logging
+    import time
     import types
 
     from listen_to_me import assistant, config
@@ -8334,7 +8353,10 @@ def _config_clamps_out_of_range_values():
                 pass
 
         def _post(url, json=None, headers=None, timeout=None, verify=None, stream=None):
-            sent.append({"url": url, "payload": json, "timeout": timeout, "stream": stream})
+            sent.append(
+                {"url": url, "payload": json, "timeout": timeout, "stream": stream,
+                 "headers": headers}
+            )
             return _Response()
 
         fake = types.ModuleType("requests")
@@ -8393,6 +8415,55 @@ def _config_clamps_out_of_range_values():
                 assistant.time = real_time
                 trickle[0] = 0
             assert reads[-1] < 20, f"the deadline was only noticed after {reads[-1]} reads"
+            # Asked for uncompressed: while decompressing, urllib3 loops inside
+            # one read and the deadline above is not looked at.
+            assert sent[-1]["headers"]["Accept-Encoding"] == "identity", sent[-1]
+            # urllib3 older than 2.2 has no `read1`, and requests still
+            # accepts it: the body is then read the old way, not refused with
+            # an AttributeError on every take.
+            body = b'{"choices": [{"message": {"content": "refined"}}]}'
+
+            real_response = _Response
+            _Response = type(  # noqa: F811 — the stand-in _post hands out
+                "_Response",
+                (),
+                {
+                    "raw": object(),
+                    "raise_for_status": lambda self: None,
+                    "iter_content": lambda self, size: iter((body,)),
+                    "close": lambda self: None,
+                },
+            )
+            try:
+                assert assistant.refine("hello", acfg) == "refined"
+            finally:
+                _Response = real_response
+            # A read urllib3 itself gives up on is the timeout it is, and a
+            # body that breaks off is named as that — not a connection-pool
+            # repr in the notification. Only where urllib3 is installed (the
+            # light CI run has no requests, hence none of its transport).
+            try:
+                from urllib3.exceptions import ProtocolError, ReadTimeoutError
+            except ImportError:
+                ProtocolError = ReadTimeoutError = None
+            if ReadTimeoutError is not None:
+                for error, wording in (
+                    (ReadTimeoutError(None, "http://x", "Read timed out."), "in time"),
+                    (ProtocolError("Connection broken"), "broke off"),
+                ):
+
+                    def _failing(amt, decode_content=None, error=error):
+                        raise error
+
+                    try:
+                        assistant._read_body(
+                            types.SimpleNamespace(raw=types.SimpleNamespace(read1=_failing)),
+                            time.monotonic() + 60,
+                        )
+                    except assistant.AssistantError as exc:
+                        assert wording in str(exc), exc
+                    else:
+                        raise AssertionError("a transport error was swallowed")
             # A body that is not JSON at all names the assistant, not urllib3.
             body = b"<html>502 Bad Gateway</html>"
             try:
@@ -13326,9 +13397,12 @@ def _icon_switch_reaches_open_settings():
             assert not window.chk_o_enabled.isChecked()
             assert window._collect()["overlay"]["enabled"] is False, "Save would undo the hide"
             assert window._collect() == window._saved_snapshot, "a tray switch left it unsaved"
+            # "Reset position" has no icon to move any more — and gets it back.
+            assert not window.overlay_reset_button.isEnabled()
             ocfg["enabled"] = True
             window.sync_overlay()
             assert window.chk_o_enabled.isChecked()
+            assert window.overlay_reset_button.isEnabled()
             assert window._collect() == window._saved_snapshot
         finally:
             window.deleteLater()

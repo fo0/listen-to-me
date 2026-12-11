@@ -777,13 +777,18 @@ def nothing_to_copy_message(history, history_enabled) -> str:
 
 
 # What "Copy last transcript" says when the newest transcript is not in the
-# history (switched off, or the write failed) while older ones are: there is
-# something stored, but not what the entry promises. Names Settings → History
-# so a click on the notification opens the page with the switch.
+# history while older ones are: there is something stored, but not what the
+# entry promises. Two causes, two sentences — the switch is the wrong place to
+# send someone whose history is on and whose disk refused the write. Each names
+# a place a click on the notification opens (Settings → History, the log file).
 LAST_TRANSCRIPT_UNSTORED_MESSAGE = (
     "The last transcript was not stored, so it cannot be copied — see "
     "“Keep a history of transcribed text” in Settings → History. Older "
     "transcripts are under “Recent transcripts”."
+)
+LAST_TRANSCRIPT_UNWRITTEN_MESSAGE = (
+    "The last transcript could not be written to the history, so it cannot be "
+    "copied — see the log file. Older transcripts are under “Recent transcripts”."
 )
 
 
@@ -2577,7 +2582,12 @@ class App:
             # to the clipboard" receipt — hands the user words they did not
             # just dictate (#489). Say why instead; the stored ones stay one
             # click away under "Recent transcripts".
-            self.notify(LAST_TRANSCRIPT_UNSTORED_MESSAGE, force=True)
+            self.notify(
+                LAST_TRANSCRIPT_UNWRITTEN_MESSAGE
+                if self.cfg["history_enabled"]
+                else LAST_TRANSCRIPT_UNSTORED_MESSAGE,
+                force=True,
+            )
             return
         if not text:
             # Never a silent no-op — and never "yet" for a history that is off

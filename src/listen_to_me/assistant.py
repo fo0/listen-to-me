@@ -53,25 +53,51 @@ def _read_body(response, deadline: float) -> bytes:
     to finish — the deadline below was never looked at, and a 5 s timeout
     became minutes of "processing" (#489). ``read1`` returns what one socket
     read delivered. A read that delivers nothing is still bounded by the
-    socket timeout `requests` was given, so the whole transfer ends after the
-    configured timeout plus at most one such read.
+    socket timeout `requests` was given, so a plain transfer ends after the
+    configured timeout plus at most one such read. (`refine` asks for an
+    uncompressed body for that reason: while decompressing, urllib3 keeps
+    reading inside one ``read1`` call for as long as the decoder yields
+    nothing.)
+
+    urllib3 has ``read1`` from 2.2 on, and `requests` still accepts older
+    ones: there the body is read the old way — unbounded against a trickle,
+    but working — rather than failing every take with an AttributeError.
+
+    Reading ``raw`` directly also means urllib3's own errors arrive here
+    unwrapped (``iter_content`` turned them into `requests` exceptions): a
+    stalled read is reported as the timeout it is, anything else as a broken
+    response, instead of a connection-pool repr in the notification.
     """
+    try:
+        from urllib3.exceptions import HTTPError as _TransportError
+        from urllib3.exceptions import ReadTimeoutError as _ReadTimeout
+    except ImportError:  # no urllib3 without requests; nothing to translate
+        _TransportError = _ReadTimeout = ()  # type: ignore[assignment]
+
+    read1 = getattr(response.raw, "read1", None)
+    if read1 is None:
+        pieces = response.iter_content(_READ_CHUNK_BYTES)
+    else:
+        pieces = iter(lambda: read1(_READ_CHUNK_BYTES, decode_content=True), b"")
     chunks: list[bytes] = []
     size = 0
-    while True:
-        chunk = response.raw.read1(_READ_CHUNK_BYTES, decode_content=True)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        size += len(chunk)
-        if size > _MAX_RESPONSE_BYTES:
-            raise AssistantError(
-                f"the assistant response exceeded {_MAX_RESPONSE_BYTES // 1024} KiB"
-            )
-        # Checked after every read: a stalled transfer is exactly a stream
-        # that keeps arriving without finishing.
-        if time.monotonic() > deadline:
-            raise AssistantError("the assistant did not finish its response in time")
+    try:
+        for chunk in pieces:
+            if chunk:
+                chunks.append(chunk)
+                size += len(chunk)
+                if size > _MAX_RESPONSE_BYTES:
+                    raise AssistantError(
+                        f"the assistant response exceeded {_MAX_RESPONSE_BYTES // 1024} KiB"
+                    )
+            # Checked after every read: a stalled transfer is exactly a
+            # stream that keeps arriving without finishing.
+            if time.monotonic() > deadline:
+                raise AssistantError("the assistant did not finish its response in time")
+    except _ReadTimeout as exc:
+        raise AssistantError("the assistant did not finish its response in time") from exc
+    except _TransportError as exc:
+        raise AssistantError("the assistant's response broke off before it was complete") from exc
     return b"".join(chunks)
 
 
@@ -259,7 +285,10 @@ def refine(text: str, acfg: dict) -> str:
     import requests
 
     url = base_url.rstrip("/") + "/chat/completions"
-    headers = {"Content-Type": "application/json"}
+    # An uncompressed body, so that every socket read surfaces in _read_body
+    # and the deadline is looked at (see there). A refined dictation is a few
+    # KiB; compression buys nothing here.
+    headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
     if acfg.get("api_key"):
         headers["Authorization"] = f"Bearer {acfg['api_key']}"
     # Clamped, not rejected: a `timeout` of 0 raises deep inside urllib3 on
