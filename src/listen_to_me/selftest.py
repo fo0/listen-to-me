@@ -19619,6 +19619,19 @@ def _info_button_and_hotkey_dialog():
     finally:
         _delete_now(app, btn)
 
+    # Every (i) button in Settings names the option it explains: none falls
+    # back to the generic "More information", and no two share a name.
+    from listen_to_me.settings_ui import SettingsWindow
+
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            names = [b.accessibleName() for b in window.findChildren(widgets.InfoButton)]
+            assert names and "More information" not in names, names
+            assert len(names) == len(set(names)), names
+        finally:
+            _delete_now(app, window)
+
     dlg = widgets.HotkeyCaptureDialog()
     try:
         assert dlg._display.wordWrap() is True, "HotkeyCaptureDialog._display is not word-wrapped"
