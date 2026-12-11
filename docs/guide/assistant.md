@@ -45,6 +45,15 @@ notification points at Settings → Assistant. The _System audio_ switch is not 
 the tray on purpose: it stays on the page, next to the line that names where
 recorded meetings would be sent.
 
+**Copy last transcript without the assistant** appears in the tray menu when
+the assistant rewrote the newest transcript: it puts the words as they were
+recognized on the clipboard — for a rewrite that went wrong, or a meeting the
+_System audio_ prompt turned into a summary. The rewrite stays what was inserted
+and what History keeps; the recognized text is held in memory only (your text
+replacements applied), until the next transcript, and not at all while the
+history is off. Once that transcript is cleared or deleted in History, the
+entry has nothing left to copy.
+
 **Test connection** on the Assistant page sends one short sample sentence to the
 endpoint with the values currently entered (no _Save_ needed) and shows what
 comes back. The dropdown beside the button picks **which profile** it goes

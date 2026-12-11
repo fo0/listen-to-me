@@ -349,6 +349,7 @@ class Tray:
         self._act_cancel = None
         self._act_pause = None
         self._act_assistant = None
+        self._act_original = None
         self._act_overlay = None
         self._act_reset = None
         self._act_unload = None
@@ -418,6 +419,18 @@ class Tray:
         act_copy.setToolTip("Put the text of the most recent recording back on the clipboard.")
         act_copy.triggered.connect(lambda: app.post("copy_last"))
         menu.addAction(act_copy)
+
+        # The words as recognized, when the assistant rewrote the newest
+        # transcript — the rewrite is what was inserted and stored. Shown only
+        # then, like "Cancel recording" only while there is a take.
+        self._act_original = QAction("Copy last transcript without the assistant", menu)
+        self._act_original.setToolTip(
+            "Put the newest transcript on the clipboard as it was recognized, "
+            "before the assistant rewrote it. Kept until the next transcript."
+        )
+        self._act_original.triggered.connect(lambda: app.post("copy_original"))
+        self._act_original.setVisible(False)
+        menu.addAction(self._act_original)
 
         # …and the ones before it. Reaching the second-newest transcript meant
         # opening Settings and walking the sidebar to History — four steps for
@@ -923,6 +936,10 @@ class Tray:
             _apply_cancel_entry(self._act_cancel, state)
         if self._act_pause is not None:
             self._act_pause.setChecked(paused)
+        if self._act_original is not None:
+            self._act_original.setVisible(
+                getattr(self.app, "assistant_original", None) is not None
+            )
         if self._act_assistant is not None:
             # Re-read on every opening: the Assistant page writes the same key.
             # Read the way the worker reads it, so a hand-edited "false"

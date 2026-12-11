@@ -267,7 +267,10 @@ Everything Listen To Me does, in detail. The short version is in the
   cleanup wanted for a mail does not follow you into a command line. The tick
   follows Settings → Assistant, a notification names the model and host the
   dictations go to, and system audio keeps its own switch on that page — see
-  [Assistant](assistant.md).
+  [Assistant](assistant.md). When the assistant rewrote the newest transcript,
+  **Copy last transcript without the assistant** in the same menu puts the
+  words as they were recognized on the clipboard — the way back from a rewrite
+  that went wrong, or from a meeting turned into a summary.
 - **Home hub** — the main window opens on a **Home page**: the live recording
   state with a big **Start/Stop** button (red while recording), your hotkey
   shown as key caps, at-a-glance cards for the active engine/model, language

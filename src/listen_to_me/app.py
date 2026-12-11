@@ -1109,6 +1109,12 @@ class App:
         # Global hotkey suspended by the user (tray menu → Pause hotkey).
         # Deliberately not a config key — see _toggle_hotkey_pause.
         self.hotkey_paused = False
+        # (rewrite, recognized text) of the newest transcript when the
+        # assistant changed it — memory only, for tray → "Copy last transcript
+        # without the assistant". The rewrite is what was inserted and stored,
+        # so without this an assistant that mangled a dictation (or turned a
+        # meeting into a summary) left no way back to the words themselves.
+        self.assistant_original: tuple[str, str] | None = None
         self._live_typer = None  # per-take live-typing worker (livetype.py)
         self._quitting = False  # set by _quit; guards UI opened after shutdown
         self._quit_asking = False  # the "quit anyway?" question is open
@@ -1512,6 +1518,8 @@ class App:
                 self._cancel_recording()
         elif kind == "copy_last":
             self._copy_last_transcript()
+        elif kind == "copy_original":
+            self._copy_original_transcript()
         elif kind == "copy_text":
             self._copy_transcript(str(payload))
         elif kind == "auto_stop":
@@ -2094,13 +2102,18 @@ class App:
                     )
                     return
             acfg = assistant.profile(self.cfg["assistant"], source)
+            # The transcript as recognized, while the assistant's rewrite is
+            # the one inserted and stored — see `assistant_original`.
+            original = None
             if acfg["enabled"]:
                 if live is not None:
                     log.info("assistant post-processing skipped — text was live-typed")
                 else:
                     try:
+                        recognized = text
                         text = assistant.refine(text, acfg)
                         full_text = text
+                        original = recognized
                     except Exception as exc:
                         log.exception("assistant post-processing failed")
                         self.notify(
@@ -2128,6 +2141,13 @@ class App:
                     kept = True
                 except Exception:
                     log.exception("could not add transcript to history")
+            if kept and original is not None:
+                # Same replacement rules as the rewrite, so the two differ
+                # only by what the assistant did.
+                original = apply_replacements(original, self.cfg["replacements"])
+            self.assistant_original = (
+                (full_text, original) if kept and original and original != full_text else None
+            )
             held = False
             if withhold is not None:
                 # Read as late as possible: a click that arrives while the
@@ -2527,6 +2547,30 @@ class App:
             )
             return
         self._copy_transcript(text)
+
+    def _copy_original_transcript(self) -> None:
+        """Tray → "Copy last transcript without the assistant".
+
+        Offered only while the newest stored transcript is an assistant
+        rewrite: anything that replaced it since — a newer take, a deleted
+        entry, a cleared history — also drops the recognized text, so a
+        cleared history leaves nothing of it behind in this menu either.
+        """
+        pair = self.assistant_original
+        try:
+            latest = self.history.latest() if pair is not None else None
+        except Exception:
+            log.exception("could not read the transcript history")
+            latest = None
+        if pair is None or latest != pair[0]:
+            self.assistant_original = None
+            self.notify(
+                "Nothing to copy — the newest transcript is not an assistant "
+                "rewrite (any more). “Copy last transcript” copies it as it is.",
+                force=True,
+            )
+            return
+        self._copy_transcript(pair[1])
 
     def _copy_transcript(self, text: str) -> None:
         """Put one transcript on the clipboard and say how that went.

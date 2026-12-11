@@ -3082,6 +3082,156 @@ def _hiding_the_icon_says_where_it_comes_back():
     assert app.messages == [("Could not save the settings — see the log file.", True)]
 
 
+def _assistant_rewrite_keeps_the_original():
+    """The words as recognized survive an assistant rewrite (tray → "Copy last
+    transcript without the assistant").
+
+    The rewrite is what is inserted and stored; the recognized text is kept in
+    memory beside it, with the user's replacement rules applied like the
+    rewrite, and only while it differs and the rewrite reached the history. A
+    newer take without the assistant drops it, and the copy refuses once the
+    newest stored transcript is no longer that rewrite — a cleared history
+    leaves nothing to hand out. The tray entry shows only while there is one.
+    """
+    from listen_to_me import assistant as assistant_module
+    from listen_to_me import tray as tray_module
+    from listen_to_me.app import App
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
+    from listen_to_me.config import Config
+
+    class _Transcriber:
+        text = ""
+
+        def ensure_loaded(self, notify=None, progress=None):
+            pass
+
+        def transcribe(self, audio, notify=None, progress=None):
+            return self.text
+
+    class _History:
+        def __init__(self):
+            self.stored: list[str] = []
+            self.broken = False
+
+        def add(self, text):
+            if self.broken:
+                raise OSError("disk full")
+            self.stored.append(text)
+
+        def latest(self):
+            return self.stored[-1] if self.stored else None
+
+    class _App:
+        _process = App._process
+        _copy_original_transcript = App._copy_original_transcript
+
+        def __init__(self, cfg):
+            self.cfg = cfg
+            self.transcriber = _Transcriber()
+            self.history = _History()
+            self.assistant_original = None
+            self.inserted: list[str] = []
+            self.copied: list[str] = []
+            self.messages: list[str] = []
+
+        def notify(self, message, force=False):
+            self.messages.append(str(message))
+
+        def post(self, kind, payload=None):
+            pass
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def _insert_transcript(self, text):
+            self.inserted.append(text)
+
+        def _copy_transcript(self, text):
+            self.copied.append(text)
+
+        def take(self, text, source=SOURCE_MIC):
+            self.transcriber.text = text
+            self._process([0.0] * (2 * SAMPLE_RATE), None, source)
+
+    real_refine = assistant_module.refine
+    assistant_module.refine = lambda text, acfg: f"Dear team, {text.lower()}"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(path=Path(tmp) / "config.json")
+            cfg["assistant"]["enabled"] = True
+            cfg["assistant"]["system_audio"]["enabled"] = True
+            cfg["replacements"] = "Kubernetes => K8s"
+            app = _App(cfg)
+            app.take("Deploy Kubernetes today")
+            assert app.inserted == ["Dear team, deploy K8s today"], app.inserted
+            assert app.assistant_original == (
+                "Dear team, deploy K8s today", "Deploy K8s today"
+            ), app.assistant_original
+            app._copy_original_transcript()
+            assert app.copied == ["Deploy K8s today"], app.copied
+
+            # A system-audio take turned into a summary keeps the transcript.
+            app.take("We discussed the budget", source=SOURCE_SYSTEM)
+            assert app.assistant_original[1] == "We discussed the budget"
+
+            # A rewrite identical to the transcript leaves nothing to offer.
+            assistant_module.refine = lambda text, acfg: text
+            app.take("Already clean.")
+            assert app.assistant_original is None
+
+            # A newer take without the assistant drops the older original.
+            assistant_module.refine = lambda text, acfg: f"Dear team, {text.lower()}"
+            app.take("First note")
+            assert app.assistant_original is not None
+            cfg["assistant"]["enabled"] = False
+            app.take("Second note")
+            assert app.inserted[-1] == "Second note"
+            assert app.assistant_original is None
+
+            # Not stored (history off or unwritable): not kept either.
+            cfg["assistant"]["enabled"] = True
+            cfg["history_enabled"] = False
+            app.take("Private words")
+            assert app.assistant_original is None
+            cfg["history_enabled"] = True
+            app.history.broken = True
+            app.take("Private words")
+            assert app.assistant_original is None
+            app.history.broken = False
+
+            # The newest stored transcript is no longer the rewrite (cleared,
+            # deleted): refused, and the recognized text is dropped.
+            app.take("Third note")
+            assert app.assistant_original is not None
+            app.history.stored.clear()
+            app.copied.clear()
+            app._copy_original_transcript()
+            assert app.copied == [] and app.assistant_original is None
+            assert "not an assistant rewrite" in app.messages[-1], app.messages[-1]
+
+            # The tray entry exists only while there is something to copy.
+            _ensure_qapp()
+            stub = _StubApp(Path(tmp))
+            tray = tray_module.Tray(stub)
+            tray.start()
+            try:
+                entry = tray._act_original
+                assert entry in tray._menu.actions()
+                tray._menu.aboutToShow.emit()
+                assert not entry.isVisible()
+                stub.assistant_original = ("Dear team, hello", "hello")
+                tray._menu.aboutToShow.emit()
+                assert entry.isVisible()
+                stub.posts.clear()
+                entry.trigger()
+                assert stub.posts == [("copy_original",)], stub.posts
+            finally:
+                tray.stop()
+    finally:
+        assistant_module.refine = real_refine
+
+
 def _implausible_take_inserts_nothing():
     """A transcript that cannot have come from its take reaches neither the
     cursor nor the assistant, but stays in the history (#293).
@@ -19873,6 +20023,7 @@ _LIGHT_CHECKS = [
     ("tray switches the dictation language", _tray_switches_the_dictation_language),
     ("tray switches the microphone", _tray_switches_the_microphone),
     ("tray switches the assistant", _tray_switches_the_assistant),
+    ("assistant rewrite keeps the original", _assistant_rewrite_keeps_the_original),
     ("tray survives a missing notification area", _tray_survives_a_missing_notification_area),
     ("source-aware controls stop their take", _source_aware_controls_stop_their_take),
     ("surfaces name an unreadable history", _surfaces_name_an_unreadable_history),

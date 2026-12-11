@@ -342,6 +342,10 @@ and <b>System audio</b> also accepts an optional <b>model override</b>.</li>
 <li><b>Verify before dictating:</b> pick a profile next to <b>Test connection</b>
 to send a sample sentence and inspect the reply. A running test can be stopped
 at any time with <b>Cancel</b>.</li>
+<li><b>From the tray:</b> <b>Tray menu → Assistant post-processing</b> turns the
+<b>Microphone dictation</b> profile on or off; when the assistant rewrote the
+newest transcript, <b>Copy last transcript without the assistant</b> copies the
+words as they were recognized.</li>
 <li><b>API key visibility:</b> click <b>Show</b> beside the key field to verify
 what you pasted; it masks itself again as soon as you leave the page.</li>
 <li><b>Ollama quick check:</b> install Ollama, pull your model (e.g.
