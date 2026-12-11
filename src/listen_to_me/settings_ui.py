@@ -3272,12 +3272,13 @@ class SettingsWindow(QDialog):
         self.help_find_edit.setAccessibleName("Find in help")
         self.help_find_edit.setToolTip(
             "Jump to the next place these words appear. Enter finds the next "
-            "match, the arrows step through them, and the search wraps around "
-            "at the end of the page; the line beside the buttons says which "
-            "match is selected and how many there are. Esc clears the field."
+            "match, Previous and Next (F3 / Shift+F3) step through them, and the "
+            "search wraps around at the end of the page; the line beside the "
+            "buttons says which match is selected and how many there are. Esc "
+            "clears the field."
         )
         # Typing restarts from the top, so the first match is reached while
-        # still typing; Enter and the arrows step on from wherever that landed.
+        # still typing; Enter and Previous / Next step on from wherever that landed.
         self.help_find_edit.textChanged.connect(self._on_help_find_changed)
         # Not returnPressed: QLineEdit ignores the key after emitting it, so
         # Enter stepped to the next match *and* fell through to Save, closing

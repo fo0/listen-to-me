@@ -13809,6 +13809,9 @@ def _help_page_find():
                 QKeySequence.StandardKey.FindPrevious,
             ):
                 assert QKeySequence(standard) in bound, standard
+            # …and the field's tooltip names them, and the buttons as they are labelled.
+            find_tip = window.help_find_edit.toolTip()
+            assert "Previous and Next (F3 / Shift+F3)" in find_tip, find_tip
 
             # Stepping actually moves, and wrapping keeps it honest — a term
             # that is in the document never reports a failure, whichever
