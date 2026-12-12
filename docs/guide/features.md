@@ -190,8 +190,8 @@ Everything Listen To Me does, in detail. The short version is in the
   lost. Audio is never stored, with one exception: when the transcription of a
   recording **fails** (a model that will not load, a GPU library error, a
   crashed backend), its audio is kept for **7 days** and the History page lists
-  it as a _Transcription failed_ row with the error, the source, its length and
-  the date it is kept until. **Retry** transcribes it again with the current
+  it as a _Transcription failed_ row with the error (selectable, from the
+  keyboard too), the source, its length and the date it is kept until. **Retry** transcribes it again with the current
   engine settings (filler filter, assistant profile and replacement rules
   included) and adds the transcript to the history at the time it was recorded
   — nothing is inserted at the cursor; with the history switched off it goes to
