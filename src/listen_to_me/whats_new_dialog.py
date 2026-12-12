@@ -152,5 +152,9 @@ class WhatsNewDialog(QDialog):
                 overflow = self.frameGeometry().bottom() - avail.bottom()
                 if overflow > 0:
                     self.move(self.x(), max(avail.top(), self.y() - overflow))
+            # Into the history just opened: the arrow keys and Page Down
+            # scroll it at once instead of after a Tab, and a screen reader
+            # announces "Full release changelog" as the answer to the press.
+            self.full_browser.setFocus(Qt.FocusReason.OtherFocusReason)
         else:
             self.adjustSize()

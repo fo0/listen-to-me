@@ -401,6 +401,14 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Changed
 
+- **The full changelog takes the keyboard when it opens.** In the Home
+  page's **What's new** dialog, **Show full changelog** now moves the focus
+  into the release history, so the arrow keys and Page Down scroll it at once
+  instead of after a Tab.
+- **A failed recording's error can be reached from the keyboard.** On
+  Settings → History the error message of a _Transcription failed_ row is now
+  a Tab stop and selectable with the keyboard, like a transcript's text, so it
+  can be copied into a search or a bug report without the mouse.
 - **Recent transcripts are numbered.** In the tray's and the floating icon's
   **Recent transcripts** submenu each entry now leads with its number, newest
   first, and that digit is its access key: with the submenu open, `2` copies
