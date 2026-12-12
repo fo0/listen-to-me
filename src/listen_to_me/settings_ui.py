@@ -6448,7 +6448,16 @@ class SettingsWindow(QDialog):
         error = QLabel(str(entry.get("error") or "") or "No error message was recorded.")
         error.setTextFormat(Qt.TextFormat.PlainText)
         error.setWordWrap(True)
-        error.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # Selectable from the keyboard and a Tab stop, like a transcript row's
+        # text (see _history_row): the message is what a bug report or a search
+        # needs, and with the mouse flag alone the keyboard could not select
+        # it and a screen reader could not reach it by Tab — a failed row has
+        # no other text.
+        error.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        error.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         elastic_label(error)
         rv.addWidget(error)
         rv.addWidget(self._hint(describe(entry), elastic=True))

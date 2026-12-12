@@ -14269,6 +14269,16 @@ def _history_page_lists_a_failed_take():
             shown = page_text()
             assert "the model could not load" in shown, shown
             assert "System audio · 0:03 · kept until" in shown, shown
+            # The error is the row's only text: a Tab stop the keyboard can
+            # select from, like a transcript row's body.
+            from PySide6.QtCore import Qt as _Qt
+
+            [error] = [
+                label for label in window._history_inner.findChildren(QLabel)
+                if label.text() == "the model could not load"
+            ]
+            assert error.focusPolicy() == _Qt.FocusPolicy.StrongFocus, error.focusPolicy()
+            assert error.textInteractionFlags() & _Qt.TextInteractionFlag.TextSelectableByKeyboard
             status = [
                 label for label in window._history_inner.findChildren(QLabel)
                 if label.text() == "Transcription failed"
