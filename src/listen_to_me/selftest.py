@@ -19993,6 +19993,12 @@ def _home_whats_new_and_persistent_update_state():
                 frame = dlg.frameGeometry()
                 assert frame.height() <= 540, frame
                 assert frame.top() >= 0 and frame.bottom() <= 539, frame
+                # The keyboard lands in the history it just opened, and is
+                # back on the toggle once it collapses.
+                assert dlg.focusWidget() is dlg.full_browser, dlg.focusWidget()
+                dlg._toggle_full_changelog()
+                assert dlg.full_browser.isHidden(), "full changelog stayed open"
+                assert dlg.focusWidget() is dlg.toggle_button, dlg.focusWidget()
             finally:
                 _delete_now(app, dlg)
 
