@@ -27,7 +27,14 @@ metadata:
 gh auth status && gh repo view --json name,owner
 ```
 
-No `gh`? Use the equivalent `mcp__github__*` tool for every `gh` call below — that is the normal path in web/remote sessions and is not a reason to stop (`agent_docs/mcp_catalog.md` → the `github` row); a PR's CI state then comes from its check runs, and `git push` still runs over plain git. Never create or merge a PR by hand in the browser instead.
+A cloud session's proxy can serve `gh` over REST alone: the check above fails there — GraphQL comes back `HTTP 403` — while `gh api repos/{owner}/{repo}` answers. That session works through `gh api` and looks no further. Only where `gh` is missing or answers nothing, use the **GitHub MCP server** (`agent_docs/mcp_catalog.md` → the `github` row) — not a reason to stop, and an unattended routine must not stall there:
+
+| Available       | Do this                                                                                                                                                                                                                                                                                             |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gh`            | Use the commands as written below (preferred — least round-trips)                                                                                                                                                                                                                                   |
+| `gh`, REST only | `gh api repos/{owner}/{repo}` answers while the check above fails: same workflow, every `gh` call below that fails this way as its `gh api` REST call — the default branch is that answer's `default_branch`. What REST cannot give (a review thread's resolved state) the report names as not read |
+| GitHub MCP only | Same workflow through the `mcp__github__*` tools the session lists; a PR's CI state comes from its check runs. `git push` still runs over plain git                                                                                                                                                 |
+| Neither         | Print `No GitHub access (gh CLI or GitHub MCP required).` and stop — never create or merge a PR by hand in the browser instead                                                                                                                                                                      |
 
 > **Dependency bots:** Dependabot runs weekly for `pip` and `github-actions` (`.github/dependabot.yml`, `agent_docs/deployment.md`); Renovate, Snyk and pyup are not configured. Route a bot PR like any other PR and run `/beacon` for the compatibility verdict; the merge rule under `/pr merge` covers it with no separate workflow.
 
@@ -65,9 +72,10 @@ Always print the detected phase before acting.
    ```bash
    BASE=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)
    git log "origin/$BASE..HEAD" --oneline
+   git log "origin/$BASE..HEAD" --format=%b | grep -E '^Closes #[0-9]+$'  # issues a commit finished
    ```
 
-   Format — the `Closes` line carries the work's issue (_Rules → Issue linking_):
+   Format — one `Closes` line per issue the work finishes (_Rules → Issue linking_):
 
    ```markdown
    ## Summary
@@ -89,7 +97,11 @@ Always print the detected phase before acting.
 
 1. `gh pr view --json number,url,body,state,baseRefName` — load existing PR.
 2. **Push first** if local is ahead: `git push` (no force unless user explicitly requested).
-3. Re-derive Summary from commits since base — the `Closes #n` / `Refs #n` lines stay (_Rules → Issue linking_).
+3. Re-derive Summary from commits since base — the `Closes #n` / `Refs #n` lines stay, and an issue a new commit closes in a line of its own or only mentions joins them (_Rules → Issue linking_):
+   ```bash
+   git log "origin/$BASE..HEAD" --oneline
+   git log "origin/$BASE..HEAD" --format=%b | grep -E '^Closes #[0-9]+$'
+   ```
 4. **Preserve user-edited sections** outside `## Summary` and `## Test plan`.
 5. `gh pr edit <number> --body "$(cat <<'EOF' ... EOF)"`
 6. Report: `Updated PR #N: <url>`
@@ -134,7 +146,7 @@ Pre-flight:
 gh pr merge <number> --merge --delete-branch  # this project uses merge commits, not squash
 ```
 
-5. **Base is not the default branch** (`gh pr view --json baseRefName` against `gh repo view --json defaultBranchRef`): GitHub ignores `Closes #n` there, so comment on the work's issue in **English** (what was merged into which base) and close it (`agent_docs/autonomy.md → Issue-based work`).
+5. **Base is not the default branch** (`gh pr view --json baseRefName` against `gh repo view --json defaultBranchRef`): GitHub ignores `Closes #n` there, so comment on the work's issue in **English** (what was merged into which base) and close it; every other issue the body closes gets the same comment and is closed too (`agent_docs/autonomy.md → Issue-based work`).
 
 Report: `Merged PR #N (merge commit). Branch deleted.`
 
@@ -145,15 +157,15 @@ Report: `Merged PR #N (merge commit). Branch deleted.`
 - **Never force-push** to update PR — `gh pr edit` for body, `git push` (no force) for code.
 - **Every push passes the identity check first** — `done` step 7, `agent_docs/autonomy.md → Commit identity`; a commit whose author or committer differs from the configured identity is never pushed.
 - **Never merge automatically.** Explicit `/pr merge` required (its Routine exception included).
-- **Issue linking:** the work's issue (`CLAUDE.md → Git Conventions → Issues`) → `Closes #<n>` in the PR body Summary section; any other `#<n>` the commit messages reference → `Refs #<n>`. No issue yet → create it before `gh pr create`; none possible → its would-be title there instead (`agent_docs/autonomy.md → Issue-based work`).
+- **Issue linking:** the work's issue (`CLAUDE.md → Git Conventions → Issues`) → `Closes #<n>` in the PR body Summary section; any other `#<n>` the commit messages reference → `Refs #<n>`. A commit message with a line `Closes #<n>` of its own finished that issue — `lhf` writes the line once a picked issue is committed — so it is the work's too: `Closes #<n>`; a bare `(#<n>)` stays `Refs`, in any session. No issue yet → create it before `gh pr create`; none possible → its would-be title there instead (`agent_docs/autonomy.md → Issue-based work`).
 - **Branch-name → title heuristics:** this project's branches are `claude/<slug>` with no type prefix — derive the title from the latest commit subject (imperative), not from the branch slug.
 
 ## Error Recovery
 
-| Failure                                       | Action                                                                                                                                                                                           |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `gh` not installed, or `gh auth status` fails | Fall back to the `mcp__github__*` equivalents (_Prerequisites_); stop only when neither exists — never print install instructions as the first answer, a web/cloud session has no CLI to install |
-| `git push` rejected (non-fast-forward)        | Stop, ask user before force operations. Unattended (`$CLAUDE_CODE_REMOTE=true`): never force — report the rejection and the diverged commits                                                     |
-| `gh pr create` fails due to existing PR       | Re-run auto-route (will land in Phase B)                                                                                                                                                         |
-| Merge conflict on `gh pr merge`               | Stop, instruct user to rebase/merge locally. Unattended: merge nothing, report the conflicting files                                                                                             |
-| Required status check not yet started         | Print pending state, do not retry-loop                                                                                                                                                           |
+| Failure                                       | Action                                                                                                                                                                                                 |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gh` not installed, or `gh auth status` fails | Fall back to the `mcp__github__*` equivalents (_Prerequisites_ table); stop only when neither exists — never print install instructions as the first answer, a web/cloud session has no CLI to install |
+| `git push` rejected (non-fast-forward)        | Stop, ask user before force operations. Unattended (`$CLAUDE_CODE_REMOTE=true`): never force — report the rejection and the diverged commits                                                           |
+| `gh pr create` fails due to existing PR       | Re-run auto-route (will land in Phase B)                                                                                                                                                               |
+| Merge conflict on `gh pr merge`               | Stop, instruct user to rebase/merge locally. Unattended: merge nothing, report the conflicting files                                                                                                   |
+| Required status check not yet started         | Print pending state, do not retry-loop                                                                                                                                                                 |
