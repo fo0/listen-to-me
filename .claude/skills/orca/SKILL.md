@@ -1,6 +1,6 @@
 ---
 name: orca
-description: "Orchestrator mode, this project's default working mode. Short units the main agent does itself; long waits, bulk reads and multi-file work go to role-framed seats, 5 in parallel by default (1–10). '/orca <objective>' or '/orca <N> <objective>' runs a delegated objective: steps, a review each, one overall review. Load it for that, for the contract, on '/orca', 'orca mode', 'orchestrator mode', 'orca an/aus', or a question about the width. '/orca off': plain behavior for this session."
+description: "Orchestrator mode, this project's default working mode. Short units the main agent does itself; long waits, bulk reads and multi-file work go to role-framed seats, 5 in parallel by default (1–10). '/orca <objective>' or '/orca <N> <objective>' runs a delegated objective: steps, a review per milestone, one overall review. Load it for that, for the contract, on '/orca', 'orca mode', 'orchestrator mode', 'orca an/aus', or a question about the width. '/orca off': plain behavior for this session."
 argument-hint: "[on|off|status|N] [objective]"
 metadata:
   origin: claude-code-optimizer

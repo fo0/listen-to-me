@@ -22,7 +22,9 @@ metadata:
 ## Two sessions that make no mockup
 
 - **Unattended** (`$CLAUDE_CODE_REMOTE=true`): nobody can pick a variant. Build with the app's existing components
-  under _UI rules_, put before and after screenshots into the PR, and name `no mockup (unattended)` in the report.
+  under _UI rules_ and name `no mockup (unattended)` in the report. Before and after screenshots go into the PR only
+  where the session can take them without installing anything — an unattended run installs no browser for a
+  picture; otherwise the PR names the screens that changed and the report says `no screenshots (unattended)`.
 - **Interactive without Claude Design** — no Artifact tool with the design intent in the session's tool list: say so
   in one line and build no new view until a variant is chosen where it exists; loose HTML or ASCII is no substitute
   (block, item 1). A change to an existing view goes ahead under _UI rules_.
@@ -121,4 +123,5 @@ every changed screen against each rule.
   mockup is a proposal, never the result.
 - Accessibility adds no visible prose: accessible names and tooltips carry the detail; an icon button gets an
   accessible name, not a caption.
-- A UI assignment to a seat asks for before and after screenshots.
+- A UI assignment to a seat asks for before and after screenshots — unattended, on the condition under _Two
+  sessions that make no mockup_.
