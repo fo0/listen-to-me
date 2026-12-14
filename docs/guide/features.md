@@ -187,17 +187,28 @@ Everything Listen To Me does, in detail. The short version is in the
   the app runs; a fresh start opens it at its default size again.
 - **Transcript history** — the transcribed text of each recording is kept
   locally so you can copy it again from **Settings → History** if a paste is
-  lost. Audio is never stored, with one exception: when the transcription of a
-  recording **fails** (a model that will not load, a GPU library error, a
-  crashed backend), its audio is kept for **7 days** and the History page lists
-  it as a _Transcription failed_ row with the error (selectable, from the
-  keyboard too), the source, its length and the date it is kept until. **Retry** transcribes it again with the current
-  engine settings (filler filter, assistant profile and replacement rules
-  included) and adds the transcript to the history at the time it was recorded
-  — nothing is inserted at the cursor; with the history switched off it goes to
-  the clipboard instead. A retry that works deletes the audio, as do the row's
-  **Delete…** and **Clear history**; one that fails again keeps the row with
-  the new error. Nothing is kept while the history is off, and the audio stays on this computer — out of roaming profiles and backups (the folder for each platform is named in [settings.md](settings.md)). Searchable (`Ctrl+F` puts the caret straight into the
+  lost. The **audio of each take** is kept as well, for the days set under
+  **Keep recordings for** (1–7, one by default), then deleted automatically —
+  written before the transcription starts, so a crash, a failed model or a
+  quit mid-transcription costs the transcript, never the words. A transcript
+  whose recording is still kept has **Play** (one recording at a time, on the
+  default output device; the button reads **Stop** while it plays, and a new
+  recording stops it) and **Transcribe again**, which replaces the transcript
+  with a new one at the time it was recorded; deleting the transcript deletes
+  its recording too. A recording without a transcript gets a row of its own
+  that says why: _Transcription failed_ with the error (selectable, from the
+  keyboard too) — a failed transcription is tried once more by itself first,
+  unless **Retry a failed transcription once automatically** is off — _No
+  speech recognized_, _Transcribing…_ while it is being transcribed, or
+  _Recording — its transcript is not in the history_ once **Transcripts to
+  keep** or **Delete transcripts after** dropped its transcript; each with the source, its length and the date it is kept until.
+  **Retry** transcribes it again with the current engine settings (filler
+  filter, assistant profile and replacement rules included) and adds the
+  transcript to the history at the time it was recorded — nothing is inserted
+  at the cursor; with the history switched off it goes to the clipboard
+  instead. A retry keeps the recording until it expires; the row's
+  **Delete…** and **Clear history** delete it; one that fails again keeps the
+  row with the new error. Nothing is kept while the history is off, and the audio stays on this computer — out of roaming profiles and backups (the folder for each platform is named in [settings.md](settings.md)). Searchable (`Ctrl+F` puts the caret straight into the
   search field, `Esc` clears it again without closing the window) by word
   **or by date** — a term made of digits, `-` and `:`
   such as `2026-09-05` or `14:` also matches the date and time each row shows,

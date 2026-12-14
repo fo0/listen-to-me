@@ -301,7 +301,7 @@ def export_start_path(
     return filename
 
 
-def clear_prompt(count: int | None, filtered: bool = False, failed: int = 0) -> str:
+def clear_prompt(count: int | None, filtered: bool = False, recordings: int = 0) -> str:
     """The question Settings → History → "Clear history…" asks before it
     deletes anything.
 
@@ -319,29 +319,30 @@ def clear_prompt(count: int | None, filtered: bool = False, failed: int = 0) -> 
     so instead of leaving the user to infer it. An unreadable file lists no
     rows at all, so there the note would explain nothing and is left out.
 
-    `failed` is how many failed recordings are kept for a retry
-    (`failed_takes.py`). Clear deletes their audio as well, and audio is the
-    one thing this page holds that has no transcript anywhere — so the prompt
-    names them, and asks about them alone when no transcript is stored.
+    `recordings` is how many take recordings are kept (`failed_takes.py`,
+    #363, #506) — whatever became of their transcription, so none of them is
+    called "failed" here. Clear deletes their audio as well, and audio is the
+    one thing this page holds that may have no transcript anywhere — so the
+    prompt names them, and asks about them alone when no transcript is stored.
 
     Qt-free, so the wording is checkable on a headless runner.
     """
     try:
-        failed = max(0, int(failed))
+        recordings = max(0, int(recordings))
     except (TypeError, ValueError, OverflowError):
-        failed = 0
-    if count == 0 and failed:
-        if failed == 1:
-            head = "Delete the failed recording kept for a retry?"
+        recordings = 0
+    if count == 0 and recordings:
+        if recordings == 1:
+            head = "Delete the kept recording?"
             body = (
-                "Its audio is deleted, so it can no longer be retried, and this cannot "
-                "be undone."
+                "Its audio is deleted, so it can no longer be played or transcribed "
+                "again, and this cannot be undone."
             )
         else:
-            head = f"Delete the {failed} failed recordings kept for a retry?"
+            head = f"Delete the {recordings} kept recordings?"
             body = (
-                "Their audio is deleted, so they can no longer be retried, and this "
-                "cannot be undone."
+                "Their audio is deleted, so they can no longer be played or transcribed "
+                "again, and this cannot be undone."
             )
         if filtered:
             body += (
@@ -358,10 +359,10 @@ def clear_prompt(count: int | None, filtered: bool = False, failed: int = 0) -> 
     else:
         head = f"Delete all {count} stored transcripts?"
         body = "Every one of them is removed from the history and this cannot be undone."
-    if failed == 1:
-        body += "\n\nThe audio of the failed recording kept for a retry is deleted too."
-    elif failed:
-        body += f"\n\nThe audio of the {failed} failed recordings kept for a retry is deleted too."
+    if recordings == 1:
+        body += "\n\nThe audio of the one kept recording is deleted too."
+    elif recordings:
+        body += f"\n\nThe audio of the {recordings} kept recordings is deleted too."
     if filtered and count is not None:
         body += (
             "\n\nThe search field only narrows the list on this page — this "
@@ -399,6 +400,12 @@ def _same_time(stored, wanted) -> bool:
     if math.isfinite(a) and math.isfinite(b):
         return abs(a - b) < 1e-6
     return a == b or (math.isnan(a) and math.isnan(b))
+
+
+# The public name: Settings → History joins a transcript to its kept recording
+# by it (`failed_takes_text.join_recordings`), the take's time being the one
+# the transcript was stored under.
+same_time = _same_time
 
 
 def _expired(entry: dict, cutoff: float) -> bool:

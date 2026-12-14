@@ -118,7 +118,11 @@ from .config import (
     open_path,
 )
 from .diagnostics import DiagnosticsEngine, model_cache_status
-from .failed_takes_text import RETENTION_DAYS
+from .failed_takes_text import (
+    MAX_RETENTION_DAYS,
+    MIN_RETENTION_DAYS,
+    clamp_retention_days,
+)
 from .fillers import describe_filler_phrases
 from .glyphs import glyph_icon
 from .home_page import HomePage
@@ -379,6 +383,18 @@ _HISTORY_RENDER_LIMIT = 300
 # transcribed again (#363) — both labels are compared in the self-test.
 _RETRY_LABEL = "Retry"
 _RETRYING_LABEL = "Retrying…"
+# The same button on a row whose recording has a transcript (#506): it is no
+# failure being retried, but a second transcription that replaces the first.
+_RETRANSCRIBE_LABEL = "Transcribe again"
+_RETRANSCRIBING_LABEL = "Transcribing…"
+# A kept recording's Play button, and what it reads while that one plays.
+_PLAY_LABEL = "Play"
+_STOP_PLAY_LABEL = "Stop"
+
+
+def _days_suffix(days: int) -> str:
+    """A day-count spin box's suffix: " day" for one, " days" otherwise."""
+    return " day" if days == 1 else " days"
 
 
 class SettingsWindow(QDialog):
@@ -1052,9 +1068,11 @@ class SettingsWindow(QDialog):
         on the Qt main thread)."""
         try:
             self.home.set_state(state)
-            # A failed row's Retry is only offered from idle; this flips the
-            # buttons on screen without rebuilding every row on each take.
+            # A failed row's Retry is only offered from idle, Play not while
+            # recording; this flips the buttons on screen without rebuilding
+            # every row on each take.
             self._sync_retry_buttons()
+            self._sync_play_buttons()
             if state == "idle":
                 # …and it loaded the model if this was the first take, so the
                 # Engine page's "Running on" line has an answer now. Cheap
@@ -3077,6 +3095,11 @@ class SettingsWindow(QDialog):
             note += " The connection is plain http, so it travels unencrypted."
         return note
 
+    def _sync_recording_controls(self, *_args) -> None:
+        """"Keep recordings for" follows the history checkbox: with the
+        history off no recording is kept at all."""
+        self.recording_days_spin.setEnabled(self.chk_history_enabled.isChecked())
+
     def _build_history(self, title: str) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -3087,12 +3110,34 @@ class SettingsWindow(QDialog):
         self.chk_history_enabled = self._checkbox(
             "Keep a history of transcribed text",
             self.cfg["history_enabled"],
-            "Store the transcribed text locally so you can copy it again here. Audio is "
-            "never stored — except a recording whose transcription failed, which is kept "
-            f"for {RETENTION_DAYS} days so it can be retried here. Turn off to stop storing "
-            "new entries (failed recordings included); existing entries stay until cleared.",
+            "Store the transcribed text locally so you can copy it again here, and the "
+            "audio of each take for the days set below, so it can be played and "
+            "transcribed again. Turn off to stop storing new transcripts and recordings; "
+            "existing ones stay until cleared or, for recordings, until they expire.",
         )
         form.addRow("", self.chk_history_enabled)
+        self.recording_days_spin = QSpinBox()
+        self.recording_days_spin.setRange(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
+        self.recording_days_spin.valueChanged.connect(
+            lambda days: self.recording_days_spin.setSuffix(_days_suffix(days))
+        )
+        days = clamp_retention_days(self.cfg["recording_retention_days"])
+        self.recording_days_spin.setValue(days)
+        self.recording_days_spin.setSuffix(_days_suffix(days))  # valueChanged skips an equal value
+        self.recording_days_spin.setToolTip(
+            "The audio of each take is kept so it can be played and transcribed again "
+            "here, then deleted automatically. Only while the history is on."
+        )
+        form.addRow("Keep recordings for:", self.recording_days_spin)
+        self.chk_auto_retry = self._checkbox(
+            "Retry a failed transcription once automatically",
+            self.cfg["transcription_auto_retry"],
+            "When a transcription fails, unload the model and try once more before "
+            "reporting it as failed.",
+        )
+        form.addRow("", self.chk_auto_retry)
+        self.chk_history_enabled.toggled.connect(self._sync_recording_controls)
+        self._sync_recording_controls()
         self.history_max_spin = QSpinBox()
         self.history_max_spin.setRange(10, 5000)
         self.history_max_spin.setSingleStep(10)
@@ -3170,10 +3215,19 @@ class SettingsWindow(QDialog):
         self._history_layout.addStretch(1)
         self._history_scroll.setWidget(self._history_inner)
         self._history_rendered = False
-        # (Retry button, Delete… button, take id, row name) per rendered
-        # failed row, so a state change can flip them (_sync_retry_buttons).
-        self._retry_buttons: list[tuple[QPushButton, QPushButton, str, str]] = []
-        # Whether listing the failed takes has failed and been logged — the
+        # (Retry or Transcribe again button, Delete… button, take id, row
+        # name, retranscribe?) per rendered row with a kept recording, so a
+        # state change can flip them (_sync_retry_buttons).
+        self._retry_buttons: list[tuple[QPushButton, QPushButton, str, str, bool]] = []
+        # (Play button, take id, row name, tooltip detail) per rendered row
+        # with a kept recording, and the take playing right now
+        # (_toggle_playback).
+        self._play_buttons: list[tuple[QPushButton, str, str, str]] = []
+        self._playing_take: str | None = None
+        # The kept take the app is transcribing right now, as of the last
+        # render (_refresh_history) — its row says "Transcribing…".
+        self._transcribing_take: str | None = None
+        # Whether listing the kept recordings has failed and been logged — the
         # page re-renders on every keystroke in the search field.
         self._failed_takes_logged = False
         layout.addWidget(self._history_scroll, 1)
@@ -5380,6 +5434,7 @@ class SettingsWindow(QDialog):
         # Covers every way the dialog closes: Save, Cancel, Esc and the
         # window's close button.
         self._cancel_diagnostics()
+        self._stop_playback()  # a recording played from the History page
         # Remembered on the App for the next open (see __init__). Not written
         # to config.json: desktop coordinates do not survive a reboot that
         # brings a second monitor up late (MEMORY.md, the floating icon), and
@@ -6264,6 +6319,7 @@ class SettingsWindow(QDialog):
                 widget.setParent(None)
                 widget.deleteLater()
         self._retry_buttons = []
+        self._play_buttons = []
 
     def _on_history_filter_changed(self, *_args) -> None:
         """Re-render debounced: rebuilding up to 300 transcript rows on every
@@ -6275,28 +6331,46 @@ class SettingsWindow(QDialog):
         """Re-render the list; False when the history file could not be
         read (the page then says so), True otherwise.
 
-        Failed takes kept for a retry (#363) are listed among the
-        transcripts, newest first — they come from their own store, so an
-        unreadable history.json still lists them under its note."""
-        from .failed_takes_text import merge_newest_first
+        The recordings kept of every take (#363, #506) come from their own
+        store. One whose transcript is listed rides on that transcript's row
+        (Play, Transcribe again); every other one is a row of its own among
+        the transcripts, newest first — so an unreadable history.json still
+        lists every recording under its note."""
+        from .failed_takes_text import (
+            STATUS_OK,
+            STATUS_PENDING,
+            join_recordings,
+            merge_newest_first,
+        )
         from .history import HistoryUnavailable, filter_entries
 
         self._history_rendered = True
         self._history_filter_timer.stop()  # a pending re-render is this one
         self._clear_history_rows()
-        failed = self._failed_take_entries()
+        takes = self._recording_entries()
+        # The take the app is transcribing right now: the newest "pending"
+        # one while it processes a fresh take (a retry reads a settled one).
+        newest_pending = next(
+            (take["id"] for take in takes if take.get("status") == STATUS_PENDING), None
+        )
+        processing = getattr(self.app, "state", "idle") == "processing"
+        self._transcribing_take = (
+            newest_pending
+            if processing and not getattr(self.app, "retrying_take", None)
+            else None
+        )
         try:
             stored = self.app.history.entries()
         except HistoryUnavailable as exc:
-            self._render_unreadable_history(exc, failed=bool(failed))
-            self._insert_history_rows(1, failed)
+            self._render_unreadable_history(exc, recordings=bool(takes))
+            self._insert_history_rows(1, takes)
             return False
+        stored, unjoined = join_recordings(stored, takes) if takes else (stored, [])
         # Deleting nothing is not a destructive action worth offering.
-        self.history_clear_button.setEnabled(bool(stored or failed))
-        if failed:
+        self.history_clear_button.setEnabled(bool(stored or takes))
+        if takes:
             self.history_clear_button.setToolTip(
-                "Permanently delete every stored transcript and every failed "
-                "recording kept for a retry."
+                "Permanently delete every stored transcript and every kept recording."
             )
         else:
             self.history_clear_button.setToolTip(
@@ -6305,7 +6379,7 @@ class SettingsWindow(QDialog):
                 else "Nothing to delete — no transcripts are stored."
             )
         query = self.history_filter_edit.text().strip()
-        if not stored and not failed:
+        if not stored and not unjoined:
             self._set_history_export([], query)
             self._set_history_count("")
             # "No transcripts yet" promises the list will fill up — which is a
@@ -6318,22 +6392,25 @@ class SettingsWindow(QDialog):
                 "“Keep a history of transcribed text” above to collect them."
             ))
             return True
-        listed = merge_newest_first(stored, failed) if failed else stored
-        # A failed take has no text, so only a date-like term (or an
-        # exclusion) can match it — which is what its row shows.
+        listed = merge_newest_first(stored, unjoined) if unjoined else stored
+        # A recording without a transcript has no text, so only a date-like
+        # term (or an exclusion) can match it — which is what its row shows.
         entries = filter_entries(listed, query)
         # Every match, not just the rendered ones: the render limit is a
         # scrolling concern, an export that silently stopped at 300 of 5000
-        # transcripts would be a data-loss trap. Transcripts only — a failed
-        # take has no text to export.
-        self._set_history_export([e for e in entries if not e.get("failed")], query)
+        # transcripts would be a data-loss trap. Transcripts only — a
+        # recording without one has no text to export.
+        self._set_history_export([e for e in entries if not e.get("recording_only")], query)
         if query:
             count = f"{len(entries)} of {len(listed)} match"
         else:
             count = f"{len(stored)} transcript{'s' if len(stored) != 1 else ''}"
-            if failed:
-                takes = f"{len(failed)} failed recording{'s' if len(failed) != 1 else ''}"
-                count = f"{count} · {takes}" if stored else takes
+            if unjoined:
+                alone = (
+                    f"{len(unjoined)} recording{'s' if len(unjoined) != 1 else ''} "
+                    "without a transcript"
+                )
+                count = f"{count} · {alone}" if stored else alone
         self._set_history_count(count)
         if not entries:
             # A filtered-to-empty list must not look like an empty history —
@@ -6344,24 +6421,27 @@ class SettingsWindow(QDialog):
                 "to see all of them again."
             ))
             return True
-        # The cap is a scrolling concern for the transcripts (up to 5000). A
-        # failed take (at most 50) is always rendered: a notification sends
-        # the user here to retry it, and a row below the cap could not be
-        # reached at all.
-        shown, rendered, transcripts = [], 0, 0
+        # The cap is a scrolling concern for the transcripts (up to 5000) and
+        # the recordings whose transcription went fine. A recording that has
+        # no transcript for another reason (failed, no speech, unfinished) is
+        # always rendered: a notification sends the user here to retry it,
+        # and a row below the cap could not be reached at all.
+        shown, rendered, capped, alone = [], 0, 0, 0
         for entry in entries:
-            if not entry.get("failed"):
-                transcripts += 1
+            if not entry.get("recording_only") or entry.get("status") == STATUS_OK:
+                capped += 1
+                alone += bool(entry.get("recording_only"))
                 if rendered >= _HISTORY_RENDER_LIMIT:
                     continue
                 rendered += 1
             shown.append(entry)
         insert_at = 0
-        if transcripts > rendered:
+        if capped > rendered:
+            noun = "transcripts" if not alone else "transcripts and recordings"
             note = self._hint(
-                f"Showing the {rendered} most recent of {transcripts} matching transcripts."
+                f"Showing the {rendered} most recent of {capped} matching {noun}."
                 if query
-                else f"Showing the {rendered} most recent of {transcripts} transcripts."
+                else f"Showing the {rendered} most recent of {capped} {noun}."
             )
             self._history_layout.insertWidget(insert_at, note)
             insert_at += 1
@@ -6369,10 +6449,10 @@ class SettingsWindow(QDialog):
         return True
 
     def _insert_history_rows(self, insert_at: int, entries: list[dict]) -> None:
-        """Insert a row per entry — a transcript's or a failed take's."""
+        """Insert a row per entry — a transcript's or a recording's own."""
         for entry in entries:
-            if entry.get("failed"):
-                row = self._failed_take_row(entry)
+            if entry.get("recording_only"):
+                row = self._recording_row(entry)
             else:
                 row = self._history_row(entry)
             self._history_layout.insertWidget(insert_at, row)
@@ -6380,10 +6460,11 @@ class SettingsWindow(QDialog):
         # Rebuilt rows join the end of the window's Tab chain, behind Save.
         tab_after(self._history_scroll, self._history_inner)
 
-    def _failed_take_entries(self) -> list[dict]:
-        """The failed takes kept for a retry, newest first, each marked
-        "failed" — none when the store cannot be listed (logged once, not on
-        every keystroke): the transcripts must still render."""
+    def _recording_entries(self) -> list[dict]:
+        """The kept recordings, newest first, each marked "recording_only"
+        (until `join_recordings` pairs it with its transcript) — none when the
+        store cannot be listed (logged once, not on every keystroke): the
+        transcripts must still render."""
         store = getattr(self.app, "failed_takes", None)
         if store is None:
             return []
@@ -6391,23 +6472,30 @@ class SettingsWindow(QDialog):
             takes = store.entries()
         except Exception:
             if not self._failed_takes_logged:
-                log.exception("could not list the recordings kept for a retry")
+                log.exception("could not list the kept recordings")
                 self._failed_takes_logged = True
             return []
         self._failed_takes_logged = False
-        return [{**take, "failed": True} for take in takes]
+        return [{**take, "recording_only": True} for take in takes]
 
-    def _failed_take_row(self, entry: dict) -> QWidget:
-        """A failed take on the History page: its stamp and a visible
-        "Transcription failed", Retry and Delete…, the error, and what was
-        recorded until when. str() everywhere: the store normalizes its
-        entries, but they come from a hand-editable directory."""
-        from .failed_takes_text import describe
+    def _recording_row(self, entry: dict) -> QWidget:
+        """A kept recording with no transcript in the history (#363, #506):
+        its stamp and what became of it (`row_status`: failed, no speech,
+        transcribing, or a transcript that is gone), Play, Retry or Transcribe
+        again, Delete…, the error where there is one, and what was recorded
+        until when. str() everywhere: the store normalizes its entries, but
+        they come from a hand-editable directory."""
+        from .failed_takes_text import STATUS_FAILED, STATUS_OK, describe, row_status
         from .history import entry_timestamp
 
         take_id = str(entry.get("id", ""))
         stamp = entry_timestamp(entry)
         which = f"from {stamp}" if stamp else "in this row"
+        failed = entry.get("status") == STATUS_FAILED
+        retranscribe = entry.get("status") == STATUS_OK
+        text, role, detail = row_status(
+            entry, transcribing=bool(take_id) and take_id == self._transcribing_take
+        )
         row = QGroupBox()
         row.setProperty("compact", True)
         rv = QVBoxLayout(row)
@@ -6420,96 +6508,210 @@ class SettingsWindow(QDialog):
         header.addWidget(stamp_label)
         # Text, not only a colour: the row has no transcript, and this is
         # what says why.
-        status = QLabel("Transcription failed")
-        status.setProperty("role", "error")
+        status = QLabel(text)
+        status.setProperty("role", role)
         header.addWidget(status)
         header.addStretch(1)
-        retry_btn = QPushButton(_RETRY_LABEL)
+        header.addWidget(self._play_button(take_id, which, describe(entry)))
+        retry_btn = QPushButton(_RETRANSCRIBE_LABEL if retranscribe else _RETRY_LABEL)
         retry_btn.setAutoDefault(False)
         retry_btn.clicked.connect(
-            lambda _checked=False, t=take_id, b=retry_btn: self._retry_failed_take(t, b)
+            lambda _checked=False, t=take_id, b=retry_btn, r=retranscribe: (
+                self._retry_failed_take(t, b, r)
+            )
         )
         header.addWidget(retry_btn)
         delete_btn = QPushButton("Delete…")
         delete_btn.setProperty("destructive", True)
         # Named per row, like a transcript row's buttons (see _history_row).
-        delete_btn.setAccessibleName(f"Delete the failed recording {which}")
+        noun = "failed recording" if failed else "recording"
+        delete_btn.setAccessibleName(f"Delete the {noun} {which}")
         delete_btn.setToolTip(
-            "Permanently delete this recording's audio. It can no longer be retried."
+            "Permanently delete this recording's audio. It can no longer be played "
+            "or transcribed again."
         )
-        delete_btn.clicked.connect(lambda _checked=False, e=entry: self._delete_failed_take(e))
+        delete_btn.clicked.connect(lambda _checked=False, e=entry: self._delete_recording(e))
         header.addWidget(delete_btn)
         rv.addLayout(header)
-        self._retry_buttons.append((retry_btn, delete_btn, take_id, which))
-        self._label_retry_button(retry_btn, delete_btn, take_id, which)
+        if retranscribe:
+            name = f"Transcribe the recording {which} again"
+        else:
+            name = f"Retry the {noun} {which}"
+        self._retry_buttons.append((retry_btn, delete_btn, take_id, name, retranscribe))
+        self._label_retry_button(retry_btn, delete_btn, take_id, name, retranscribe)
 
-        # Plain text and elastic: an exception message is arbitrary text, and
-        # often carries a path — an unbreakable word that widens the page.
-        error = QLabel(str(entry.get("error") or "") or "No error message was recorded.")
-        error.setTextFormat(Qt.TextFormat.PlainText)
-        error.setWordWrap(True)
-        # Selectable from the keyboard and a Tab stop, like a transcript row's
-        # text (see _history_row): the message is what a bug report or a search
-        # needs, and with the mouse flag alone the keyboard could not select
-        # it and a screen reader could not reach it by Tab — a failed row has
-        # no other text.
-        error.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-            | Qt.TextInteractionFlag.TextSelectableByKeyboard
-        )
-        error.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        elastic_label(error)
-        rv.addWidget(error)
+        if detail:
+            # Plain text and elastic: an exception message is arbitrary text,
+            # and often carries a path — an unbreakable word that widens the
+            # page. Selectable from the keyboard and a Tab stop, like a
+            # transcript row's text (see _history_row): the message is what a
+            # bug report or a search needs, and a screen reader must reach it
+            # by Tab — the row has no other text.
+            error = QLabel(detail)
+            error.setTextFormat(Qt.TextFormat.PlainText)
+            error.setWordWrap(True)
+            error.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+                | Qt.TextInteractionFlag.TextSelectableByKeyboard
+            )
+            error.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            elastic_label(error)
+            rv.addWidget(error)
         rv.addWidget(self._hint(describe(entry), elastic=True))
         return row
 
     def _label_retry_button(
-        self, retry_btn: QPushButton, delete_btn: QPushButton, take_id: str, which: str
+        self,
+        retry_btn: QPushButton,
+        delete_btn: QPushButton,
+        take_id: str,
+        name: str,
+        retranscribe: bool = False,
     ) -> None:
-        """Set a failed row's Retry for the app's state: "Retrying…" on the
+        """Set a recording's Retry (or Transcribe again, on one that has a
+        transcript) for the app's state: "Retrying…" / "Transcribing…" on the
         take being transcribed again, disabled with the reason while anything
         else records or transcribes (App refuses a retry then), enabled from
-        idle. Delete… is off only on the take being retried."""
+        idle. Delete… is off only on the take being transcribed again."""
         retrying = take_id and getattr(self.app, "retrying_take", None) == take_id
         idle = getattr(self.app, "state", "idle") == "idle"
-        retry_btn.setAccessibleName(f"Retry the failed recording {which}")
+        label, busy = (
+            (_RETRANSCRIBE_LABEL, _RETRANSCRIBING_LABEL)
+            if retranscribe
+            else (_RETRY_LABEL, _RETRYING_LABEL)
+        )
+        retry_btn.setAccessibleName(name)
         delete_btn.setEnabled(not retrying)
         if retrying:
-            retry_btn.setText(_RETRYING_LABEL)
+            retry_btn.setText(busy)
             retry_btn.setEnabled(False)
             retry_btn.setToolTip("This recording is being transcribed again.")
         elif not idle:
-            retry_btn.setText(_RETRY_LABEL)
+            retry_btn.setText(label)
             retry_btn.setEnabled(False)
             retry_btn.setToolTip(
                 "Available once the current recording or transcription is finished."
             )
         else:
-            retry_btn.setText(_RETRY_LABEL)
+            retry_btn.setText(label)
             retry_btn.setEnabled(True)
             retry_btn.setToolTip(
                 "Transcribe this recording again with the current engine settings. "
-                "The transcript is added to the history at the time it was "
-                "recorded — nothing is inserted at the cursor."
+                + (
+                    "The new transcript replaces the one in the history"
+                    if retranscribe
+                    else "The transcript is added to the history at the time it was "
+                    "recorded"
+                )
+                + " — nothing is inserted at the cursor."
             )
 
     def _sync_retry_buttons(self) -> None:
-        """Relabel every rendered failed row's buttons for the app's state."""
-        for retry_btn, delete_btn, take_id, which in list(self._retry_buttons):
+        """Relabel every rendered recording's Retry / Transcribe again and
+        Delete… for the app's state."""
+        for retry_btn, delete_btn, take_id, name, retranscribe in list(self._retry_buttons):
             try:
-                self._label_retry_button(retry_btn, delete_btn, take_id, which)
+                self._label_retry_button(retry_btn, delete_btn, take_id, name, retranscribe)
             except RuntimeError:
                 pass  # a row deleted since the last render
 
-    def _retry_failed_take(self, take_id: str, button: QPushButton) -> None:
-        """Retry: ask App to transcribe the kept audio again. The button says
-        so at once — App only picks the event up on its next poll, and a
-        second click in between would queue a second retry."""
-        button.setText(_RETRYING_LABEL)
+    def _retry_failed_take(
+        self, take_id: str, button: QPushButton, retranscribe: bool = False
+    ) -> None:
+        """Retry / Transcribe again: ask App to transcribe the kept audio
+        again. The button says so at once — App only picks the event up on
+        its next poll, and a second click in between would queue a second
+        retry."""
+        button.setText(_RETRANSCRIBING_LABEL if retranscribe else _RETRYING_LABEL)
         button.setEnabled(False)
         self.app.post("retry_take", take_id)
 
-    def _render_unreadable_history(self, problem: Exception, *, failed: bool = False) -> None:
+    # -------------------------------------------------- kept-recording playback
+
+    def _play_button(self, take_id: str, which: str, detail: str) -> QPushButton:
+        """A row's Play button for its kept recording — "Stop" while that one
+        plays (`_toggle_playback`). `detail` (`failed_takes_text.describe`)
+        goes into its tooltip."""
+        button = QPushButton(_PLAY_LABEL)
+        button.setAutoDefault(False)
+        button.clicked.connect(lambda _checked=False, t=take_id: self._toggle_playback(t))
+        self._play_buttons.append((button, take_id, which, detail))
+        self._label_play_button(button, take_id, which, detail)
+        return button
+
+    def _label_play_button(self, button: QPushButton, take_id: str, which: str, detail: str) -> None:
+        playing = bool(take_id) and take_id == self._playing_take
+        recording = getattr(self.app, "state", "idle") == "recording"
+        available = getattr(self.app, "player", None) is not None
+        button.setText(_STOP_PLAY_LABEL if playing else _PLAY_LABEL)
+        button.setAccessibleName(
+            f"Stop playing the recording {which}" if playing else f"Play the recording {which}"
+        )
+        button.setEnabled(available and (playing or not recording))
+        if not available:
+            button.setToolTip("Playback is not available.")
+        elif playing:
+            button.setToolTip("Stop playing this recording.")
+        elif recording:
+            button.setToolTip("Available once the recording is finished.")
+        else:
+            button.setToolTip(f"Play this recording on the default output device. {detail}")
+
+    def _sync_play_buttons(self) -> None:
+        """Relabel every rendered Play button for what plays and the app's state."""
+        for button, take_id, which, detail in list(self._play_buttons):
+            try:
+                self._label_play_button(button, take_id, which, detail)
+            except RuntimeError:
+                pass  # a row deleted since the last render
+
+    def _toggle_playback(self, take_id: str) -> None:
+        """Play a kept recording, or stop it when it is the one playing.
+        Starting one stops another; a recording that is gone is reported by
+        the player (`playback.Player`), which never raises here."""
+        player = getattr(self.app, "player", None)
+        if player is None:
+            return
+        if take_id == self._playing_take:
+            self._stop_playback()
+            return
+        path = None
+        store = getattr(self.app, "failed_takes", None)
+        if store is not None:
+            try:
+                path = store.wav_path(take_id)
+            except Exception:
+                log.exception("could not look up the kept recording %s", take_id)
+        try:
+            player.play(path, lambda t=take_id: self._playback_ended(t))
+        except Exception:
+            log.exception("could not start playing the kept recording %s", take_id)
+            return
+        self._playing_take = take_id
+        self._sync_play_buttons()
+
+    def _playback_ended(self, take_id: str) -> None:
+        """The player's end handler (main thread): the row's button reads
+        Play again. Ignored for a playback another one replaced."""
+        if take_id != self._playing_take:
+            return
+        self._playing_take = None
+        self._sync_play_buttons()
+
+    def _stop_playback(self, take_id: str | None = None) -> None:
+        """Stop the recording this window plays — any, or only `take_id`."""
+        playing = getattr(self, "_playing_take", None)
+        if playing is None or (take_id is not None and take_id != playing):
+            return
+        player = getattr(self.app, "player", None)
+        if player is not None:
+            try:
+                player.stop()
+            except Exception:
+                log.exception("could not stop the playback")
+        self._playback_ended(playing)
+
+    def _render_unreadable_history(self, problem: Exception, *, recordings: bool = False) -> None:
         """The History page for a history file that could not be read.
 
         The page used to show "No transcripts yet — the text of your next
@@ -6534,8 +6736,8 @@ class SettingsWindow(QDialog):
         keystroke in the search field above — a second line here would double
         a log that is already one entry per re-render.
 
-        `failed`: failed recordings kept for a retry are listed below the note
-        (they live in their own store, #363), so the note must not claim that
+        `recordings`: the kept recordings are listed below the note (they live
+        in their own store, #363, #506), so the note must not claim that
         nothing is listed.
         """
         self._set_history_export([], self.history_filter_edit.text().strip())
@@ -6550,8 +6752,8 @@ class SettingsWindow(QDialog):
         # user cannot select is a path they cannot paste into the file manager.
         listed = (
             "No transcript is listed and none is stored until it can be read again "
-            "(the failed recordings below are kept separately)"
-            if failed
+            "(the recordings below are kept separately)"
+            if recordings
             else "Nothing is listed and nothing is stored until it can be read again"
         )
         self._history_layout.insertWidget(0, self._hint(
@@ -6598,17 +6800,40 @@ class SettingsWindow(QDialog):
         copy_btn.setAccessibleName(f"Copy the transcript {which}")
         copy_btn.clicked.connect(lambda _checked=False, t=text, b=copy_btn: self._copy_history(t, b))
         header.addWidget(copy_btn)
+        # The take's recording, while it is kept (#506): play it, or have it
+        # transcribed again — the new transcript replaces this one.
+        recording = entry.get("recording")
+        take_id = str(recording.get("id", "")) if isinstance(recording, dict) else ""
+        retranscribe_btn = None
+        if take_id:
+            from .failed_takes_text import describe
+
+            header.addWidget(self._play_button(take_id, which, describe(recording)))
+            retranscribe_btn = QPushButton(_RETRANSCRIBE_LABEL)
+            retranscribe_btn.setAutoDefault(False)
+            retranscribe_btn.clicked.connect(
+                lambda _checked=False, t=take_id, b=retranscribe_btn: (
+                    self._retry_failed_take(t, b, True)
+                )
+            )
+            header.addWidget(retranscribe_btn)
         delete_btn = QPushButton("Delete…")
         delete_btn.setProperty("destructive", True)
         delete_btn.setAccessibleName(f"Delete the transcript {which}")
         delete_btn.setToolTip(
-            "Permanently delete this one transcript. The rest of the history is kept."
+            "Permanently delete this one transcript"
+            + (" and its recording" if take_id else "")
+            + ". The rest of the history is kept."
         )
         delete_btn.clicked.connect(
             lambda _checked=False, e=entry: self._delete_history_entry(e)
         )
         header.addWidget(delete_btn)
         rv.addLayout(header)
+        if retranscribe_btn is not None:
+            name = f"Transcribe the recording of the transcript {which} again"
+            self._retry_buttons.append((retranscribe_btn, delete_btn, take_id, name, True))
+            self._label_retry_button(retranscribe_btn, delete_btn, take_id, name, True)
 
         from .history import preview_text
 
@@ -6950,6 +7175,11 @@ class SettingsWindow(QDialog):
         A delete that matched nothing (the entry was trimmed away by a
         recording made while this page sat open) must not look like it worked:
         the list is re-rendered either way and says so.
+
+        A transcript whose recording is still kept (#506) loses it too — the
+        question says so. The recording goes first, for the reason "Clear
+        history…" removes the takes first: a retry running now checks its
+        take right before and after storing its transcript.
         """
         from .history import HistoryUnavailable
 
@@ -6957,10 +7187,13 @@ class SettingsWindow(QDialog):
         preview = text.replace("\n", " ")
         if len(preview) > 80:
             preview = preview[:80].rstrip() + "…"
+        recording = entry.get("recording")
+        take_id = recording.get("id") if isinstance(recording, dict) else None
         confirm = QMessageBox.question(
             self, APP_NAME,
             f"Delete this transcript?\n\n{preview}\n\n"
-            "The history keeps no other copy, so this cannot be undone.",
+            + ("Its recording is deleted as well. " if take_id else "")
+            + "The history keeps no other copy, so this cannot be undone.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -6969,6 +7202,14 @@ class SettingsWindow(QDialog):
         removed = False
         unreadable = False
         failed = False
+        audio_kept = False
+        if take_id:
+            self._stop_playback(take_id)
+            try:
+                self.app.failed_takes.remove(take_id)
+            except Exception:
+                log.exception("could not delete the recording of the transcript")
+                audio_kept = True
         try:
             removed = self.app.history.remove(text, entry.get("time"))
         except HistoryUnavailable:
@@ -7001,11 +7242,18 @@ class SettingsWindow(QDialog):
                 self, APP_NAME,
                 "That transcript is no longer in the history — the list has been refreshed.",
             )
+        if audio_kept:
+            QMessageBox.warning(
+                self, APP_NAME,
+                "The recording of that transcript could not be deleted — its file could "
+                "not be removed. See the log file.",
+            )
 
-    def _delete_failed_take(self, entry: dict) -> None:
-        """Delete one failed take's kept audio, confirmed like a transcript's
-        Delete…: it is the only copy of what was said. A delete that failed
-        or found nothing is said, never left to look like it worked."""
+    def _delete_recording(self, entry: dict) -> None:
+        """Delete one kept recording that has no transcript listed, confirmed
+        like a transcript's Delete…: its audio is the only copy of what was
+        said. A delete that failed or found nothing is said, never left to
+        look like it worked."""
         from .failed_takes_text import delete_prompt
 
         confirm = QMessageBox.question(
@@ -7017,6 +7265,7 @@ class SettingsWindow(QDialog):
         if confirm != QMessageBox.StandardButton.Yes:
             return
         removed = failed = False
+        self._stop_playback(entry.get("id"))
         try:
             removed = self.app.failed_takes.remove(entry.get("id"))
         except Exception:
@@ -7046,22 +7295,23 @@ class SettingsWindow(QDialog):
             # delete" is not an answer this may give — and clearing is exactly
             # what repairs such a file (see _render_unreadable_history).
             count = None
-        failed = len(self._failed_take_entries())
-        if count == 0 and not failed:
+        recordings = len(self._recording_entries())
+        if count == 0 and not recordings:
             return
         # The count is the whole history, read from the file — not the rows on
         # screen, which a search term may have narrowed (clear_prompt says so).
         filtered = bool(self.history_filter_edit.text().strip())
         confirm = QMessageBox.question(
             self, APP_NAME,
-            clear_prompt(count, filtered, failed=failed),
+            clear_prompt(count, filtered, recordings=recordings),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
         cleared = takes_cleared = True
-        # The failed takes first, and whatever the listing above said: one
+        self._stop_playback()
+        # The kept recordings first, and whatever the listing above said: one
         # that could not be listed (and so was not counted) still holds audio,
         # and "Clear" promises it is gone. First, because a retry running now
         # checks its take right before and after storing its transcript —
@@ -7072,7 +7322,7 @@ class SettingsWindow(QDialog):
             try:
                 store.clear()
             except Exception:
-                log.exception("could not delete the recordings kept for a retry")
+                log.exception("could not delete the kept recordings")
                 takes_cleared = False
         if count != 0:
             try:
@@ -7091,7 +7341,7 @@ class SettingsWindow(QDialog):
         if not takes_cleared:
             QMessageBox.warning(
                 self, APP_NAME,
-                "Not every failed recording could be deleted — some of their audio "
+                "Not every kept recording could be deleted — some of their audio "
                 "is still kept. See the log file.",
             )
 
@@ -7540,6 +7790,8 @@ class SettingsWindow(QDialog):
             "history_enabled": self.chk_history_enabled.isChecked(),
             "history_max": int(self.history_max_spin.value()),
             "history_days": int(self.history_days_spin.value()),
+            "recording_retention_days": int(self.recording_days_spin.value()),
+            "transcription_auto_retry": self.chk_auto_retry.isChecked(),
             "update_check_on_start": self.chk_update_on_start.isChecked(),
             "include_prereleases": self.chk_prereleases.isChecked(),
             "insecure_ssl": self.chk_insecure_ssl.isChecked(),

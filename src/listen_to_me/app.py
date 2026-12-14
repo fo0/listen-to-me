@@ -83,6 +83,7 @@ from .hotkeys import Hotkeys
 from .injector import Injector, ModifierHeldError, sanitize_typed_text
 from .integrations import MuteIntegrations
 from .livetype import LiveTyper
+from .playback import EVENT as PLAYBACK_DONE, Player
 from .system_audio import resolve_loopback_device, system_audio_help
 from .transcriber import _PREVIEW_WINDOW_SECONDS, create_transcriber
 
@@ -915,7 +916,7 @@ def withheld_message(kept: bool, *, done: bool, history_enabled: bool = True) ->
     return "Transcript not inserted, as requested — the history is off, so it was discarded."
 
 
-def quit_question(state: str, retrying: bool = False) -> str | None:
+def quit_question(state: str, retrying: bool = False, kept: bool = False) -> str | None:
     """What to ask before Quit from a menu ends the app, or None when nothing
     would be lost.
 
@@ -924,6 +925,12 @@ def quit_question(state: str, retrying: bool = False) -> str | None:
     killed mid-decode — its text never reaches the cursor, the clipboard or
     the history. "Quit" sits at the bottom of both menus, right under the
     entries used during a take, so one slip used to cost the dictation.
+
+    `kept`: the history is on, so the take's recording was written to disk
+    before its transcription started (failed_takes_flow.KeptTake, #506) — a
+    quit costs the insertion, not the words: the next start lists the take
+    in Settings → History as a failed row to retry. Still asked, since the
+    text will not reach the cursor.
 
     A `retrying` transcription is the exception: it reads a recording kept on
     disk (failed_takes.py), which stays there for the next Retry whether or
@@ -936,12 +943,39 @@ def quit_question(state: str, retrying: bool = False) -> str | None:
             "A recording is still running. If you quit now, what was recorded so far "
             "is lost."
         )
+    if state == STATE_PROCESSING and kept:
+        return (
+            "A recording is still being transcribed. If you quit now, its text is not "
+            "inserted — the recording stays in Settings → History as a failed row, "
+            "so you can retry it there."
+        )
     if state == STATE_PROCESSING:
         return (
             "A recording is still being transcribed. If you quit now, its text is lost — "
             "it is neither inserted nor kept in the history."
         )
     return None
+
+
+def _history_on(app) -> bool:
+    """Whether the history (and with it the recording of every take) is on —
+    False for a stub without a config, as `_request_quit` is borrowed by one."""
+    try:
+        return bool(app.cfg["history_enabled"])
+    except (AttributeError, KeyError, TypeError):
+        return False
+
+
+def _stop_playback(app) -> None:
+    """Stop a kept recording playing from Settings → History, if one is.
+    getattr: `App._set_state` is borrowed by stubs that predate the player."""
+    player = getattr(app, "player", None)
+    if player is None:
+        return
+    try:
+        player.stop()
+    except Exception:
+        log.exception("could not stop the playback")
 
 
 def assistant_failure_message(exc: BaseException, inserted: bool = True) -> str:
@@ -1090,6 +1124,9 @@ class App:
         # The id of the kept take being transcribed again, or None — read by
         # the History page to label that row's button (see _retry_take).
         self.retrying_take: str | None = None
+        # Plays a kept recording from Settings → History (#506). Its end comes
+        # back as a PLAYBACK_DONE event; a recording starting stops it.
+        self.player = Player(self.post, lambda message: self.notify(message, force=True))
         # Both listeners name their source in the payload — the handler could
         # default a missing one to the microphone, but an event that says which
         # source it belongs to is what keeps a system-audio press from ever
@@ -1612,6 +1649,10 @@ class App:
             self._set_state(STATE_IDLE)
         elif kind == "retry_take":
             self._retry_take(payload)
+        elif kind == PLAYBACK_DONE:
+            player = getattr(self, "player", None)  # stubs borrow _handle too
+            if player is not None:
+                player.finished(payload)
         elif kind == "notify":
             message, force = payload if isinstance(payload, tuple) else (payload, False)
             self.tray.notify(str(message), force=bool(force))
@@ -2810,6 +2851,10 @@ class App:
         self._clock_seconds = -1
         if state == STATE_PROCESSING and previous != STATE_PROCESSING:
             self._processing_started = time.monotonic()
+        if state == STATE_RECORDING and previous != STATE_RECORDING:
+            # A kept recording playing from Settings → History would be heard
+            # by the microphone and recorded by a system-audio take.
+            _stop_playback(self)
         # Mute configured apps (Discord, …) for exactly the duration of the
         # recording. Deactivation on any exit from RECORDING (finish, cancel,
         # too-short, auto-stop) happens here — always before _process pastes,
@@ -3421,7 +3466,9 @@ class App:
         """
         if self._quitting or self._quit_asking:
             return
-        question = quit_question(self.state, bool(getattr(self, "retrying_take", None)))
+        question = quit_question(
+            self.state, bool(getattr(self, "retrying_take", None)), kept=_history_on(self)
+        )
         if question is not None:
             self._quit_asking = True
             try:

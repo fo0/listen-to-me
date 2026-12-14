@@ -3,9 +3,11 @@
 `failed_takes` stores the audio of every finished take (since #506, not only
 of the failed ones); this module words it — the notifications
 the worker (`failed_takes_flow`) and `App._retry_take` send (`KEPT_NOTE`,
-`with_note`, the `RETRY_*` sentences), the hint line under a failed row on the History page
-(`describe`), the question its Delete… asks (`delete_prompt`) — and merges the
-failed takes into the transcript list that page renders (`merge_newest_first`).
+`with_note`, the `RETRY_*` sentences), the hint line under a recording's row on the History
+page (`describe`), the question its Delete… asks (`delete_prompt`), what a
+recording without a transcript says it is (`row_status`) — and joins the kept
+recordings to their transcripts (`join_recordings`) and merges the rest into
+the transcript list that page renders (`merge_newest_first`).
 
 Qt-free and stdlib-only, so every sentence is checked headless (selftest
 "failed takes are kept for a retry").
@@ -17,13 +19,13 @@ import math
 import time
 
 from .choices import source_label
+from .history import same_time
 
 # How long `failed_takes.FailedTakes` keeps a recording: the
 # "recording_retention_days" setting, held to this range (#506).
 MIN_RETENTION_DAYS = 1
 MAX_RETENTION_DAYS = 7
 DEFAULT_RETENTION_DAYS = 1
-RETENTION_DAYS = DEFAULT_RETENTION_DAYS  # the name older callers import
 
 # What a take's "status" can be (`failed_takes.FailedTakes`): written as
 # "pending" before the transcription starts, then settled.
@@ -119,25 +121,122 @@ def _what(entry: dict) -> str:
 
 
 def describe(entry: dict) -> str:
-    """The hint line under a failed row: "Microphone · 0:42 · kept until 2026-11-03".
+    """The hint line under a recording's row: "Microphone · 0:42 · kept until 2026-11-03".
 
     The date is the one thing on the row that is a deadline — after it the
-    recording is purged and there is nothing left to retry."""
+    recording is purged and there is nothing left to play or retry."""
     until = _local(entry.get("expires"), "%Y-%m-%d")
     return f"{_what(entry)} · kept until {until}" if until else _what(entry)
 
 
 def delete_prompt(entry: dict) -> str:
-    """The question Delete… on a failed row asks. It names what is lost: the
-    audio is the only copy of what was said, and no transcript of it exists."""
+    """The question Delete… on a recording's own row asks — one the history
+    holds no transcript of. It names what is lost: the audio is the only copy
+    of what was said. "Failed" only for a take whose transcription failed —
+    an "ok" or "empty" one is no failure."""
     what = _what(entry)
     stamp = _local(entry.get("time"), "%Y-%m-%d %H:%M")
     if stamp:
         what += f", recorded {stamp}"
-    return (
-        f"Delete this failed recording?\n\n{what}\n\n"
-        "Its audio is deleted, so it can no longer be retried. This cannot be undone."
+    failed = known_status(entry.get("status")) == STATUS_FAILED
+    head = "Delete this failed recording?" if failed else (
+        "Delete this recording?"
     )
+    return (
+        f"{head}\n\n{what}\n\n"
+        "Its audio is deleted, so it can no longer be played or transcribed again. "
+        "This cannot be undone."
+    )
+
+
+# What the History page's row of a recording without a transcript says it is
+# (`row_status`), and the line under it when the take stored no error.
+ROW_FAILED = "Transcription failed"
+ROW_EMPTY = "No speech recognized"
+ROW_TRANSCRIBING = "Transcribing…"
+ROW_NO_TRANSCRIPT = "Recording — its transcript is not in the history"
+NO_ERROR_RECORDED = "No error message was recorded."
+UNFINISHED_ERROR = "The transcription did not finish."
+
+
+def row_status(entry: dict, transcribing: bool = False) -> tuple[str, str, str]:
+    """``(status text, its role, the line under it)`` for the History row of
+    a kept recording that has no transcript in the history (#506).
+
+    `transcribing`: this is the take the app is transcribing right now — the
+    newest "pending" one while the app is processing. Any other "pending"
+    take never finished (a crash, a hang, or a quit the next start has not
+    marked yet), and is offered for a retry like a failed one. An "ok" take
+    whose transcript is gone (deleted, trimmed, or the history cleared) is
+    named as a recording, never as a failure. The role is the QLabel "role"
+    property: "error" only where something went wrong."""
+    status = known_status(entry.get("status"))
+    error = str(entry.get("error") or "")
+    if status == STATUS_OK:
+        return ROW_NO_TRANSCRIPT, "hint", ""
+    if status == STATUS_EMPTY:
+        return ROW_EMPTY, "hint", error
+    if status == STATUS_PENDING:
+        if transcribing:
+            return ROW_TRANSCRIBING, "hint", ""
+        return ROW_FAILED, "error", error or UNFINISHED_ERROR
+    return ROW_FAILED, "error", error or NO_ERROR_RECORDED
+
+
+def _time_key(value) -> int | None:
+    """The millisecond a timestamp falls into — the bucket `join_recordings`
+    looks a transcript's recording up in — or None for one that is no number."""
+    try:
+        when = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(when) or abs(when) > 1e15:
+        return None
+    return math.floor(when * 1000.0)
+
+
+def join_recordings(transcripts: list[dict], takes: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Pair each transcript with its kept recording (#506): ``(transcripts,
+    recordings without one)``.
+
+    A fresh take's transcript is stored under the take's own time, and a
+    retried one replaces it at that time (`failed_takes_flow`), so equal
+    times (`history.same_time`) are the join. A joined transcript comes back
+    as a copy carrying the take under "recording"; the rest unchanged and in
+    their order. A take joins at most one transcript. Bucketed by the
+    millisecond, with its neighbours checked for a pair that straddles one:
+    the page re-renders on every keystroke in its search field, and up to
+    5000 transcripts against 500 takes is too many pairs to compare."""
+    buckets: dict[int, list[dict]] = {}
+    for take in takes:
+        key = _time_key(take.get("time"))
+        if key is not None:
+            buckets.setdefault(key, []).append(take)
+    used: set[str] = set()
+    joined: list[dict] = []
+    for entry in transcripts:
+        key = _time_key(entry.get("time"))
+        match = None
+        if key is not None and buckets:
+            candidates = (
+                take
+                for near in (key, key - 1, key + 1)
+                for take in buckets.get(near, ())
+            )
+            match = next(
+                (
+                    take for take in candidates
+                    if take.get("id") not in used
+                    and same_time(entry.get("time"), take.get("time"))
+                ),
+                None,
+            )
+        if match is None:
+            joined.append(entry)
+        else:
+            used.add(match.get("id"))
+            joined.append({**entry, "recording": match})
+    return joined, [take for take in takes if take.get("id") not in used]
 
 
 def _when(entry: dict) -> float:
@@ -149,14 +248,15 @@ def _when(entry: dict) -> float:
 
 
 def merge_newest_first(transcripts: list[dict], failed: list[dict]) -> list[dict]:
-    """The History page's one list: the `failed` takes merged into
+    """The History page's one list: the `failed` takes — every recording
+    without a transcript, since #506 — merged into
     `transcripts` (newest first, as `TranscriptHistory.entries()` returns it).
 
     A merge rather than one sort over both: the transcripts keep exactly the
     order the store hands them over in, so a hand-edited or out-of-range
     timestamp — which a sort would move — changes nothing about the rows the
-    page has always shown. A failed take goes in front of the first
-    transcript that is older than it.
+    page has always shown. A take goes in front of the first transcript that
+    is older than it.
     """
     pending = sorted(failed, key=_when, reverse=True)
     merged: list[dict] = []

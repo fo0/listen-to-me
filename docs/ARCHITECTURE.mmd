@@ -53,7 +53,7 @@ flowchart TD
 
     subgraph "Persistence"
         History[("history.json — text only")]:::database
-        FailedTakes[("failed-takes/ (machine-local) — audio of failed takes, 7 days, for a retry")]:::database
+        FailedTakes[("failed-takes/ (machine-local) — audio of every take, 1–7 days, to play and transcribe again")]:::database
         Autostart["autostart — start with OS"]:::infra
         Updater("Updater — GitHub Releases"):::backend
     end
@@ -172,8 +172,8 @@ flowchart TD
     Progress -->|"post progress (%)"| Events
     Updater -->|"post progress (%)"| Events
     App -->|"record text"| History
-    App -->|"keep a failed take / retry it / hourly purge (failed_takes_flow)"| FailedTakes
-    Settings -->|"History page: list, Retry, Delete…"| FailedTakes
+    App -->|"keep every take / retry it / hourly purge (failed_takes_flow)"| FailedTakes
+    Settings -->|"History page: join to transcripts, Play (playback.py), Retry / Transcribe again, Delete…"| FailedTakes
     App --> Autostart
 
     Selftest -->|"roundtrip, defaults, corrupt-section recovery, clamping"| Config
