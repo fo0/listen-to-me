@@ -74,6 +74,7 @@ class AutoUpdater:
         self._failures = 0
         self._checking = False
         self._downloading = False
+        self._reverifying = False  # the ready file is hashed again before the swap
         self._candidate = None  # Release waiting for the download to start
         self._ready = None  # (Release, Path): verified, waiting for idle
         self._skipped: set[str] = set()  # tags that failed in this session
@@ -137,10 +138,10 @@ class AutoUpdater:
             if not getattr(self.app, "_progress_active", False):
                 self._start_download(self._candidate)
                 self._candidate = None
-        if self._ready is not None:
+        if self._ready is not None and not self._reverifying:
             blocker = self._idle_blocker(now_mono)
             if blocker is None:
-                self._apply()
+                self._start_reverify()
 
     def _window_open(self) -> bool:
         app = self.app
@@ -193,6 +194,13 @@ class AutoUpdater:
         ).start()
 
     def _check_worker(self, include_prerelease: bool) -> None:
+        from . import netutil
+
+        # Whether this response was TLS-authenticated: read on both sides of
+        # the request, because insecure_ssl switched off while it was in flight
+        # must not turn an unauthenticated release list (URL and digest) into
+        # an automatic install — _on_checked only sees the setting as it is now.
+        authenticated = netutil.verify()
         try:
             from . import updater
 
@@ -200,12 +208,13 @@ class AutoUpdater:
                 include_prerelease=include_prerelease
             )
         except Exception as exc:
-            from . import netutil
-
             log.info("automatic update check failed: %s", netutil.describe_error(exc))
             self.app.post(EVENT, ("check_failed",))
             return
-        self.app.post(EVENT, ("checked", releases, time.strftime("%H:%M"), complete))
+        authenticated = authenticated and netutil.verify()
+        self.app.post(
+            EVENT, ("checked", releases, time.strftime("%H:%M"), complete, authenticated)
+        )
 
     # ------------------------------------------------------------- download
 
@@ -239,6 +248,32 @@ class AutoUpdater:
             return
         self.app.post(EVENT, ("downloaded", release, dest))
 
+    def _start_reverify(self) -> None:
+        """Hash the waiting download again right before the swap.
+
+        The manual install swaps within moments of its check; this file can
+        sit next to the exe for hours waiting for idle, so the check is
+        repeated at the moment it would count — on a worker, a ~200 MB hash
+        must not block the UI."""
+        release, path = self._ready
+        self._reverifying = True
+        threading.Thread(
+            target=self._reverify_worker,
+            args=(release, path),
+            name="update-auto-reverify",
+            daemon=True,
+        ).start()
+
+    def _reverify_worker(self, release, path) -> None:
+        from . import netutil, updater
+
+        try:
+            updater.verify_download(path, release.asset_size, release.asset_digest)
+        except Exception as exc:
+            self.app.post(EVENT, ("reverify_failed", release, path, netutil.describe_error(exc)))
+            return
+        self.app.post(EVENT, ("reverified", release, path))
+
     # ------------------------------------------------------- worker events
 
     def handle(self, payload) -> None:
@@ -250,8 +285,8 @@ class AutoUpdater:
         elif kind == "checked":
             self._checking = False
             self._failures = 0
-            _, releases, checked_at, complete = payload
-            self._on_checked(releases, checked_at, bool(complete))
+            _, releases, checked_at, complete, authenticated = payload
+            self._on_checked(releases, checked_at, bool(complete), authenticated is True)
         elif kind == "download_failed":
             self._downloading = False
             _, release, message, lasting = payload
@@ -269,8 +304,32 @@ class AutoUpdater:
             _, release, path = payload
             log.info("automatic update: %s downloaded and verified", release.tag)
             self._ready = (release, path)
+        elif kind in ("reverified", "reverify_failed"):
+            self._reverifying = False
+            release, path = payload[1], payload[2]
+            if self._ready is None or self._ready[1] != path:
+                _discard(path)  # dropped (switched off) while it was hashed
+                return
+            if kind == "reverify_failed":
+                # The file changed on disk since its first check — not the
+                # release's fault, so only this session skips the tag.
+                self._ready = None
+                _discard(path)
+                self._skipped.add(release.tag)
+                log.warning("automatic update to %s failed: %s", release.tag, payload[3])
+                self.app.notify(
+                    f"Automatic update to {release.tag} failed: {payload[3]} — open "
+                    "Updates to install it.",
+                    force=True,
+                )
+            elif self._idle_blocker(time.monotonic()) is None:
+                self._apply()
+            # Otherwise the app stopped being idle while the file was hashed:
+            # it stays ready and is checked again before the next try.
 
-    def _on_checked(self, releases, checked_at: str, complete: bool) -> None:
+    def _on_checked(
+        self, releases, checked_at: str, complete: bool, authenticated: bool = False
+    ) -> None:
         from . import netutil
         from .updater import current_version
 
@@ -278,7 +337,7 @@ class AutoUpdater:
         offered = getattr(self.app, "available_update", None)
         attempt = rules.load_attempt(self._state_path)
         candidate = rules.auto_candidate(releases, current_version(), attempt, self._skipped)
-        if candidate is not None and not netutil.verify():
+        if candidate is not None and not (authenticated and netutil.verify()):
             # ADR-0006 lets the update path run unauthenticated only on a
             # click past the install dialog's warning — never automatically.
             log.info("automatic update of %s skipped: insecure_ssl is on", candidate.tag)

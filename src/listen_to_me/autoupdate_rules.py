@@ -106,14 +106,23 @@ def idle_blocker(
 
 def verifiable(release) -> bool:
     """Whether a download of `release` can be checked before it is swapped in:
-    an asset URL, its size and a sha256 digest. A release without them is
+    an .exe asset URL, its size and a sha256 digest. A release without them is
     never installed automatically — the manual install stays available."""
     try:
         size = int(getattr(release, "asset_size", 0) or 0)
     except (TypeError, ValueError):
         size = 0
     digest = str(getattr(release, "asset_digest", "") or "")
-    return bool(getattr(release, "asset_url", None)) and size > 0 and bool(_SHA256.match(digest))
+    # updater._pick_asset falls back to the first asset when a release has no
+    # .exe; swapping that in unattended would leave a program file that cannot
+    # start, so only an .exe asset is installed without a click.
+    name = str(getattr(release, "asset_name", "") or "").lower()
+    return (
+        bool(getattr(release, "asset_url", None))
+        and name.endswith(".exe")
+        and size > 0
+        and bool(_SHA256.match(digest))
+    )
 
 
 def blocked_by_attempt(tag: str, attempt: dict | None, current: tuple[int, ...]) -> bool:

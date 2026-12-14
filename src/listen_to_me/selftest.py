@@ -7540,16 +7540,16 @@ def _auto_update_rules():
     # --- which release ----------------------------------------------------------
     digest = "sha256:" + "ab" * 32
 
-    def mk(tag, pre=False, size=1000, dig=digest, url="https://github.com/x/a.exe"):
+    def mk(tag, pre=False, size=1000, dig=digest, url="https://github.com/x/a.exe", name="a.exe"):
         return updater.Release(
             tag=tag, name=tag, body="", published_at="", html_url="", prerelease=pre,
-            asset_url=url, asset_name="a.exe", asset_size=size, asset_digest=dig,
+            asset_url=url, asset_name=name, asset_size=size, asset_digest=dig,
         )
 
     cur = (2026, 12, 1)
     assert rules.verifiable(mk("v1"))
     for bad in (dict(size=None), dict(size=0), dict(dig=None), dict(dig="md5:abc"),
-                dict(dig="sha256:xyz"), dict(url=None)):
+                dict(dig="sha256:xyz"), dict(url=None), dict(name="a.zip"), dict(name=None)):
         assert not rules.verifiable(mk("v1", **bad)), bad
     stable, beta = mk("v2026.12.5"), mk("v2026.12.9", pre=True)
     assert rules.auto_candidate([beta, stable, mk("v2026.11.1")], cur, {}) is stable
@@ -7727,7 +7727,8 @@ def _auto_update_cycle():
             tick(u)
             u._idle_since = time.monotonic() - rules.IDLE_QUIET_S - 1
             tick(u)
-            assert len(calls["apply"]) == 1 and app.drain() == ["quit"]
+            assert calls["apply"] == [], "the waiting file is hashed again first"
+            assert app.drain() == [autoupdate.EVENT, "quit"] and len(calls["apply"]) == 1
             record = rules.load_attempt(state_path)
             assert record["tag"] == "v2099.1.1" and record["restart_pending"] is True
             tick(u)  # no second check before the interval is up
@@ -7771,6 +7772,42 @@ def _auto_update_cycle():
                 ("Update available: v2099.1.1 — open Updates to review and install.", False)
             ]
             netutil.verify = lambda: True
+
+            # --- insecure_ssl switched off while the check was in flight: the
+            # unauthenticated answer still installs nothing ---------------------
+            state_path.unlink(missing_ok=True)
+
+            def fetch_insecure(**_kw):
+                netutil.verify = lambda: True  # the user saved the switch off meanwhile
+                return [release], True
+
+            netutil.verify = lambda: False
+            updater.fetch_release_history = fetch_insecure
+            app4b = _Stub(cfg)
+            app4b.auto_updater = u4b = autoupdate.AutoUpdater(app4b)
+            tick(u4b)
+            app4b.drain()
+            assert netutil.verify() and u4b._candidate is None and u4b._ready is None
+            updater.fetch_release_history = fetch
+
+            # --- the waiting file changed before the swap: nothing swapped -------
+            app4c = _Stub(cfg)
+            app4c.auto_updater = u4c = autoupdate.AutoUpdater(app4c)
+            tick(u4c)
+            app4c.drain()
+            tick(u4c)
+            app4c.drain()
+            assert u4c._ready is not None
+            calls["verify_error"] = "download failed the sha256 integrity check"
+            u4c._idle_since = time.monotonic() - rules.IDLE_QUIET_S - 1
+            applied = len(calls["apply"])
+            tick(u4c)
+            app4c.drain()
+            assert len(calls["apply"]) == applied and u4c._ready is None
+            assert not (Path(tmp) / "ListenToMe.auto-update.exe").exists()
+            assert app4c.messages[-1][1] is True and "v2099.1.1" in u4c._skipped
+            calls["verify_error"] = None
+            state_path.unlink(missing_ok=True)
 
             # --- a failed verify: surfaced, recorded, not retried -----------------
             calls["verify_error"] = "download failed the sha256 integrity check"

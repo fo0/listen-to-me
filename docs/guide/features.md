@@ -364,8 +364,9 @@ it, the Windows `.exe` build keeps itself current without a click:
 - **What it installs.** Only the newest **stable** release that is newer than
   the running one — never a pre-release (even with **Include pre-releases**
   on, which only lists them), never a downgrade — and only a release whose
-  download size and SHA-256 digest GitHub publishes, so the file can be checked
-  exactly as the manual install checks it. Anything else is announced as
+  `.exe` download size and SHA-256 digest GitHub publishes, so the file can be
+  checked exactly as the manual install checks it — once after the download
+  and again right before it is swapped in. Anything else is announced as
   before ("Update available: … — open Updates to review and install").
 - **When it installs.** The download runs in the background and is not shown
   on the floating icon (that progress ring stays for model downloads and the
