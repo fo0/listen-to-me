@@ -13,6 +13,7 @@ Structured decisions live in `docs/adr/`. Grep there before contradicting one, a
 - **ADR-0007** — PySide6 (Qt 6) is the UI toolkit, and the app's one large dependency. Back-filled 2026-08-17.
 - **ADR-0008** — transcription stays fully local; the network is touched only by the model download, the opt-in assistant and the updater. Back-filled 2026-08-17.
 - **ADR-0009** — system audio is captured through an OS-provided loopback/monitor **input** device, never a WASAPI loopback stream; no candidate = **refuse the take**, never fall back to the default input (that is a microphone). (#191)
+- **ADR-0014** — updates install automatically (`auto_update`, default on) on the frozen Windows build only, only verifiable stable releases, only when `idle_blocker` is clear, **never while `insecure_ssl` is on**; `auto-update.json` is the loop guard — don't retry a tag the running build failed to reach. (#508)
 - **ADR-0010** — the Windows release **builds and ships its own `portaudio.dll`** (WASAPI loopback, pinned by commit SHA), so every output device has a `… [Loopback]` input and no `Stereo Mix` is needed; a source install keeps the wheel's binary. Supersedes ADR-0009 **in part** — only its rejected "ship a newer DLL" alternative; the capture path is unchanged. Cost: that binary answers for _all_ audio in the exe. (#192 decided, #194, #195)
 
 ## Gotchas & Pitfalls

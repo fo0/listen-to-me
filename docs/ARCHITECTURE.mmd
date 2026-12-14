@@ -56,6 +56,8 @@ flowchart TD
         FailedTakes[("failed-takes/ (machine-local) — audio of every take, 1–7 days, to play and transcribe again")]:::database
         Autostart["autostart — start with OS"]:::infra
         Updater("Updater — GitHub Releases"):::backend
+        AutoUpdate("AutoUpdater — checks every 4 h, swap when idle (auto_update)"):::backend
+        AutoUpdateState[("auto-update.json — loop guard + quiet-restart marker")]:::database
     end
 
     subgraph "External"
@@ -166,6 +168,9 @@ flowchart TD
     Updater -->|"verify="| Net
     Assistant -->|"verify="| Net
     App --> Updater
+    App -->|"tick (poll) / auto_update events"| AutoUpdate
+    AutoUpdate -->|"fetch / download / verify / apply_update_windows"| Updater
+    AutoUpdate -->|"attempt record"| AutoUpdateState
     Transcriber -->|"watch download"| Progress
     TranscriberOV -->|"watch download"| Progress
     TranscriberPK -->|"watch download"| Progress
@@ -217,6 +222,7 @@ flowchart TD
     click FailedTakes "src/listen_to_me/failed_takes.py"
     click Autostart "src/listen_to_me/autostart.py"
     click Updater "src/listen_to_me/updater.py"
+    click AutoUpdate "src/listen_to_me/autoupdate.py"
     click Net "src/listen_to_me/netutil.py"
     click CpuInfo "src/listen_to_me/cpuinfo.py"
     click AutoConfig "src/listen_to_me/autoconfig.py"

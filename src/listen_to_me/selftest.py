@@ -7500,6 +7500,402 @@ def _updater_logic():
                 pass
 
 
+def _auto_update_rules():
+    """Automatic updates (#508, ADR-0014): the schedule, the idle rule, which
+    release may be installed without a click, the loop guard and what the
+    relaunch says — every decision autoupdate.py takes, pinned without a
+    network, an exe or a Qt loop."""
+    from listen_to_me import autoupdate_rules as rules
+    from listen_to_me import updater
+    from listen_to_me.config import DEFAULTS
+
+    hour, interval, backoff = 3600, rules.CHECK_INTERVAL_S, rules.FAILURE_BACKOFF_S
+    assert DEFAULTS["auto_update"] is True  # on by default (#508)
+    assert interval == 4 * hour and 3600 / interval * 60 < 60  # far below 60/h
+
+    # --- schedule: wall clock, backoff after failures, no burst --------------
+    now = 1_000_000.0
+    assert rules.next_check_at(0, 0, now) == now  # never checked: due at once
+    assert rules.next_check_at(now, 0, now) == now + interval
+    # A laptop that slept through the due time checks on waking, not one full
+    # interval after it woke.
+    assert rules.next_check_at(now - 10 * hour, 0, now) <= now
+    delays = [rules.next_check_at(now, n, now) - now for n in range(1, 8)]
+    assert delays[0] == backoff and delays == sorted(delays), delays
+    assert max(delays) == interval  # backs off up to the interval, never beyond
+    assert rules.next_check_at(now, 10_000, now) == now + interval  # no overflow
+    # A clock set back a day does not push the next check a day out.
+    assert rules.next_check_at(now + 24 * hour, 0, now) == now + interval
+
+    # --- idle rule ------------------------------------------------------------
+    calm = dict(downloading=False, window_open=False, playing=False, quitting=False)
+    quiet = rules.IDLE_QUIET_S
+    assert rules.idle_blocker("idle", idle_for_s=quiet, **calm) is None
+    assert rules.idle_blocker("idle", idle_for_s=quiet - 1, **calm)  # just ended a take
+    for state in ("recording", "processing"):
+        assert rules.idle_blocker(state, idle_for_s=1e9, **calm), state
+    for fact in calm:
+        assert rules.idle_blocker("idle", idle_for_s=1e9, **{**calm, fact: True}), fact
+
+    # --- which release ----------------------------------------------------------
+    digest = "sha256:" + "ab" * 32
+
+    def mk(tag, pre=False, size=1000, dig=digest, url="https://github.com/x/a.exe", name="a.exe"):
+        return updater.Release(
+            tag=tag, name=tag, body="", published_at="", html_url="", prerelease=pre,
+            asset_url=url, asset_name=name, asset_size=size, asset_digest=dig,
+        )
+
+    cur = (2026, 12, 1)
+    assert rules.verifiable(mk("v1"))
+    for bad in (dict(size=None), dict(size=0), dict(dig=None), dict(dig="md5:abc"),
+                dict(dig="sha256:xyz"), dict(url=None), dict(name="a.zip"), dict(name=None)):
+        assert not rules.verifiable(mk("v1", **bad)), bad
+    stable, beta = mk("v2026.12.5"), mk("v2026.12.9", pre=True)
+    assert rules.auto_candidate([beta, stable, mk("v2026.11.1")], cur, {}) is stable
+    assert rules.auto_candidate([beta], cur, {}) is None  # never a pre-release
+    assert rules.auto_candidate([mk("v2026.11.1")], cur, {}) is None  # never a downgrade
+    assert rules.auto_candidate([mk("v2026.12.1")], cur, {}) is None  # the running build
+    assert rules.auto_candidate([mk("v2026.12.5", dig=None)], cur, {}) is None
+    assert rules.auto_candidate([stable], cur, {}, skipped={"v2026.12.5"}) is None
+
+    # --- loop guard ---------------------------------------------------------------
+    failed = {"tag": "v2026.12.5"}  # tried, and we still run 2026.12.1
+    assert rules.blocked_by_attempt("v2026.12.5", failed, cur)
+    assert rules.blocked_by_attempt("v2026.12.3", failed, cur)
+    assert not rules.blocked_by_attempt("v2026.12.6", failed, cur)  # a newer tag
+    assert not rules.blocked_by_attempt("v2026.12.5", failed, (2026, 12, 5))  # it took
+    assert not rules.blocked_by_attempt("v2026.12.5", {}, cur)
+    assert rules.auto_candidate([stable], cur, failed) is None
+    assert rules.auto_candidate([mk("v2026.12.6"), stable], cur, failed).tag == "v2026.12.6"
+
+    # --- what the relaunch says -------------------------------------------------------
+    pending = {"tag": "v2026.12.5", "at": now, "restart_pending": True}
+    assert rules.restart_notice({**pending, "restart_pending": False}, cur, now) is None
+    assert rules.restart_notice({}, cur, now) is None
+    assert rules.restart_notice(pending, (2026, 12, 5), now + 30) == (
+        "Updated to v2026.12.5.", False, True
+    )
+    message, force, quiet_start = rules.restart_notice(pending, cur, now + 30)
+    assert force and quiet_start and "open Updates" in message  # click → Updates
+    # A stale marker still reports, but no longer keeps a start by hand quiet.
+    assert rules.restart_notice(pending, (2026, 12, 5), now + 2 * hour)[2] is False
+
+    # --- the record survives a round trip, and a broken one is just empty -----
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / rules.STATE_FILE_NAME
+        assert rules.load_attempt(path) == {}
+        assert rules.save_attempt(path, pending) and rules.load_attempt(path) == pending
+        path.write_text("{not json", encoding="utf-8")
+        assert rules.load_attempt(path) == {}
+        path.write_text("[1, 2]", encoding="utf-8")
+        assert rules.load_attempt(path) == {}
+
+
+def _auto_update_cycle():
+    """The automatic update cycle end to end against a stub app: the check, the
+    silent download, the deferral while the app is busy, the swap with the loop
+    guard written first, the quiet relaunch and its notice — plus the fallbacks
+    (insecure_ssl on, a failed verify, a build that cannot self-update) and the
+    config default reaching a config file written before the key existed."""
+    import json
+    import queue
+    import time
+    import types
+
+    from listen_to_me import autoupdate, netutil, updater
+    from listen_to_me import autoupdate_rules as rules
+    from listen_to_me.config import Config
+
+    _ensure_qapp()  # _window_open asks Qt for modal widgets and popups
+    digest = "sha256:" + "cd" * 32
+    release = updater.Release(
+        tag="v2099.1.1", name="", body="", published_at="", html_url="",
+        prerelease=False, asset_url="https://github.com/fo0/x/a.exe", asset_name="a.exe",
+        asset_size=10, asset_digest=digest,
+    )
+
+    class _SyncThread:
+        def __init__(self, target, args=(), name="", daemon=True):
+            self._run = lambda: target(*args)
+
+        def start(self):
+            self._run()
+
+    class _Stub:
+        def __init__(self, cfg):
+            self.cfg = cfg
+            self.state = "idle"
+            self.events: queue.Queue = queue.Queue()
+            self.messages: list = []
+            self.recorded: list = []
+            self.available_update = None
+            self._settings_window = None
+            self._progress_active = False
+            self._quitting = False
+
+        def post(self, kind, payload=None):
+            self.events.put((kind, payload))
+
+        def notify(self, message, force=False):
+            self.messages.append((message, force))
+
+        def record_update_check(self, releases, checked_at="", complete=True):
+            self.recorded.append(list(releases))
+            newer = [r for r in releases if r.version > updater.current_version()]
+            self.available_update = newer[0] if newer else None
+
+        def drain(self):
+            kinds = []
+            while not self.events.empty():
+                kind, payload = self.events.get_nowait()
+                kinds.append(kind)
+                if kind == autoupdate.EVENT:
+                    self.auto_updater.handle(payload)
+            return kinds
+
+    def tick(u):
+        u._next_tick = 0.0
+        u.tick()
+
+    saved = (
+        updater.can_self_update, updater.fetch_release_history, updater.download_asset,
+        updater.verify_download, updater.apply_update_windows, updater.current_version,
+        updater.target_exe, netutil.verify, autoupdate.threading,
+    )
+    calls: dict = {"fetch": 0, "apply": [], "verify_error": None}
+
+    def fetch(**_kw):
+        calls["fetch"] += 1
+        return [release], True
+
+    def download(url, dest, **_kw):
+        Path(dest).write_bytes(b"x" * 10)
+        return dest
+
+    def verify(path, size=None, dig=None):
+        assert size == 10 and dig == digest  # the manual install's own check
+        if calls["verify_error"]:
+            raise ValueError(calls["verify_error"])
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            # A config file from before the key existed gets it switched on.
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(json.dumps({"update_check_on_start": False}), encoding="utf-8")
+            cfg = Config(cfg_path)
+            assert cfg["auto_update"] is True and cfg["update_check_on_start"] is False
+            state_path = Path(tmp) / rules.STATE_FILE_NAME
+
+            updater.fetch_release_history = fetch
+            updater.download_asset = download
+            updater.verify_download = verify
+            updater.apply_update_windows = lambda p: calls["apply"].append(Path(p))
+            updater.current_version = lambda: (2026, 1, 1)
+            updater.target_exe = lambda: Path(tmp) / "ListenToMe.exe"
+            netutil.verify = lambda: True
+            autoupdate.threading = types.SimpleNamespace(Thread=_SyncThread)
+
+            # --- a build that cannot self-update: nothing runs at all ----------
+            updater.can_self_update = lambda: False
+            app = _Stub(cfg)
+            app.auto_updater = u = autoupdate.AutoUpdater(app)
+            assert u.start() is False
+            tick(u)
+            assert calls["fetch"] == 0 and not autoupdate.checks_enabled(cfg)
+
+            # --- frozen Windows build: check, download, wait for idle, swap ----
+            updater.can_self_update = lambda: True
+            assert autoupdate.checks_enabled(cfg)  # despite update_check_on_start off
+            app.state = "recording"
+            tick(u)
+            assert calls["fetch"] == 1 and app.drain() == [autoupdate.EVENT]
+            assert app.messages == []  # the install is the notice, no "available"
+            tick(u)  # the download runs while recording — it interrupts nothing
+            app.drain()
+            assert u._ready is not None and u._ready[1].name == "ListenToMe.auto-update.exe"
+            tick(u)
+            assert calls["apply"] == [], "never swaps while recording"
+            app.state = "idle"
+            tick(u)
+            assert calls["apply"] == [], "waits for the quiet period after a take"
+            u._idle_since = time.monotonic() - rules.IDLE_QUIET_S - 1
+            app._settings_window = types.SimpleNamespace(isVisible=lambda: True)
+            tick(u)
+            assert calls["apply"] == [] and u._idle_since is None, "a window is open"
+            app._settings_window = None
+            tick(u)
+            u._idle_since = time.monotonic() - rules.IDLE_QUIET_S - 1
+            tick(u)
+            assert calls["apply"] == [], "the waiting file is hashed again first"
+            assert app.drain() == [autoupdate.EVENT, "quit"] and len(calls["apply"]) == 1
+            record = rules.load_attempt(state_path)
+            assert record["tag"] == "v2099.1.1" and record["restart_pending"] is True
+            tick(u)  # no second check before the interval is up
+            assert calls["fetch"] == 1
+
+            # --- the relaunch came back on the OLD build: notice, no retry -----
+            app2 = _Stub(cfg)
+            app2.auto_updater = u2 = autoupdate.AutoUpdater(app2)
+            assert u2.start() is True  # quiet: no window
+            assert rules.load_attempt(state_path)["restart_pending"] is False
+            u2._notice_due = 0.0
+            tick(u2)
+            assert app2.messages[0][1] is True and "did not complete" in app2.messages[0][0]
+            app2.drain()
+            tick(u2)
+            app2.drain()
+            assert u2._candidate is None and u2._ready is None, "loop guard"
+            assert len(app2.messages) == 1, "the failure notice is not repeated"
+
+            # --- the relaunch on the NEW build: a quiet "Updated to" -------------
+            rules.save_attempt(state_path, {**record, "at": time.time()})
+            updater.current_version = lambda: (2099, 1, 1)
+            app3 = _Stub(cfg)
+            app3.auto_updater = u3 = autoupdate.AutoUpdater(app3)
+            assert u3.start() is True
+            u3._notice_due = 0.0
+            tick(u3)
+            app3.drain()
+            assert app3.messages == [("Updated to v2099.1.1.", False)]
+
+            # --- insecure_ssl on: announced once, never installed silently ------
+            updater.current_version = lambda: (2026, 1, 1)
+            state_path.unlink()
+            netutil.verify = lambda: False
+            app4 = _Stub(cfg)
+            app4.auto_updater = u4 = autoupdate.AutoUpdater(app4)
+            tick(u4)
+            app4.drain()
+            assert u4._candidate is None and u4._ready is None
+            assert app4.messages == [
+                ("Update available: v2099.1.1 — open Updates to review and install.", False)
+            ]
+            netutil.verify = lambda: True
+
+            # --- insecure_ssl switched off while the check was in flight: the
+            # unauthenticated answer still installs nothing ---------------------
+            state_path.unlink(missing_ok=True)
+
+            def fetch_insecure(**_kw):
+                netutil.verify = lambda: True  # the user saved the switch off meanwhile
+                return [release], True
+
+            netutil.verify = lambda: False
+            updater.fetch_release_history = fetch_insecure
+            app4b = _Stub(cfg)
+            app4b.auto_updater = u4b = autoupdate.AutoUpdater(app4b)
+            tick(u4b)
+            app4b.drain()
+            assert netutil.verify() and u4b._candidate is None and u4b._ready is None
+            updater.fetch_release_history = fetch
+
+            # --- the waiting file changed before the swap: nothing swapped -------
+            app4c = _Stub(cfg)
+            app4c.auto_updater = u4c = autoupdate.AutoUpdater(app4c)
+            tick(u4c)
+            app4c.drain()
+            tick(u4c)
+            app4c.drain()
+            assert u4c._ready is not None
+            calls["verify_error"] = "download failed the sha256 integrity check"
+            u4c._idle_since = time.monotonic() - rules.IDLE_QUIET_S - 1
+            applied = len(calls["apply"])
+            tick(u4c)
+            app4c.drain()
+            assert len(calls["apply"]) == applied and u4c._ready is None
+            assert not (Path(tmp) / "ListenToMe.auto-update.exe").exists()
+            assert app4c.messages[-1][1] is True and "v2099.1.1" in u4c._skipped
+            calls["verify_error"] = None
+            state_path.unlink(missing_ok=True)
+
+            # --- a failed verify: surfaced, recorded, not retried -----------------
+            calls["verify_error"] = "download failed the sha256 integrity check"
+            app5 = _Stub(cfg)
+            app5.auto_updater = u5 = autoupdate.AutoUpdater(app5)
+            tick(u5)
+            app5.drain()
+            tick(u5)
+            app5.drain()
+            assert app5.messages[-1][1] is True and "sha256" in app5.messages[-1][0]
+            assert not (Path(tmp) / "ListenToMe.auto-update.exe").exists()
+            assert rules.load_attempt(state_path)["tag"] == "v2099.1.1"
+            assert "v2099.1.1" in u5._skipped and u5._failures == 0
+            tick(u5)
+            assert u5._candidate is None and u5._ready is None
+
+            # --- a failed check backs off instead of retrying at once -------------
+            def broken(**_kw):
+                raise OSError("offline")
+
+            updater.fetch_release_history = broken
+            app6 = _Stub(cfg)
+            app6.auto_updater = u6 = autoupdate.AutoUpdater(app6)
+            tick(u6)
+            app6.drain()
+            assert u6._failures == 1 and app6.messages == []
+            before = calls["fetch"]
+            tick(u6)
+            assert u6._failures == 1, "no retry before the backoff is up"
+
+            # --- the switch off: exactly today's behaviour (no checks here) ------
+            cfg["auto_update"] = False
+            assert not autoupdate.checks_enabled(cfg)
+            assert before == calls["fetch"]
+    finally:
+        (
+            updater.can_self_update, updater.fetch_release_history, updater.download_asset,
+            updater.verify_download, updater.apply_update_windows, updater.current_version,
+            updater.target_exe, netutil.verify, autoupdate.threading,
+        ) = saved
+
+
+def _auto_update_switches():
+    """While "Install updates automatically" is on, "Check for updates on
+    startup" is implied — shown ticked and disabled — and the user's own choice
+    for it comes back and is what gets saved once the automatic switch is off.
+    On a build that cannot self-update the automatic switch is disabled with a
+    note instead of sitting there on and doing nothing."""
+    from PySide6.QtWidgets import QCheckBox, QLabel
+
+    from listen_to_me import netutil, updater
+    from listen_to_me.update_switches import AutoUpdateSwitches
+
+    _ensure_qapp()
+    saved = updater.can_self_update, netutil.verify
+    try:
+        netutil.verify = lambda: True
+        updater.can_self_update = lambda: True
+        start, auto, note = QCheckBox(), QCheckBox(), QLabel()
+        start.setChecked(False)
+        auto.setChecked(True)
+        switches = AutoUpdateSwitches(start, auto, note, start_choice=False)
+        assert start.isChecked() and not start.isEnabled() and not note.isHidden()
+        assert switches.start_check_value() is False
+        auto.setChecked(False)
+        assert not start.isChecked() and start.isEnabled() and note.isHidden()
+        start.setChecked(True)
+        auto.setChecked(True)
+        auto.setChecked(False)
+        assert start.isChecked() and switches.start_check_value() is True
+
+        netutil.verify = lambda: False
+        auto.setChecked(True)
+        assert "Paused" in note.text()
+
+        updater.can_self_update = lambda: False
+        start2, auto2, note2 = QCheckBox(), QCheckBox(), QLabel()
+        auto2.setChecked(True)
+        start2.setChecked(False)
+        AutoUpdateSwitches(start2, auto2, note2, start_choice=False)
+        assert not auto2.isEnabled() and start2.isEnabled() and not start2.isChecked()
+        assert "Windows" in note2.text()
+        for widget in (start, auto, note, start2, auto2, note2):
+            widget.deleteLater()
+    finally:
+        updater.can_self_update, netutil.verify = saved
+
+
 def _updater_release_history_window():
     """The window the Updates page's release history shows (#314), Qt-free.
 
@@ -21156,6 +21552,9 @@ _LIGHT_CHECKS = [
     ("autostart reports a failed registration", _autostart_reporting),
     ("updater version logic", _updater_logic),
     ("updater release history window", _updater_release_history_window),
+    ("automatic update rules", _auto_update_rules),
+    ("automatic update cycle", _auto_update_cycle),
+    ("automatic update switches", _auto_update_switches),
     ("updater follows the insecure-SSL switch", _updater_follows_insecure_ssl_switch),
     ("insecure SSL switch", _insecure_ssl_switch),
     ("insecure SSL huggingface httpx API", _insecure_ssl_hub_httpx),

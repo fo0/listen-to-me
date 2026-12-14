@@ -351,6 +351,47 @@ Everything Listen To Me does, in detail. The short version is in the
 - **Cross-platform code base** — Windows first; Linux and macOS are prepared
   (see [platform notes](#platform-notes)).
 
+## Automatic updates
+
+**Settings → Updates → Install updates automatically** is on by default. With
+it, the Windows `.exe` build keeps itself current without a click:
+
+- **When it looks.** On startup and then every 4 hours, counted on the wall
+  clock — a PC that slept through a due check checks when it wakes. A failed
+  check is tried again after 15 minutes, then 30, 60 and 120, never more often.
+  While this switch is on, the startup check is implied: **Check for updates
+  on startup** shows ticked and cannot be switched off.
+- **What it installs.** Only the newest **stable** release that is newer than
+  the running one — never a pre-release (even with **Include pre-releases**
+  on, which only lists them), never a downgrade — and only a release whose
+  `.exe` download size and SHA-256 digest GitHub publishes, so the file can be
+  checked exactly as the manual install checks it — once after the download
+  and again right before it is swapped in. Anything else is announced as
+  before ("Update available: … — open Updates to review and install").
+- **When it installs.** The download runs in the background and is not shown
+  on the floating icon (that progress ring stays for model downloads and the
+  updates you start yourself). The program file is only swapped once the app
+  has been idle for two minutes: not recording, not transcribing or typing,
+  no download running, no recording playing, and no settings window, setup
+  wizard, message box or menu of the app open. Until then it waits.
+- **The restart.** The app closes, the new version replaces the program file
+  (same path, so shortcuts and the autostart entry keep working) and comes
+  back **in the tray without opening a window**, like a start with Windows. A
+  notification says **Updated to v…** (if notifications are on). No "What's
+  new" dialog opens by itself — the version pill on Home has it.
+- **When it fails.** A download that fails its check, or a swap that brought
+  the old version back, is reported in a notification pointing at Updates, and
+  that version is **not tried again automatically** — install it from the
+  Updates page, or wait for the next release, which is tried again.
+- **Where it does nothing.** A source checkout, Linux and macOS cannot replace
+  their own program file: the switch is disabled there and the startup notice
+  works as before. With **Ignore SSL certificate errors** on, automatic
+  installs pause — an unauthenticated program file is only ever installed by
+  a click past the install dialog's warning (ADR-0006, ADR-0014).
+
+Switched off, nothing of this runs: the startup check (if on) announces a new
+release, and **Updates** installs it on a click.
+
 ## Platform notes
 
 | Platform    | Status                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |

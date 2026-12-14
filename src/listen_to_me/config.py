@@ -340,6 +340,12 @@ DEFAULTS: dict = {
     # In-app updater (checks the GitHub Releases of this repo).
     "update_check_on_start": True,
     "include_prereleases": False,
+    # Install a found update without a click (#508, ADR-0014): checks on
+    # startup and every 4 hours, downloads and verifies the stable release in
+    # the background and swaps it in once the app is idle. Only on the frozen
+    # Windows build, and never while insecure_ssl is on. While it runs, its
+    # own checks stand in for update_check_on_start.
+    "auto_update": True,
     # Skip TLS certificate verification for every outbound HTTPS connection:
     # the Whisper model downloads, the assistant and the updater — including
     # the exe download that replaces the running program file (ADR-0006,
