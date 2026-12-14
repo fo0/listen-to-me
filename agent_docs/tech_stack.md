@@ -5,8 +5,8 @@ the version reasoning.
 
 | Component         | Technology                                                                                 | Version                                |
 | ----------------- | ------------------------------------------------------------------------------------------ | -------------------------------------- |
-| Language          | Python                                                                                     | >=3.10 (CI + dev on 3.11/3.12)         |
-| GUI Framework     | PySide6 (Qt 6)                                                                             | >=6.12.0                               |
+| Language          | Python                                                                                     | >=3.10 (CI on 3.12)                    |
+| GUI Framework     | PySide6 (Qt 6)                                                                             | >=6.12.1                               |
 | Icons             | Pillow (tray/app icons drawn in code, `.ico` for the exe)                                  | >=12.3.0                               |
 | Speech-to-text    | faster-whisper (CTranslate2); optional `[openvino]` / `[parakeet]` extras, both in the exe | >=1.2.1                                |
 | Audio · hotkeys   | sounddevice (PortAudio) · pynput                                                           | >=0.5.6 / >=1.8.2                      |
