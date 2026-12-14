@@ -115,8 +115,9 @@ _SILENT_MIC_CHECK_SECONDS = 3.0
 
 def still_transcribing_message(elapsed, retrying: bool = False) -> str:
     """The answer to a hotkey press while the previous take is transcribed —
-    or, `retrying`, a failed recording retried from Settings → History (#363),
-    which is no "previous recording" of the hotkey just pressed.
+    or, `retrying`, a kept recording transcribed again from Settings → History
+    (#363, #506 — failed or not), which is no "previous recording" of the
+    hotkey just pressed.
 
     Names how long that has taken once it is long enough to be counted on
     screen (`_PROCESSING_CLOCK_AFTER_S`): someone pressing the hotkey a second
@@ -133,7 +134,7 @@ def still_transcribing_message(elapsed, retrying: bool = False) -> str:
     except (TypeError, ValueError, OverflowError):
         seconds = 0.0
     what = (
-        "Still retrying a failed recording from Settings → History"
+        "Still transcribing a kept recording again from Settings → History"
         if retrying
         else "Still transcribing the previous recording"
     )
@@ -3024,7 +3025,9 @@ class App:
         # Synchronously: the settings window re-renders its History page right
         # after this returns, and a shortened limit must show there at once.
         self.history.prune()
-        # The recordings follow by themselves: that page's listing purges.
+        # The recordings follow at once, off this thread: the History page's
+        # listing purges too, but only while it is on screen — and a lowered
+        # retention must not wait for the hourly purge to delete audio.
         self.failed_takes.set_retention_days(
             clamp_setting(
                 "recording_retention_days",
@@ -3033,6 +3036,7 @@ class App:
                 MAX_RETENTION_DAYS,
             )
         )
+        start_purge(self.failed_takes)
         self.tray.set_state(self.state)
         if self.overlay is not None:
             # Order matters: the always-on-top flag rebuilds the native window

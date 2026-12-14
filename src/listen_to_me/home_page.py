@@ -432,7 +432,7 @@ class HomePage(QWidget):
         open_history.setIcon(
             glyph_icon("clock", colors["muted"], active_color=ACCENT, size=_QUICK_ICON_SIZE)
         )
-        open_history.setToolTip("Open the full transcript history and saved failed recordings.")
+        open_history.setToolTip("Open the full transcript history and the kept recordings.")
         open_history.clicked.connect(lambda: self._go("History"))
         self._open_history_button = open_history  # the rows' Tab anchor
         self._glyph_buttons.append((open_history, "clock"))
@@ -513,11 +513,19 @@ class HomePage(QWidget):
         return value if isinstance(value, str) else fallback
 
     def _failed_takes_count(self) -> int:
+        """How many kept recordings failed to transcribe. Since #506 the
+        store keeps every take, so only the "failed" ones count — a take that
+        went fine is no "failed recording waiting for retry"."""
+        from .failed_takes_text import STATUS_FAILED, known_status
+
         failed_takes = getattr(self._app, "failed_takes", None)
         if failed_takes is None:
             return 0
         try:
-            return len(failed_takes.entries())
+            return sum(
+                known_status(take.get("status")) == STATUS_FAILED
+                for take in failed_takes.entries()
+            )
         except Exception:
             log.debug("could not read failed_takes for Home page", exc_info=True)
             return 0

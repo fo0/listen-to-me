@@ -3252,7 +3252,7 @@ def _failed_take_is_kept_and_retried():
                     assert app.messages[-1] == (RETRY_WITHHOLD, False), app.messages[-1]
                     assert app._withhold is None, "a retry armed a hold-back"
                     app._handle("toggle", SOURCE_MIC)
-                    assert app.messages[-1][0].startswith("Still retrying a failed recording")
+                    assert app.messages[-1][0].startswith("Still transcribing a kept recording again")
                 if how == "by Delete…":
                     assert app.failed_takes.remove(take["id"]) is True
                 else:  # in the order the History page clears

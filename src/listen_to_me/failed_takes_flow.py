@@ -49,7 +49,7 @@ from .failed_takes_text import (
     TRANSCRIPT_STAYS_NOTE,
     with_note,
 )
-from .history import start_prune
+from .history import same_time, start_prune
 from .transcriber import is_cuda_library_error
 
 log = logging.getLogger(__name__)
@@ -215,10 +215,20 @@ def _drop_take(app, take_id: str) -> None:
         log.exception("could not delete the kept recording %s after its retry", take_id)
 
 
-def _has_transcript(retry: dict) -> bool:
-    """Whether the retried take already has a transcript ("ok") — a retry
-    that does not deliver then leaves both as they are."""
-    return retry.get("status") == STATUS_OK
+def _has_transcript(app, retry: dict) -> bool:
+    """Whether the retried take already has a transcript — "ok", and its
+    entry still in the history at the take's time — a retry that does not
+    deliver then leaves both as they are. An "ok" take whose transcript is
+    gone (deleted, trimmed, the history cleared) has none to keep, and is
+    settled like any other retry. True when the history cannot be read:
+    nothing is changed on a guess."""
+    if retry.get("status") != STATUS_OK:
+        return False
+    try:
+        return any(same_time(e.get("time"), retry.get("time")) for e in app.history.entries())
+    except Exception:
+        log.debug("could not look the retried take's transcript up", exc_info=True)
+        return True
 
 
 def _keep_row(app, retry: dict, error: str, message: str, status: str | None = None) -> None:
@@ -242,7 +252,7 @@ def _keep_row(app, retry: dict, error: str, message: str, status: str | None = N
             log.exception("could not delete the expired recording %s", retry["id"])
         app.notify(with_note(message, EXPIRED_NOTE), force=True)
         return
-    if _has_transcript(retry):
+    if _has_transcript(app, retry):
         if store.exists(retry["id"]):
             app.notify(with_note(message, TRANSCRIPT_STAYS_NOTE), force=True)
         else:
@@ -374,7 +384,7 @@ def implausible_retry(app, retry: dict, reason: str, text: str) -> None:
     take that already has a transcript keeps that one instead: a recognition
     error is no replacement for it."""
     note = f"The retry produced what looks like a recognition error ({reason})"
-    if app.cfg["history_enabled"] and not _has_transcript(retry):
+    if app.cfg["history_enabled"] and not _has_transcript(app, retry):
         outcome = _store(app, retry, text)
         if outcome == "stored":
             app.notify(
