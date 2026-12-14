@@ -14,6 +14,14 @@ changes at a glance.
 
 ### Added
 
+- **Automatic updates.** Settings → Updates → **Install updates
+  automatically** (on by default) checks GitHub Releases on startup and every
+  4 hours, downloads and verifies the newest stable release in the background
+  and installs it once the app is idle — not while you record, transcribe or
+  have a window open — then comes back in the tray without opening a window
+  and says "Updated to v…". Windows `.exe` build only; paused while "Ignore SSL
+  certificate errors" is on; a version whose automatic install failed is not
+  tried again automatically. Saved as `auto_update`.
 - **Assistant switch in the tray menu.** **Assistant post-processing** turns
   the assistant on or off for microphone dictations without opening the
   settings window, and the notification names the model and host the

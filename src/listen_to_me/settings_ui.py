@@ -167,6 +167,7 @@ from .system_audio import (
     outputs_without_loopback,
     system_audio_help,
 )
+from .update_switches import AutoUpdateSwitches
 from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info
 
 log = logging.getLogger(__name__)
@@ -5585,6 +5586,21 @@ class SettingsWindow(QDialog):
             "On launch, quietly check the GitHub releases and notify you if a newer version exists.",
         )
         form.addRow("", self.chk_update_on_start)
+        self.chk_auto_update = self._checkbox(
+            "Install updates automatically",
+            self.cfg["auto_update"],
+            "Download, verify and install a new stable release in the background, "
+            "then restart quietly in the tray — only while the app is idle.",
+        )
+        form.addRow("", self.chk_auto_update)
+        auto_note = self._hint("", elastic=True)
+        form.addRow("", auto_note)
+        self._update_switches = AutoUpdateSwitches(
+            self.chk_update_on_start,
+            self.chk_auto_update,
+            auto_note,
+            self.cfg["update_check_on_start"],
+        )
         self.chk_prereleases = self._checkbox(
             "Include pre-releases",
             self.cfg["include_prereleases"],
@@ -7792,7 +7808,8 @@ class SettingsWindow(QDialog):
             "history_days": int(self.history_days_spin.value()),
             "recording_retention_days": int(self.recording_days_spin.value()),
             "transcription_auto_retry": self.chk_auto_retry.isChecked(),
-            "update_check_on_start": self.chk_update_on_start.isChecked(),
+            "update_check_on_start": self._update_switches.start_check_value(),
+            "auto_update": self.chk_auto_update.isChecked(),
             "include_prereleases": self.chk_prereleases.isChecked(),
             "insecure_ssl": self.chk_insecure_ssl.isChecked(),
             "initial_prompt": self.initial_prompt_edit.toPlainText().strip(),

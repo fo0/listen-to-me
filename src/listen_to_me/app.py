@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 from . import APP_NAME, REPO_URL, __version__
 from . import assistant, autostart, netutil, portaudio, singleinstance, sounds
 from .audio import MAX_RECORDING_SECONDS, SAMPLE_RATE, Recorder
+from .autoupdate import EVENT as AUTO_UPDATE_EVENT
+from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
 from .choices import (
     LANGUAGES,
     SOURCE_MIC,
@@ -1232,6 +1234,9 @@ class App:
         self.available_releases: list[Release] = []
         self.update_checked_at: str = ""
         self.update_history_complete: bool = True
+        # Automatic updates (#508, autoupdate.py) — idle on builds that
+        # cannot replace their own exe, or while the setting is off.
+        self.auto_updater = AutoUpdater(self)
 
     def post(self, kind: str, payload=None) -> None:
         """Thread-safe: queue an event for the main loop."""
@@ -1294,16 +1299,21 @@ class App:
                 "Saving any setting preserves the old file as config.json.bad.",
                 force=True,
             )
+        # The relaunch after an automatic update comes back in the tray, the
+        # way an autostart launch does — no window at an arbitrary moment.
+        quiet_restart = self.auto_updater.start()
         if self.cfg.first_run:
             # Very first launch (no config file existed): walk the user through
             # the essential choices instead of dropping them into full Settings.
             QTimer.singleShot(300, self._run_onboarding)
-        elif not self.cfg["start_in_tray"]:
+        elif not self.cfg["start_in_tray"] and not quiet_restart:
             # Make the freshly started app visible instead of hiding in the
             # tray right away (configurable in Settings → General).
             QTimer.singleShot(300, self._open_settings)
 
-        if self.cfg["update_check_on_start"]:
+        # With automatic updates running, their own first check is the startup
+        # check (it runs whatever update_check_on_start says, see ADR-0014).
+        if self.cfg["update_check_on_start"] and not checks_enabled(self.cfg):
             threading.Thread(
                 target=self._startup_update_check, name="update-startup", daemon=True
             ).start()
@@ -1332,6 +1342,7 @@ class App:
         self._check_silence_auto_stop()
         self._tick_recording_clock()
         purge_when_due(self)
+        tick_auto_update(self)
         if self.overlay is not None:
             # Rides this timer for the same reason the two calls above do: the
             # alternative is a second timer that would have to be started and
@@ -1678,6 +1689,8 @@ class App:
                 self.notify(
                     f"Update available: {self.available_update.tag} — open Updates to review and install."
                 )
+        elif kind == AUTO_UPDATE_EVENT:
+            self.auto_updater.handle(payload)
         elif kind == "help":
             topic = payload.strip() if isinstance(payload, str) else ""
             self._open_help(topic)
