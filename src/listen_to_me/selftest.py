@@ -797,6 +797,38 @@ def _history_inserts_a_retried_take_where_it_was_recorded():
         assert store.remove("huge", 5.0) is False  # compared, not raised over
         assert store.remove("huge", None) is True
 
+        # `replace` (#506): the transcript of a recording transcribed again
+        # takes the place of the one at the take's time — one write, no
+        # duplicate check, the cap sparing it, a strict write that fails
+        # leaving the old one, and blank text writing nothing.
+        swap = TranscriptHistory(Path(tmp) / "swap.json", max_entries=3)
+        swap.add("monday", timestamp=100.0)
+        swap.add("tuesday, misheard", timestamp=200.0)
+        swap.add("wednesday", timestamp=300.0)
+        assert swap.replace("tuesday", 200.0) == [{"time": 200.0, "text": "tuesday, misheard"}]
+        assert swap.entries() == [
+            {"time": 300.0, "text": "wednesday"},
+            {"time": 200.0, "text": "tuesday"},
+            {"time": 100.0, "text": "monday"},
+        ]
+        assert swap.replace("monday", 200.0) == [{"time": 200.0, "text": "tuesday"}]  # no dedupe
+        assert [e["text"] for e in swap.entries()] == ["wednesday", "monday", "monday"]
+        assert swap.replace("sunday", 50.0) == []  # nothing at that time: inserted, cap spares it
+        assert [e["text"] for e in swap.entries()] == ["wednesday", "monday", "sunday"]
+        assert swap.replace("  ", 300.0) is None and swap.replace(None, 300.0) is None
+        history_module.atomic_write_json = _full_disk
+        try:
+            assert swap.replace("lenient", 300.0) == [{"time": 300.0, "text": "wednesday"}]
+            try:
+                swap.replace("strict", 300.0, strict=True)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("a strict replace swallowed a failed write")
+        finally:
+            history_module.atomic_write_json = real_write
+        assert [e["text"] for e in swap.entries()] == ["wednesday", "monday", "sunday"]
+
 
 def _failed_takes_stay_on_this_machine():
     """`config.failed_takes_dir()`: the audio of failed takes is kept where it
@@ -849,7 +881,8 @@ def _failed_takes_stay_on_this_machine():
 
 
 def _failed_takes_are_kept_for_a_retry():
-    """The store behind a failed take's Retry button (#363), and its wording.
+    """The store behind a kept recording's Retry button (#363, #506), and its
+    wording.
 
     Audio of what the user said, kept on disk — so the bounds are what is under
     test: it round-trips within int16 precision (clipped, never wrapped round)
@@ -860,6 +893,12 @@ def _failed_takes_are_kept_for_a_retry():
     without its wav are dropped, an old wav without its json is cleaned up, a
     symlinked directory is refused, and every field is normalized before it
     reaches a label.
+
+    Since #506 it holds every take: a status ("pending" before the
+    transcription, then "ok" / "empty" / "failed"; none or an unknown one
+    reads as "failed"), `set_status`, `fail_pending` for what a quit left
+    pending, a retention that is a setting (1–7 days, one by default), a cap
+    that drops the takes that have a transcript first, and `wav_path`.
 
     Run twice, the second time with numpy blocked: the CI runner installs no
     numpy, so the stdlib fallback is what the light gate exercises there.
@@ -897,7 +936,8 @@ def _failed_takes_are_kept_for_a_retry():
             assert entry["source"] == SOURCE_SYSTEM, entry
             assert entry["error"] == "model could not be loaded", entry
             assert abs(entry["seconds"] - 1.0) < 0.01, entry
-            assert abs(entry["expires"] - entry["time"] - 7 * 86400) < 1, entry
+            assert entry["status"] == "failed", entry  # the default: an older caller's take
+            assert abs(entry["expires"] - entry["time"] - 86400) < 1, entry  # one day
             assert [e["id"] for e in store.entries()] == [entry["id"]]
             loaded = store.load_audio(entry["id"])
             assert len(loaded) == len(audio), len(loaded)
@@ -1043,12 +1083,92 @@ def _failed_takes_are_kept_for_a_retry():
             (folder / f"{'9' * 32}.json").rmdir()
             assert sorted(path.name for path in folder.iterdir()) == sorted(junk)
 
+            # --- every take is kept (#506) ----------------------------------
+            every = FailedTakes(root / "every", max_takes=4)
+            assert store_module.MAX_TAKES == 500
+            pending = every.keep(audio, SOURCE_MIC, status="pending", timestamp=now - 50)
+            assert pending["status"] == "pending" and pending["error"] == "", pending
+            assert every.wav_path(pending["id"]) == root / "every" / f"{pending['id']}.wav"
+            for bad in ("../outside", "f" * 32, None, 42):
+                assert every.wav_path(bad) is None, bad
+            assert every.set_status(pending["id"], "ok") is True
+            assert every.entries()[0]["status"] == "ok"
+            assert every.set_status(pending["id"], "empty", "No speech was recognized.") is True
+            listed = every.entries()[0]
+            assert (listed["status"], listed["error"]) == ("empty", "No speech was recognized.")
+            assert every.set_status(pending["id"], "done") is False  # no such status
+            assert every.set_status("f" * 32, "ok") is False and every.set_status("../x", "ok") is False
+            assert every.update_error(pending["id"], "new error") is True  # the status stays
+            listed = every.entries()[0]
+            assert (listed["status"], listed["error"]) == ("empty", "new error"), listed
+            # A json of an older build has no status, a hand-edited one any:
+            # both read as failed.
+            meta = root / "every" / f"{pending['id']}.json"
+            data = json.loads(meta.read_text(encoding="utf-8"))
+            for status in (None, "weird", 7, ["ok"]):
+                data.pop("status", None)
+                if status is not None:
+                    data["status"] = status
+                meta.write_text(json.dumps(data), encoding="utf-8")
+                assert every.entries()[0]["status"] == "failed", status
+            assert every.remove(pending["id"]) is True
+            # What a quit or a crash left pending fails at the next start —
+            # not a take of this run, and nothing that was settled.
+            started = now - 100
+            cut = every.keep(audio, SOURCE_MIC, status="pending", timestamp=started - 60)
+            mine = every.keep(audio, SOURCE_MIC, status="pending", timestamp=started + 5)
+            done = every.keep(audio, SOURCE_MIC, status="ok", timestamp=started - 30)
+            assert every.fail_pending(started, "The app was closed.") == 1
+            states = {e["id"]: (e["status"], e["error"]) for e in every.entries()}
+            assert states == {
+                cut["id"]: ("failed", "The app was closed."),
+                mine["id"]: ("pending", ""),
+                done["id"]: ("ok", ""),
+            }, states
+            assert every.fail_pending(started, "again") == 0
+            # The cap: the oldest take that has its transcript goes first,
+            # then the oldest of the others — never the new one, never the
+            # pinned one, whatever their status.
+            older_ok = every.keep(audio, SOURCE_MIC, status="ok", timestamp=started - 20)
+            assert {e["id"] for e in every.entries()} == {cut["id"], mine["id"], done["id"], older_ok["id"]}
+            newest = every.keep(audio, SOURCE_MIC, status="ok", timestamp=now)
+            assert done["id"] not in {e["id"] for e in every.entries()}, "not the oldest ok take"
+            assert cut["id"] in {e["id"] for e in every.entries()}, "a failed take went before an ok one"
+            assert every.pin(older_ok["id"]) is not None
+            every.keep(audio, SOURCE_MIC, status="empty", timestamp=now)
+            left = {e["id"] for e in every.entries()}
+            assert older_ok["id"] in left and newest["id"] not in left, "the pinned take went"
+            every.unpin()
+            every.keep(audio, SOURCE_MIC, status="pending", timestamp=now)
+            every.keep(audio, SOURCE_MIC, status="pending", timestamp=now)
+            assert cut["id"] not in {e["id"] for e in every.entries()}, "no ok take left: the oldest goes"
+            assert len(every.entries()) == 4
+            # The retention is a setting: held to 1–7 days, and the listing
+            # and the purge follow it at once.
+            aged = FailedTakes(root / "aged")
+            assert aged.retention_s == 86400.0
+            two_days = aged.keep(audio, SOURCE_MIC, status="ok", timestamp=now - 2 * 86400 + 60)
+            assert two_days is None or two_days["id"] not in {e["id"] for e in aged.entries()}
+            assert aged.set_retention_days(3) == 3
+            two_days = aged.keep(audio, SOURCE_MIC, status="ok", timestamp=now - 2 * 86400)
+            assert abs(aged.entries()[0]["expires"] - two_days["time"] - 3 * 86400) < 1
+            for asked, held in ((0, 1), (99, 7), ("x", 1), (None, 1), (2.9, 2), ("5", 5)):
+                assert aged.set_retention_days(asked) == held, (asked, held)
+                assert aged.retention_s == held * 86400.0
+            assert aged.set_retention_days(1) == 1
+            assert aged.purge_expired() == 1 and aged.entries() == []
+            fresh = aged.keep(audio, SOURCE_MIC, status="ok")
+            assert aged.purge_expired(now=now + 86400 - 60) == 0
+            assert aged.purge_expired(now=now + 86400 + 60) == 1, "kept past its one day"
+            assert aged.wav_path(fresh["id"]) is None
+
             if os.name == "posix":
                 elsewhere = root / "elsewhere"
                 elsewhere.mkdir()
                 (root / "linked").symlink_to(elsewhere, target_is_directory=True)
                 linked = FailedTakes(root / "linked")
                 assert linked.keep(audio, SOURCE_MIC, "x") is None
+                assert linked.wav_path("a" * 32) is None
                 assert list(elsewhere.iterdir()) == []
                 try:
                     linked.entries()
@@ -1068,14 +1188,30 @@ def _failed_takes_are_kept_for_a_retry():
         else:
             sys.modules["numpy"] = blocked
 
-    # The wording, and where a click on each notification leads — the
-    # retention named from the one constant, in the in-app help as well.
-    from listen_to_me.failed_takes_text import RETENTION_DAYS
+    # The wording, and where a click on each notification leads. The notes
+    # name no number of days — the retention is a setting (#506) — and the
+    # in-app help still reads it from the one constant.
+    from listen_to_me.failed_takes_text import (
+        DEFAULT_RETENTION_DAYS,
+        EXPIRED_NOTE,
+        RETENTION_DAYS,
+        TRANSCRIPT_STAYS_NOTE,
+        clamp_retention_days,
+        known_status,
+    )
     from listen_to_me.help_content import HELP_TOPICS
 
     cuda = next(topic for topic in HELP_TOPICS if topic["id"] == "cuda")
     assert f"kept for {RETENTION_DAYS}&nbsp;days" in cuda["body"]
-    assert f"kept for {RETENTION_DAYS} days" in KEPT_NOTE
+    assert RETENTION_DAYS == DEFAULT_RETENTION_DAYS == 1
+    assert not any(char.isdigit() for char in KEPT_NOTE + EXPIRED_NOTE)
+    assert [clamp_retention_days(v) for v in (0, 1, 7, 8, "3", "x", None)] == [1, 1, 7, 7, 3, 1, 1]
+    assert [known_status(v) for v in ("pending", "ok", "empty", "failed", "x", None)] == [
+        "pending", "ok", "empty", "failed", "failed", "failed"
+    ]
+    assert notification_target(with_note("Retry failed: x", TRANSCRIPT_STAYS_NOTE)) == (
+        "page", "History"
+    )
     when = time.mktime((2026, 10, 27, 14, 3, 0, 0, 0, -1))
     take = {"source": SOURCE_SYSTEM, "seconds": 42.4, "time": when, "expires": when + 7 * 86400}
     assert describe(take) == "System audio · 0:42 · kept until 2026-11-03", describe(take)
@@ -2506,22 +2642,27 @@ def _withheld_transcript_is_not_inserted():
 
 
 def _failed_take_is_kept_and_retried():
-    """A take whose transcription raised keeps its audio, and Retry runs that
-    audio through the pipeline again (#363).
+    """Every take keeps its audio, written before the transcription starts,
+    and Retry runs that audio through the pipeline again (#363, #506).
 
     `App._process`, `App._handle` and `App._retry_take` are borrowed onto a
     stub the way `_withheld_transcript_is_not_inserted` does it, with a real
     `FailedTakes` and `TranscriptHistory` in a temp dir, so the wiring is under
-    test. A failure before the model returned text keeps the take and says
-    where to retry it — the CUDA message keeps its fix first; a failure after
-    the text exists keeps nothing (the text is in the history); history off
-    keeps nothing and words the message as it always was; a store that cannot
-    write says so. A retry runs the assistant profile of the take's own source
-    and the replacement rules, lands in the history at the take's own time,
-    deletes the audio, and reaches neither the cursor, the keyboard, the
-    clipboard nor the preview bubble. One that fails, finds no speech or
-    cannot read its audio keeps the take with the new error; with the history
-    off the text goes to the clipboard instead. And it is refused unless idle.
+    test. The recording is "pending" while the model runs and settled at every
+    way out: "ok" with its transcript in the history at the take's own time,
+    "empty" for no speech, "failed" — after one automatic second attempt,
+    unless that is switched off or could change nothing — with a note that
+    says where to retry it (the CUDA message keeps its fix first). A failure
+    after the text exists leaves the take "ok"; history off keeps nothing and
+    words the message as it always was; a store that cannot write says so and
+    costs nothing else. A retry runs the assistant profile of the take's own
+    source and the replacement rules, lands in the history at the take's own
+    time — replacing the transcript the take had — keeps the audio, and
+    reaches neither the cursor, the keyboard, the clipboard nor the preview
+    bubble. One that fails, finds no speech or cannot read its audio keeps the
+    take with the new error — and leaves a take that has a transcript exactly
+    as it was; with the history off the text goes to the clipboard instead.
+    And it is refused unless idle.
 
     The review round's cases: a history write that fails during a retry keeps
     the take (the strict write is what tells); a recognition error found by a
@@ -2549,9 +2690,12 @@ def _failed_take_is_kept_and_retried():
     from listen_to_me.audio import SAMPLE_RATE
     from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
     from listen_to_me.config import Config
-    from listen_to_me.failed_takes import FailedTakes
+    from listen_to_me.failed_takes import FailedTakes, start_purge
     from listen_to_me.failed_takes_text import (
+        AUTO_RETRY_NOTE,
+        EMPTY_NO_SPEECH,
         EXPIRED_NOTE,
+        INTERRUPTED_ERROR,
         KEPT_NOTE,
         NOT_KEPT_NOTE,
         RETRY_BUSY,
@@ -2562,6 +2706,7 @@ def _failed_take_is_kept_and_retried():
         RETRY_NO_SPEECH_ERROR,
         RETRY_WITHHOLD,
         STAYS_NOTE,
+        TRANSCRIPT_STAYS_NOTE,
         with_note,
     )
     from listen_to_me.history import TranscriptHistory
@@ -2569,19 +2714,31 @@ def _failed_take_is_kept_and_retried():
     class _Transcriber:
         def __init__(self):
             self.answer: object = ""
+            self.answers: list = []  # one per call, before `answer` is used
             self.gate: tuple | None = None  # (entered, release): hold a decode open
+            self.calls = 0
+            self.unloads = 0
+            self.seen = None  # called with the store's takes, mid-transcription
 
         def ensure_loaded(self, notify=None, progress=None):
             pass
 
+        def unload(self):
+            self.unloads += 1
+            return "unloaded"
+
         def transcribe(self, audio, notify=None, progress=None):
+            self.calls += 1
+            if self.seen is not None:
+                self.seen()
             if self.gate is not None:
                 entered, release = self.gate
                 entered.set()
                 release.wait(10)
-            if isinstance(self.answer, BaseException):
-                raise self.answer
-            return self.answer
+            answer = self.answers.pop(0) if self.answers else self.answer
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
 
     class _Injector:
         def __init__(self):
@@ -2681,26 +2838,98 @@ def _failed_take_is_kept_and_retried():
         cfg["history_enabled"] = True
         app = _App(tmp, cfg)
 
-        # --- a failure before any text: the take is kept -------------------
+        # --- the recording is on disk before the model runs ----------------
+        during: list[dict] = []
+        app.transcriber.seen = lambda: during.extend(app.failed_takes.entries())
+        app.transcriber.answer = "This text made it."
+        before = time.time()
+        app._process(audio, None, SOURCE_SYSTEM)
+        app.transcriber.seen = None
+        assert [(t["status"], t["source"], t["error"]) for t in during] == [
+            ("pending", SOURCE_SYSTEM, "")
+        ], during
+        takes = list(kept(app).values())
+        assert [(t["id"], t["status"], t["error"]) for t in takes] == [(during[0]["id"], "ok", "")]
+        # Its transcript carries the take's own time, exactly: that is what
+        # joins a History row to its recording.
+        stored = app.history.entries()
+        assert [e["text"] for e in stored] == ["This text made it."], stored
+        assert stored[0]["time"] == takes[0]["time"] and before <= takes[0]["time"] <= time.time()
+        assert app.inserted == ["This text made it."]
+        assert abs(takes[0]["seconds"] - 2.0) < 0.01, takes
+
+        # --- no speech: kept as "empty", reported as it always was ---------
+        app.transcriber.answer = ""
+        app._process(audio, None, SOURCE_MIC)
+        empty = [t for t in kept(app).values() if t["status"] == "empty"]
+        assert len(empty) == 1 and empty[0]["error"] == EMPTY_NO_SPEECH, empty
+        assert app.no_speech == [SOURCE_MIC] and len(app.history.entries()) == 1
+        # A take too short to transcribe is never kept.
+        app._process([0.1] * (SAMPLE_RATE // 5), None, SOURCE_MIC)
+        assert len(kept(app)) == 2 and app.no_speech == [SOURCE_MIC, SOURCE_MIC]
+        app.no_speech.clear()
+
+        # --- a recognition error is a transcript: "ok" ----------------------
+        app.transcriber.answer = "word " * 200  # 1000 characters in two seconds
+        app._process(audio, None, SOURCE_MIC)
+        newest = app.failed_takes.entries()[0]
+        assert newest["status"] == "ok", newest
+        assert app.history.entries()[0]["time"] == newest["time"]
+        assert app.messages[-1][0].startswith("Transcript not inserted")
+        assert app.failed_takes.remove(newest["id"]) is True  # any status can be deleted
+        assert app.history.remove(("word " * 200).strip(), newest["time"]) is True
+        for take in empty:
+            assert app.failed_takes.remove(take["id"]) is True
+
+        # --- a failure: one more attempt by itself, then the take is failed --
+        app.transcriber.calls = 0
         app.transcriber.answer = RuntimeError("the model could not be loaded")
         app._process(audio, None, SOURCE_SYSTEM)
-        takes = list(kept(app).values())
+        assert app.transcriber.calls == 2 and app.transcriber.unloads == 1
+        takes = [t for t in kept(app).values() if t["status"] == "failed"]
         assert len(takes) == 1 and takes[0]["source"] == SOURCE_SYSTEM, takes
         assert takes[0]["error"] == "the model could not be loaded"
+        assert len(kept(app)) == 2, "the audio of a failed take was stored twice"
+        assert app.messages[-2] == (AUTO_RETRY_NOTE, False), app.messages[-2:]
         message, force = app.messages[-1]
         assert message == "Transcription failed: the model could not be loaded. " + KEPT_NOTE
         assert force and notification_target(message) == ("page", "History"), message
-        assert app.inserted == [] and app.history.entries() == []
+        assert app.inserted == ["This text made it."] and len(app.history.entries()) == 1
         assert ("done", None) in app.posts
+        # The second attempt works: nobody hears about a failure.
+        app.transcriber.calls = 0
+        app.transcriber.answers = [RuntimeError("a hiccup")]
+        app.transcriber.answer = "Second time lucky."
+        app._process(audio, None, SOURCE_MIC)
+        assert app.transcriber.calls == 2 and app.inserted[-1] == "Second time lucky."
+        assert app.messages[-1] == (AUTO_RETRY_NOTE, False), app.messages[-1]
+        assert app.failed_takes.entries()[0]["status"] == "ok"
+        # Switched off: one attempt.
+        cfg["transcription_auto_retry"] = False
+        app.transcriber.calls = 0
+        app.transcriber.answer = RuntimeError("no second attempt")
+        said = len(app.messages)
+        app._process(audio, None, SOURCE_MIC)
+        assert app.transcriber.calls == 1 and app.transcriber.unloads == 2
+        assert app.messages[said:] == [
+            ("Transcription failed: no second attempt. " + KEPT_NOTE, True)
+        ], app.messages[said:]
+        assert app.failed_takes.remove(app.failed_takes.entries()[0]["id"]) is True
+        cfg["transcription_auto_retry"] = True
+        # A CUDA-library error got its CPU fallback inside the transcriber
+        # already: a second attempt here could change nothing.
+        app.transcriber.calls = 0
         app.transcriber.answer = RuntimeError("Unable to load cudnn_ops64_9.dll")
         app._process(audio, None, SOURCE_MIC)
+        assert app.transcriber.calls == 1
         message = app.messages[-1][0]
         assert message.startswith("GPU transcription needs") and message.endswith(KEPT_NOTE)
         assert notification_target(message) == ("page", "Engine")  # the fix comes first
-        assert len(kept(app)) == 2
+        assert len([t for t in kept(app).values() if t["status"] == "failed"]) == 2
+        assert len(kept(app)) == 4
 
-        # --- a failure after the text exists keeps nothing ------------------
-        app.transcriber.answer = "This text made it."
+        # --- a failure after the text exists: the take is "ok" --------------
+        app.transcriber.answer = "This text made it too."
 
         def _broken_insert(text):
             raise RuntimeError("the window went away")
@@ -2708,29 +2937,69 @@ def _failed_take_is_kept_and_retried():
         app._insert_transcript = _broken_insert
         app._process(audio, None, SOURCE_MIC)
         del app._insert_transcript
-        assert len(kept(app)) == 2, "audio kept although its text is in the history"
+        newest = app.failed_takes.entries()[0]
+        assert (newest["status"], newest["error"]) == ("ok", ""), newest
         assert app.messages[-1] == ("Transcription failed: the window went away", True)
-        assert [e["text"] for e in app.history.entries()] == ["This text made it."]
+        assert app.history.entries()[0] == {"time": newest["time"], "text": "This text made it too."}
+        # A history that cannot be written: the text exists, so "ok" all the
+        # same — the History page lists that recording on its own.
+        real_write = history_module.atomic_write_json
+        history_module.atomic_write_json = _full_disk
+        try:
+            app.transcriber.answer = "Words the history did not take."
+            app._process(audio, None, SOURCE_MIC)
+        finally:
+            history_module.atomic_write_json = real_write
+        assert app.failed_takes.entries()[0]["status"] == "ok"
+        assert app.inserted[-1] == "Words the history did not take."
+        assert len(kept(app)) == 6
 
         # --- history off: nothing stored, the message as it always was ------
         cfg["history_enabled"] = False
         app.transcriber.answer = RuntimeError("boom")
         app._process(audio, None, SOURCE_MIC)
         assert app.messages[-1] == ("Transcription failed: boom", True)
-        assert len(kept(app)) == 2
+        app.transcriber.answer = "Nothing of this is stored."
+        app._process(audio, None, SOURCE_MIC)
+        assert len(kept(app)) == 6 and app.inserted[-1] == "Nothing of this is stored."
         cfg["history_enabled"] = True
 
         # --- a store that cannot write, and a stub that predates the store --
         (tmp / "a-file").write_text("", encoding="utf-8")
         unkept = _App(tmp, cfg)
+        unkept.history = TranscriptHistory(tmp / "unkept-history.json")
         unkept.failed_takes = FailedTakes(tmp / "a-file" / "failed-takes")
         unkept.transcriber.answer = RuntimeError("boom")
         unkept._process(audio, None, SOURCE_MIC)
         assert unkept.messages[-1] == ("Transcription failed: boom. " + NOT_KEPT_NOTE, True)
         assert notification_target(unkept.messages[-1][0]) == ("log", "")
+        # A recording that cannot be kept never costs the take itself.
+        unkept.transcriber.answer = "Dictated although nothing could be kept."
+        unkept._process(audio, None, SOURCE_MIC)
+        assert unkept.inserted == ["Dictated although nothing could be kept."]
+        assert [e["text"] for e in unkept.history.entries()] == unkept.inserted
         del unkept.failed_takes
+        unkept.transcriber.answer = RuntimeError("boom")
         unkept._process(audio, None, SOURCE_MIC)
         assert unkept.messages[-1] == ("Transcription failed: boom", True)
+
+        # --- what a quit left pending is failed at the next start ------------
+        cut = app.failed_takes.keep(audio, SOURCE_MIC, status="pending", timestamp=time.time() - 60)
+        start_purge(app.failed_takes, interrupted_before=time.time(), interrupted_error=INTERRUPTED_ERROR)
+        for worker in threading.enumerate():
+            if worker.name == "failed-takes-purge":
+                worker.join(timeout=30)
+        assert (kept(app)[cut["id"]]["status"], kept(app)[cut["id"]]["error"]) == (
+            "failed", INTERRUPTED_ERROR
+        )
+        # Start from a known history and store for the retries below.
+        for take in app.failed_takes.entries():
+            if take["status"] != "failed" or take["id"] == cut["id"]:
+                assert app.failed_takes.remove(take["id"]) is True
+        assert len(kept(app)) == 2
+        app.history.clear()
+        app.history.add("This text made it.")
+        app.inserted.clear()
 
         # --- a retry that works ---------------------------------------------
         newer = "A dictation made after the failed take."
@@ -2762,27 +3031,93 @@ def _failed_take_is_kept_and_retried():
         assert [e["text"] for e in stored] == [
             newer, "This text made it.", "Minutes: the words that were found"
         ], stored
-        assert abs(stored[2]["time"] - take["time"]) < 1e-6, "not stored at the take's own time"
-        assert take["id"] not in kept(app)
+        assert stored[2]["time"] == take["time"], "not stored at the take's own time"
+        # The take stays, as "ok", until it expires (#506) — it can be
+        # transcribed again.
+        assert (kept(app)[take["id"]]["status"], kept(app)[take["id"]]["error"]) == ("ok", "")
         assert app.inserted == [] and app.injector.copied == [] and app.injector.typed == []
         assert not [p for p in app.posts if p[0] == "flash_text"], app.posts
         assert app.messages[-1] == (RETRY_DONE, True)
+
+        # --- transcribed again: the transcript is replaced, the take stays ---
+        app.transcriber.answer = "the same words, heard better"
+        retry(app, take["id"])
+        stored = app.history.entries()
+        assert [e["text"] for e in stored] == [
+            newer, "This text made it.", "the same words, heard better"
+        ], stored
+        assert stored[2]["time"] == take["time"]
+        assert kept(app)[take["id"]]["status"] == "ok" and app.messages[-1] == (RETRY_DONE, True)
+        # One that fails, finds no speech or produces a recognition error
+        # leaves the take "ok" and the transcript it has untouched — and says
+        # so. A manual retry gets no automatic second attempt.
+        app.transcriber.calls = 0
+        app.transcriber.answer = RuntimeError("broken now")
+        retry(app, take["id"])
+        assert app.transcriber.calls == 1, "a manual retry was retried automatically"
+        assert app.messages[-1] == ("Retry failed: broken now. " + TRANSCRIPT_STAYS_NOTE, True)
+        app.transcriber.answer = ""
+        retry(app, take["id"])
+        assert app.messages[-1] == (with_note(RETRY_NO_SPEECH, TRANSCRIPT_STAYS_NOTE), True)
+        app.transcriber.answer = "word " * 200
+        retry(app, take["id"])
+        assert app.messages[-1][0].startswith("The retry produced what looks like a recognition")
+        assert app.messages[-1][0].endswith(TRANSCRIPT_STAYS_NOTE)
+        real_write = history_module.atomic_write_json
+        history_module.atomic_write_json = _full_disk
+        try:
+            app.transcriber.answer = "words a full disk refused"
+            retry(app, take["id"])
+        finally:
+            history_module.atomic_write_json = real_write
+        assert "could not be saved to the history" in app.messages[-1][0]
+        assert app.messages[-1][0].endswith(TRANSCRIPT_STAYS_NOTE)
+        app.injector.copied.clear()
+        assert (kept(app)[take["id"]]["status"], kept(app)[take["id"]]["error"]) == ("ok", "")
+        assert [e["text"] for e in app.history.entries()] == [
+            newer, "This text made it.", "the same words, heard better"
+        ]
+        # Its recording deleted while it is transcribed again (the History
+        # page's delete of a transcript's recording): the transcript it had
+        # is put back, not lost with the new one.
+        real_replace = app.history.replace
+
+        def _replace_then_delete(*args, **kwargs):
+            replaced = real_replace(*args, **kwargs)
+            app.failed_takes.remove(take["id"])
+            return replaced
+
+        app.history.replace = _replace_then_delete
+        app.transcriber.answer = "words of a recording deleted under them"
+        try:
+            retry(app, take["id"])
+        finally:
+            del app.history.replace
+        assert app.messages[-1] == (RETRY_DELETED, True)
+        assert [e["text"] for e in app.history.entries()] == [
+            newer, "This text made it.", "the same words, heard better"
+        ]
+        assert app.history.remove("the same words, heard better", take["time"]) is True
+        app.history.add("Minutes: the words that were found", timestamp=take["time"])
 
         # --- retries that keep the take -------------------------------------
         take = app.failed_takes.keep(audio, SOURCE_MIC, "first error")
         app.transcriber.answer = RuntimeError("second error")
         retry(app, take["id"])
         assert kept(app)[take["id"]]["error"] == "second error"
+        assert kept(app)[take["id"]]["status"] == "failed"
         assert app.messages[-1] == ("Retry failed: second error. " + STAYS_NOTE, True)
         assert notification_target(app.messages[-1][0]) == ("page", "History")
         app.transcriber.answer = ""
         retry(app, take["id"])
         assert kept(app)[take["id"]]["error"] == RETRY_NO_SPEECH_ERROR
+        assert kept(app)[take["id"]]["status"] == "empty"
         assert app.messages[-1] == (with_note(RETRY_NO_SPEECH, STAYS_NOTE), True)
         assert app.no_speech == []
         (tmp / "failed-takes" / f"{take['id']}.wav").write_bytes(b"not a wav at all")
         retry(app, take["id"])
         assert "RIFF" in kept(app)[take["id"]]["error"], kept(app)[take["id"]]
+        assert kept(app)[take["id"]]["status"] == "failed"
         assert app.messages[-1][0].startswith("Retry failed:")
         assert app.messages[-1][0].endswith(STAYS_NOTE)
 
@@ -2824,7 +3159,7 @@ def _failed_take_is_kept_and_retried():
         # --- a retry whose transcript is a recognition error ----------------
         app.transcriber.answer = "word " * 200  # 1000 characters in two seconds
         retry(app, take["id"])
-        assert take["id"] not in kept(app), "a stored recognition error kept its take"
+        assert kept(app)[take["id"]]["status"] == "ok", "a stored recognition error is a transcript"
         stored = app.history.entries()
         assert any(e["text"] == ("word " * 200).strip() for e in stored), stored[:1]
         assert app.messages[-1][0].startswith("Retry done, but the transcript looks like")
@@ -2888,18 +3223,18 @@ def _failed_take_is_kept_and_retried():
         # Deleted right after the write, before the second look: taken back out.
         take = app.failed_takes.keep(audio, SOURCE_MIC, "boom")
         app.transcriber.answer = "Words stored just as their recording was deleted."
-        real_add = app.history.add
+        real_replace = app.history.replace
 
-        def _add_then_delete(*args, **kwargs):
-            added = real_add(*args, **kwargs)
+        def _write_then_delete(*args, **kwargs):
+            replaced = real_replace(*args, **kwargs)
             app.failed_takes.remove(take["id"])
-            return added
+            return replaced
 
-        app.history.add = _add_then_delete
+        app.history.replace = _write_then_delete
         try:
             retry(app, take["id"])
         finally:
-            del app.history.add
+            del app.history.replace
         assert app.transcriber.answer not in [e["text"] for e in app.history.entries()]
         assert app.messages[-1] == (RETRY_DELETED, True)
 
@@ -14237,6 +14572,7 @@ def _history_page_lists_a_failed_take():
     from listen_to_me import settings_ui as _settings_module
     from listen_to_me.choices import SOURCE_SYSTEM
     from listen_to_me.failed_takes import FailedTakes
+    from listen_to_me.failed_takes_text import RETENTION_DAYS as _RETENTION_DAYS
     from listen_to_me.settings_ui import _RETRY_LABEL, _RETRYING_LABEL, SettingsWindow
     from listen_to_me.theme import apply_theme
 
@@ -14268,7 +14604,7 @@ def _history_page_lists_a_failed_take():
         window = SettingsWindow(stub)
         real_box = _settings_module.QMessageBox
         try:
-            assert "7 days" in window.chk_history_enabled.toolTip()
+            assert f"{_RETENTION_DAYS} day" in window.chk_history_enabled.toolTip()
             window._show_page("History")
             window._refresh_history()
 

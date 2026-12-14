@@ -51,7 +51,10 @@ from .config import (
 )
 from .failed_takes import FailedTakes, start_purge
 from .failed_takes_flow import (
+    MIN_TAKE_SECONDS,
     PURGE_INTERVAL_S,
+    KeptTake,
+    add_to_history,
     end_retry,
     finish_retry,
     implausible_retry,
@@ -60,8 +63,19 @@ from .failed_takes_flow import (
     refresh_history_page,
     report_failure,
     retry_failed,
+    transcribe,
 )
-from .failed_takes_text import RETRY_BUSY, RETRY_GONE, RETRY_UNREADABLE, RETRY_WITHHOLD
+from .failed_takes_text import (
+    EMPTY_FILLER,
+    INTERRUPTED_ERROR,
+    MAX_RETENTION_DAYS,
+    MIN_RETENTION_DAYS,
+    RETRY_BUSY,
+    RETRY_GONE,
+    RETRY_UNREADABLE,
+    RETRY_WITHHOLD,
+    STATUS_OK,
+)
 from .fillers import EMPTY_TRANSCRIPT, is_filler
 from .hallucination import implausible_reason
 from .history import TranscriptHistory, start_prune
@@ -1051,12 +1065,27 @@ class App:
         # Expired transcripts go off the startup path now and hourly from
         # _poll, together with the expired failed takes (purge_when_due).
         start_prune(self.history)
-        # The audio of takes whose transcription failed, kept for a retry from
-        # Settings → History (#363) — machine-local, never in the roaming
-        # config folder (see config.failed_takes_dir). Expired ones are purged
-        # off the startup path now and hourly from _poll (purge_when_due).
-        self.failed_takes = FailedTakes(failed_takes_dir())
-        start_purge(self.failed_takes)
+        # The audio of every take, kept for "recording_retention_days" so it
+        # can be transcribed again from Settings → History (#363, #506) —
+        # machine-local, never in the roaming config folder (see
+        # config.failed_takes_dir). Off the startup path: a take the last run
+        # left "pending" (a quit or a crash mid-transcription) is marked
+        # failed, then the expired ones are purged — and hourly from _poll
+        # (purge_when_due).
+        self.failed_takes = FailedTakes(
+            failed_takes_dir(),
+            retention_days=clamp_setting(
+                "recording_retention_days",
+                self.cfg["recording_retention_days"],
+                MIN_RETENTION_DAYS,
+                MAX_RETENTION_DAYS,
+            ),
+        )
+        start_purge(
+            self.failed_takes,
+            interrupted_before=time.time(),
+            interrupted_error=INTERRUPTED_ERROR,
+        )
         self._next_purge = time.monotonic() + PURGE_INTERVAL_S
         # The id of the kept take being transcribed again, or None — read by
         # the History page to label that row's button (see _retry_take).
@@ -1922,8 +1951,9 @@ class App:
         self.notify(withheld_message(bool(self.cfg["history_enabled"]), done=False))
 
     def _retry_take(self, take_id) -> None:
-        """Settings → History → Retry: transcribe a failed take's kept audio
-        again (#363). Main thread (an event handler).
+        """Settings → History → Retry: transcribe a take's kept audio again
+        (#363) — a failed one, or any other kept recording (#506), whatever
+        its status. Main thread (an event handler).
 
         Only from idle: the take runs through `_process` like a finished
         recording, so it holds PROCESSING — which blocks a new take exactly
@@ -1987,21 +2017,24 @@ class App:
         _withhold_transcript): once set, the transcript is stored in the
         history and nothing more reaches the cursor or the clipboard.
 
-        `retry` is the entry of a failed take kept for a retry (#363, see
-        `_retry_take`): `audio` is None then and read from the store here.
-        Its transcript goes through every step a take's does — filler filter,
-        implausibility check, the assistant profile of its source,
-        replacement rules — but never to the cursor (`failed_takes_flow.finish_retry`)."""
+        `retry` is the entry of a kept recording transcribed again (#363,
+        #506, see `_retry_take`): `audio` is None then and read from the store
+        here. Its transcript goes through every step a take's does — filler
+        filter, implausibility check, the assistant profile of its source,
+        replacement rules — but never to the cursor (`failed_takes_flow.finish_retry`).
+
+        A fresh take's audio is kept before anything else happens to it
+        (`failed_takes_flow.KeptTake`, #506), and every way out of here
+        settles that recording: "ok", "empty" or "failed"."""
         # The whole take, kept before live typing slices the already committed
         # part off `audio` below: a recording that produced no text is
         # diagnosed from everything the microphone delivered, not from
-        # whatever tail was left over — and it is what a failure keeps for a
-        # retry. Outside the try, so the failure path can always read it.
+        # whatever tail was left over — and it is what is kept for a retry.
         captured = audio
-        # Whether the model already handed text back. A failure before that
-        # (a model that would not load, a missing CUDA library) cost the take
-        # its words and keeps its audio; one after it did not (report_failure).
-        transcribed = False
+        # This take's recording in the store, "pending" until one of the ways
+        # out below settles it. Outside the try, so the failure path can
+        # always read it; it never raises (and never costs the take).
+        take = KeptTake(self, captured, source) if retry is None else None
         try:
             if retry is not None and audio is None:
                 audio = captured = self.failed_takes.load_audio(retry["id"])
@@ -2020,15 +2053,13 @@ class App:
                 prefix = live.committed_text
                 audio = audio[live.committed_frames :]
             text = ""
-            if len(audio) / SAMPLE_RATE >= 0.3:
-                self.transcriber.ensure_loaded(notify=self.notify, progress=self.progress)
-                text = self.transcriber.transcribe(
-                    audio, notify=self.notify, progress=self.progress
-                )
-            transcribed = True
+            if len(audio) / SAMPLE_RATE >= MIN_TAKE_SECONDS:
+                # Once more by itself after a failure, for a fresh take
+                # ("transcription_auto_retry"); a manual retry runs once.
+                text = transcribe(self, audio, auto_retry=retry is None)
             full_text = f"{prefix} {text}" if prefix and text else (prefix or text)
             if not full_text:
-                no_speech(self, captured, source, _clip_verdict(captured), retry)
+                no_speech(self, captured, source, _clip_verdict(captured), retry, take)
                 return
             # Text this take already put at the cursor. Live typing is
             # append-only and cannot take anything back, so the filler filter
@@ -2055,7 +2086,10 @@ class App:
                     # ellipsis or music glyph at the cursor is not a take
                     # somebody wants back.
                     log.info("transcript dropped: no letter or digit in %.60r", full_text)
-                    no_speech(self, captured, source, _clip_verdict(captured), retry)
+                    no_speech(
+                        self, captured, source, _clip_verdict(captured), retry, take,
+                        "Dropped — the transcript held no letter or digit.",
+                    )
                     return
                 if matched is not None:
                     # The phrase list alone cannot tell a hallucinated "Vielen
@@ -2085,7 +2119,7 @@ class App:
                         # Reported exactly like a take that produced no text at
                         # all, which is what this take really was: nothing is
                         # inserted, and nothing goes into the history either.
-                        no_speech(self, captured, source, verdict, retry)
+                        no_speech(self, captured, source, verdict, retry, take, EMPTY_FILLER)
                         return
             if not typed_already:
                 # A decoder loop, a prompt echo or more text than the audio can
@@ -2122,14 +2156,20 @@ class App:
                             # Stored as the normal path stores a transcript,
                             # with the user's replacement rules applied (not
                             # after live typing, which skips them as well).
-                            self.history.add(
+                            add_to_history(
+                                self,
                                 apply_replacements(full_text, self.cfg["replacements"])
                                 if live is None
-                                else full_text
+                                else full_text,
+                                take,
                             )
                             kept = True
                         except Exception:
                             log.exception("could not add transcript to history")
+                    # A transcript exists, stored or not: the recording is no
+                    # failed one (the History page lists it on its own when
+                    # no transcript joins it).
+                    take.settle(STATUS_OK)
                     self.last_transcript_unstored = not kept
                     where = "It is in Settings → History." if kept else "It was discarded."
                     self.notify(
@@ -2174,10 +2214,17 @@ class App:
             kept = False
             if self.cfg["history_enabled"]:
                 try:
-                    self.history.add(full_text)
+                    # At the take's own time — the value its kept recording
+                    # carries, which is what joins the two on the History
+                    # page (without a recording the history stamps it).
+                    add_to_history(self, full_text, take)
                     kept = True
                 except Exception:
                     log.exception("could not add transcript to history")
+            # Settled here, before anything is inserted: a failure from now
+            # on (the target window, live typing) does not make this a failed
+            # take — its transcript exists.
+            take.settle(STATUS_OK)
             if kept and original is not None:
                 # Same replacement rules as the rewrite, so the two differ
                 # only by what the assistant did.
@@ -2259,7 +2306,7 @@ class App:
             if retry is not None:
                 retry_failed(self, retry, exc)
             else:
-                report_failure(self, exc, captured, source, transcribed)
+                report_failure(self, exc, take)
         finally:
             self.post("done")
 
@@ -2932,6 +2979,15 @@ class App:
         # Synchronously: the settings window re-renders its History page right
         # after this returns, and a shortened limit must show there at once.
         self.history.prune()
+        # The recordings follow by themselves: that page's listing purges.
+        self.failed_takes.set_retention_days(
+            clamp_setting(
+                "recording_retention_days",
+                self.cfg["recording_retention_days"],
+                MIN_RETENTION_DAYS,
+                MAX_RETENTION_DAYS,
+            )
+        )
         self.tray.set_state(self.state)
         if self.overlay is not None:
             # Order matters: the always-on-top flag rebuilds the native window

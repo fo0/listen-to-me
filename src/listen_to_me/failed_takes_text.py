@@ -1,6 +1,7 @@
-"""How a failed take kept for a retry is put into words (#363).
+"""How a kept recording and its retry are put into words (#363, #506).
 
-`failed_takes` stores the audio; this module words it — the notifications
+`failed_takes` stores the audio of every finished take (since #506, not only
+of the failed ones); this module words it — the notifications
 the worker (`failed_takes_flow`) and `App._retry_take` send (`KEPT_NOTE`,
 `with_note`, the `RETRY_*` sentences), the hint line under a failed row on the History page
 (`describe`), the question its Delete… asks (`delete_prompt`) — and merges the
@@ -17,11 +18,26 @@ import time
 
 from .choices import source_label
 
-RETENTION_DAYS = 7  # how long `failed_takes.FailedTakes` keeps a take by default
+# How long `failed_takes.FailedTakes` keeps a recording: the
+# "recording_retention_days" setting, held to this range (#506).
+MIN_RETENTION_DAYS = 1
+MAX_RETENTION_DAYS = 7
+DEFAULT_RETENTION_DAYS = 1
+RETENTION_DAYS = DEFAULT_RETENTION_DAYS  # the name older callers import
+
+# What a take's "status" can be (`failed_takes.FailedTakes`): written as
+# "pending" before the transcription starts, then settled.
+STATUS_PENDING = "pending"  # being transcribed — or interrupted, until the next start
+STATUS_OK = "ok"  # a transcript exists
+STATUS_EMPTY = "empty"  # no speech recognized, or dropped as filler
+STATUS_FAILED = "failed"  # the transcription raised
+STATUSES = (STATUS_PENDING, STATUS_OK, STATUS_EMPTY, STATUS_FAILED)
 
 # Every note names the page the take is on — which is where
-# `app.notification_target` sends a click on the notification.
-KEPT_NOTE = f"The recording is kept for {RETENTION_DAYS} days — retry it in Settings → History."
+# `app.notification_target` sends a click on the notification. None of them
+# names a number of days: the retention is a setting, and a note sent an hour
+# before it was changed would then be wrong.
+KEPT_NOTE = "The recording is kept — retry it in Settings → History."
 NOT_KEPT_NOTE = "The recording could not be kept — see the log file."
 STAYS_NOTE = "The recording stays in Settings → History."
 RETRY_DONE = "Retry worked — the transcript is in Settings → History."
@@ -36,9 +52,34 @@ RETRY_DELETED = (
 )
 # A retry that failed after its take's retention ran out: the pin kept it for
 # the retry only, and the next listing purges it.
-EXPIRED_NOTE = f"Its {RETENTION_DAYS} days are over, so the recording is deleted now."
+EXPIRED_NOTE = "Its retention time is over, so the recording is deleted now."
+# A re-transcription of a take that already has a transcript did not deliver:
+# the transcript it has is not touched.
+TRANSCRIPT_STAYS_NOTE = "The transcript it already has stays in Settings → History."
+# The one automatic second attempt ("transcription_auto_retry").
+AUTO_RETRY_NOTE = "Transcription failed — trying once more."
+# A take cut short by a quit or a crash, as its row says it at the next start.
+INTERRUPTED_ERROR = "The app was closed before the transcription finished."
+EMPTY_NO_SPEECH = "No speech was recognized."
+EMPTY_FILLER = "Dropped as filler — the recording carried no signal."
 # "Don't insert this transcript" during a retry, which never inserts anything.
 RETRY_WITHHOLD = "Nothing to hold back — a retried recording is never inserted at the cursor."
+
+
+def clamp_retention_days(value) -> int:
+    """`value` as a whole number of days inside the range the setting offers;
+    anything unusable is the default."""
+    try:
+        days = int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_RETENTION_DAYS
+    return max(MIN_RETENTION_DAYS, min(MAX_RETENTION_DAYS, days))
+
+
+def known_status(value) -> str:
+    """A stored status, or "failed" for anything else — a take written by a
+    build before #506 has none, and every one of those was a failed take."""
+    return value if isinstance(value, str) and value in STATUSES else STATUS_FAILED
 
 
 def with_note(message: str, note: str) -> str:

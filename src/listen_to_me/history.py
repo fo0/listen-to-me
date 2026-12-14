@@ -2,9 +2,11 @@
 
 Keeps the most recent transcripts in a small JSON file next to the config so a
 transcript can be recovered from Settings → History if a paste is lost. Only the
-text is stored here — never the audio. The one exception lives in its own
-store: the audio of a take whose transcription failed is kept for 7 days so it
-can be retried from the same page (`failed_takes.py`, #363). Thread-safe: the
+text is stored here — never the audio. That lives in its own store: the
+recording of every take is kept for "recording_retention_days" so it can be
+transcribed again from the same page (`failed_takes.py`, #363, #506); a
+transcript is joined to its recording by the take's time, which both carry.
+Thread-safe: the
 recording worker appends while the settings window reads/clears on the main
 thread.
 
@@ -505,6 +507,46 @@ class TranscriptHistory:
                 entries = [entry] + entries[excess + 1 :] if index < excess else entries[excess:]
             self._save(entries, strict=strict)
         return True
+
+    def replace(self, text: str, timestamp: float, *, strict: bool = False) -> list[dict] | None:
+        """Store `text` as *the* transcript of the take recorded at
+        `timestamp`: every entry at that time is taken out and this one put
+        where it belongs in time, in one step under the lock. The entries it
+        replaced (none for a take that had no transcript yet); None — and
+        nothing written — for blank text.
+
+        For a kept recording transcribed again (#506): its transcript is
+        joined to it by this time (`_same_time`), so a second entry at the
+        same time would be a second transcript of one recording. No duplicate
+        check against the neighbouring entry, unlike `add`: skipping the write
+        would leave the recording without the transcript the user asked for.
+
+        Raises like `add`: `HistoryUnavailable` for a file that cannot be
+        read, and with `strict` the error of a write that failed — the stored
+        transcript is then untouched, the write being atomic.
+        """
+        text = (text or "").strip()
+        if not text:
+            return None
+        entry = {"time": float(timestamp), "text": text}
+        with self._lock:
+            entries = self._load()
+            replaced = [e for e in entries if _same_time(e.get("time"), entry["time"])]
+            entries = [e for e in entries if not _same_time(e.get("time"), entry["time"])]
+            index = len(entries)
+            while index and _later(entries[index - 1].get("time"), entry["time"]):
+                index -= 1
+            entries.insert(index, entry)
+            # Neither limit drops this entry, for the reasons `add` gives.
+            cutoff = self._cutoff()
+            if cutoff is not None:
+                entries = [e for e in entries if e is entry or not _expired(e, cutoff)]
+                index = next(i for i, e in enumerate(entries) if e is entry)
+            excess = len(entries) - self.max_entries
+            if excess > 0:
+                entries = [entry] + entries[excess + 1 :] if index < excess else entries[excess:]
+            self._save(entries, strict=strict)
+        return replaced
 
     def entries(self) -> list[dict]:
         """All stored transcripts, newest first.
