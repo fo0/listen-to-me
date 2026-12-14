@@ -327,6 +327,22 @@ def _sounds_render_valid_scaled_cached_wavs():
             assert 0 < low < high <= loudest <= 0.95 * 32767 + 1, (style, cue, low, high)
             assert sounds.wav(style, cue, 30) is sounds.wav(style, cue, 30), "cached"
 
+    # The shipped levels peak at half scale at most, so the bound above never
+    # meets the cap. A style loud enough to cross it pins the cap itself: the
+    # level still scales below it, and every volume above it lands on 0.95.
+    style = sounds.DEFAULT_STYLE
+    shipped = sounds.STYLES[style]
+    sounds.STYLES[style] = shipped._replace(level=0.9)
+    sounds.wav.cache_clear()
+    try:
+        cap = round(0.95 * 32767)
+        assert peak(sounds.wav(style, "start", 50)) < cap - 1000
+        for cue, volume in (("start", 60), ("stop", 100)):
+            assert abs(peak(sounds.wav(style, cue, volume)) - cap) <= 1, (cue, volume)
+    finally:
+        sounds.STYLES[style] = shipped
+        sounds.wav.cache_clear()
+
 
 def _config_read_failure_never_costs_the_file():
     """A config that cannot be READ must not be overwritten by the next save:
