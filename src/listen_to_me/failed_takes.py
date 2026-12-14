@@ -1,4 +1,4 @@
-"""The audio of takes whose transcription failed, kept on disk for a retry (#363).
+"""The audio of every finished take, kept on disk for a while (#363, #506).
 
 A take that raised in `App._process` before the model handed back any text — a
 model that would not load, a missing CUDA library, a crashed backend — used to
@@ -6,6 +6,15 @@ cost the recording. Most of those failures are fixed in Settings within
 minutes, but the words were said once, and asking for them again is the one
 thing a dictation tool must not do. So the audio is kept here, and Settings →
 History lists it with a Retry button (wording: `failed_takes_text`).
+
+Since #506 that holds for every take, not only for the ones that raised — the
+names (`failed_takes`, `FailedTakes`, `app.failed_takes`) are older than that.
+The recording is written *before* the transcription starts, with the status
+"pending", and settled once the take's fate is known: "ok" (a transcript
+exists), "empty" (no speech recognized, or dropped as filler) or "failed" (the
+transcription raised). A take that is still "pending" at the next start was
+cut short by a quit or a crash, and `fail_pending` says so. Any kept recording
+can be transcribed again, whatever its status.
 
 Apart from history.json on purpose — and not in the config folder at all, see
 `config.failed_takes_dir` for why: every reader of `TranscriptHistory.entries()`
@@ -15,15 +24,16 @@ drops text-less entries and would then rewrite the file without them.
 
 This is audio of what the user said, so it is bounded on every side: only
 while the history is on (the caller checks — history off promises nothing is
-stored); `RETENTION_DAYS` days, purged at startup, hourly while the app runs,
-on every write and every listing; at most `max_takes` and `max_bytes` of audio
-(an hour-long take is 115 MB); a directory only this user can reach, files
+stored); the "recording_retention_days" setting (1–7 days, `set_retention_days`),
+purged at startup, hourly while the app runs, on every write and every listing;
+at most `max_takes` and `max_bytes` of audio (an hour-long take is 115 MB), the
+oldest takes that have their transcript going first; a directory only this user can reach, files
 0600. A file that cannot be *read* right now is skipped, never deleted — only
 corruption drops a take.
 
 One take is ``<id>.wav`` (16 kHz mono 16-bit PCM, `failed_takes_wav`) plus
-``<id>.json`` (its metadata), id a uuid4 hex. The json is written last, so it
-commits the take. The directory is hand-editable: only names matching `_TAKE_FILE` count, an id
+``<id>.json`` (its metadata: time, source, seconds, error, status), id a uuid4
+hex. The json is written last, so it commits the take. The directory is hand-editable: only names matching `_TAKE_FILE` count, an id
 comes from a file name (never a json value) and is re-validated before a path
 is built from it, and every json field is normalized before it reaches a
 QLabel. Qt-free and numpy-optional, so the self-test runs it on the CI runner,
@@ -34,7 +44,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import os
 import re
 import threading
@@ -46,86 +55,37 @@ from . import failed_takes_wav as wav
 from .audio import SAMPLE_RATE
 from .choices import SOURCE_MIC, known_source
 from .config import atomic_write_json, sweep_stale_tmp
-from .failed_takes_text import RETENTION_DAYS
+from .failed_takes_fields import _clock, _error_text, _own_dir, _seconds, valid_id
+from .failed_takes_text import (
+    DEFAULT_RETENTION_DAYS,
+    STATUS_FAILED,
+    STATUS_OK,
+    STATUS_PENDING,
+    STATUSES,
+    clamp_retention_days,
+    known_status,
+)
 
 log = logging.getLogger(__name__)
 
-MAX_TAKES = 50
-MAX_BYTES = 1 << 30  # a broken model for a week of fifteen-minute meetings
+MAX_TAKES = 500  # every take is kept now (#506), not only the failed ones
+MAX_BYTES = 1 << 30  # a week of fifteen-minute meetings
 
 # fullmatch, never `^…$`: `$` also matches before a trailing newline.
 _TAKE_FILE = re.compile(r"([0-9a-f]{32})\.(wav|json)")
-_TAKE_ID = re.compile(r"[0-9a-f]{32}")
-_ERROR_CHARS = 500
 _JSON_MAX_BYTES = 64 * 1024  # a take's metadata is ~200 bytes
 _ORPHAN_AGE_S = 3600.0  # the gate config.sweep_stale_tmp uses
-_CLOCK_SKEW_S = 86400.0
-
-
-def valid_id(take_id) -> str | None:
-    """`take_id` when it is an id this store could have made, else None."""
-    return take_id if isinstance(take_id, str) and _TAKE_ID.fullmatch(take_id) else None
-
-
-def _own_dir(path: Path, *, create: bool) -> bool:
-    """Make sure `path` is a directory only this user can reach; False when it
-    does not exist and `create` is off.
-
-    Mirrors `theme._own_dir`, which cannot be imported without Qt:
-    ``mkdir(exist_ok=True)`` accepts a directory — or a symlink to one —
-    another account created first. Checked on every access, not only on
-    creation, so a directory swapped for a symlink later is refused as well.
-    POSIX only: Windows keeps the restriction in the profile's ACL.
-    """
-    if create:
-        path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    elif not path.exists() and not path.is_symlink():
-        return False
-    if os.name != "posix":
-        return True
-    if path.is_symlink():  # before stat/chmod, which both follow symlinks
-        raise OSError(f"{path} is a symlink — refusing to keep recordings there")
-    owner = os.stat(path).st_uid
-    if owner != os.getuid():
-        raise OSError(f"{path} is owned by uid {owner}, not {os.getuid()}")
-    os.chmod(path, 0o700)
-    return True
-
-
-def _clock(value, fallback: float, now: float) -> float:
-    """A stored take time as an epoch float. Unusable — or further ahead than
-    a clock correction explains — reads as `fallback`: a hand-edited time a
-    year ahead would keep the audio a year past its promised week."""
-    try:
-        when = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return fallback
-    if not math.isfinite(when) or when <= 0 or when > now + _CLOCK_SKEW_S:
-        return fallback
-    return when
-
-
-def _seconds(value) -> float:
-    try:
-        seconds = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return 0.0
-    return seconds if math.isfinite(seconds) and 0 <= seconds <= wav.MAX_SECONDS else 0.0
-
-
-def _error_text(value) -> str:
-    text = value.strip() if isinstance(value, str) else ("" if value is None else str(value))
-    return text if len(text) <= _ERROR_CHARS else text[:_ERROR_CHARS].rstrip() + "…"
 
 
 class FailedTakes:
-    """The store. Thread-safe: the recording worker keeps a take (and a retry
-    updates or removes one) while the Settings window lists them."""
+    """The store. Thread-safe: the recording worker keeps a take and settles
+    it (and a retry updates or removes one) while the Settings window lists
+    them."""
 
     def __init__(
         self,
         directory: Path,
-        retention_days: float = RETENTION_DAYS,
+        retention_days: float = DEFAULT_RETENTION_DAYS,
         max_takes: int = MAX_TAKES,
         max_bytes: int = MAX_BYTES,
     ):
@@ -140,7 +100,7 @@ class FailedTakes:
     def pin(self, take_id) -> dict | None:
         """Look the take up and keep it from the purge and the caps until
         `unpin` (`App._retry_take`); its entry, or None when it is not kept.
-        A take retried at the end of its week would otherwise expire mid-retry
+        A take retried at the end of its retention would otherwise expire mid-retry
         (every History listing purges, and so does the hourly purge) and its
         finished transcript be discarded as deleted. Delete… and Clear still
         remove it — the user's word, not the purge's. One step under the lock,
@@ -159,9 +119,27 @@ class FailedTakes:
         with self._lock:
             self._pinned = None
 
-    def keep(self, audio, source, error, timestamp: float | None = None) -> dict | None:
-        """Store a failed take; its listed entry, or None (logged) when it
-        could not be written — the caller's notification then says so."""
+    def set_retention_days(self, days) -> int:
+        """Keep takes for `days` from now on (the setting, held to its 1–7
+        range); the days in effect. Takes past the new limit go with the next
+        purge or listing; `entries()` reports the new "expires" at once."""
+        days = clamp_retention_days(days)
+        with self._lock:
+            self.retention_s = days * 86400.0
+        return days
+
+    def keep(
+        self,
+        audio,
+        source,
+        error="",
+        timestamp: float | None = None,
+        status: str = STATUS_FAILED,
+    ) -> dict | None:
+        """Store a take's recording; its listed entry, or None (logged) when
+        it could not be written — the caller's notification then says so.
+        `status` is "pending" for a take about to be transcribed
+        (`set_status` settles it); the default keeps a failed one."""
         take_id = uuid.uuid4().hex
         now = time.time()
         tmp: Path | None = None
@@ -175,6 +153,7 @@ class FailedTakes:
                 "source": known_source(source) or SOURCE_MIC,
                 "seconds": round(len(pcm) / 2 / SAMPLE_RATE, 2),
                 "error": _error_text(error),
+                "status": known_status(status),
             }
             _own_dir(self.directory, create=True)
             # Written outside the lock — a long take is tens of megabytes, and
@@ -183,12 +162,17 @@ class FailedTakes:
             tmp = wav.write_temp(self.directory, f"{take_id}.", pcm)
             with self._lock:
                 takes, _expired = self._current(now)
-                # Room for this one, the oldest first. The new take itself is
-                # always kept, however large: it is the one just lost — and
-                # so is a pinned one, which a retry is reading right now.
+                # Room for this one: the oldest takes that have a transcript
+                # first — their words are safe in the history — then the
+                # oldest of the others, whose audio is the only copy. The new
+                # take itself is always kept, however large: it is the one
+                # just recorded — and so is a pinned one, which a retry is
+                # reading right now.
                 sizes = {take["id"]: self._size(take["id"]) for take in takes}
                 total, count = len(pcm) + sum(sizes.values()), len(takes)
-                for old in sorted(takes, key=lambda take: take["time"]):
+                for old in sorted(
+                    takes, key=lambda take: (take["status"] != STATUS_OK, take["time"])
+                ):
                     if count < self.max_takes and total <= self.max_bytes:
                         break
                     if old["id"] == self._pinned:
@@ -204,14 +188,17 @@ class FailedTakes:
                     self._delete(take_id)  # a wav nothing commits is no take
                     raise
         except Exception:
-            log.exception("could not keep the recording of a failed transcription")
+            log.exception("could not keep the recording of a take")
             if tmp is not None:
                 try:
                     tmp.unlink()
                 except OSError:
                     pass
             return None
-        log.info("kept the %.1f s recording of a failed take as %s", entry["seconds"], take_id)
+        log.info(
+            "kept the %.1f s recording of a take (%s) as %s",
+            entry["seconds"], entry["status"], take_id,
+        )
         return self._listed(entry)
 
     def entries(self) -> list[dict]:
@@ -252,9 +239,62 @@ class FailedTakes:
             raise FileNotFoundError(f"{path} does not exist")
         return wav.read(path)
 
+    def wav_path(self, take_id) -> Path | None:
+        """The take's wav file, for playing it back — or None when the id is
+        not one this store makes, the take is not kept (any more) or the
+        directory is one `_own_dir` refuses. The file can still be purged or
+        deleted while it is played: a player has to cope with that."""
+        take_id = valid_id(take_id)
+        if take_id is None:
+            return None
+        try:
+            if not _own_dir(self.directory, create=False):
+                return None
+            path = self._path(take_id, "wav")
+            if path.is_symlink() or not path.is_file():
+                return None
+            return path if self._path(take_id, "json").is_file() else None
+        except OSError:
+            log.warning("could not look up the kept recording %s", take_id, exc_info=True)
+            return None
+
+    def set_status(self, take_id, status, error=None) -> bool:
+        """Settle a take: `status` is one of `failed_takes_text.STATUSES`,
+        `error` its one-line reason (None leaves the stored one). False —
+        logged where it is a failure — when the status is unknown, the take is
+        gone or it could not be written."""
+        if status not in STATUSES:
+            log.warning("refusing the status %.40r for a kept recording", status)
+            return False
+        return self._rewrite(take_id, status, error)
+
     def update_error(self, take_id, error) -> bool:
-        """Replace a take's error after a retry that failed as well. False —
-        logged where it is a failure — when the take is gone or unwritable."""
+        """Replace a take's error after a retry that failed as well; its
+        status stays. False — logged where it is a failure — when the take is
+        gone or unwritable."""
+        return self._rewrite(take_id, None, error)
+
+    def fail_pending(self, before: float, error) -> int:
+        """Mark every take still "pending" that was recorded before `before`
+        as failed, with `error`; how many. At startup, with the app's start
+        time: such a take was being transcribed when the app quit or crashed,
+        and nothing will ever settle it. A take recorded since is this run's
+        own and left alone."""
+        marked = 0
+        with self._lock:
+            takes, _expired = self._current(time.time())
+            for take in takes:
+                if take["status"] != STATUS_PENDING or take["time"] >= before:
+                    continue
+                take["status"], take["error"] = STATUS_FAILED, _error_text(error)
+                try:
+                    atomic_write_json(self._path(take["id"], "json"), take)
+                    marked += 1
+                except Exception:
+                    log.exception("could not update the kept recording %s", take["id"])
+        return marked
+
+    def _rewrite(self, take_id, status, error) -> bool:
         take_id = valid_id(take_id)
         if take_id is None:
             return False
@@ -267,7 +307,10 @@ class FailedTakes:
                 entry = self._read(take_id, time.time())
                 if entry is None:
                     return False
-                entry["error"] = _error_text(error)
+                if status is not None:
+                    entry["status"] = status
+                if error is not None:
+                    entry["error"] = _error_text(error)
                 atomic_write_json(self._path(take_id, "json"), entry)
             except Exception:
                 log.exception("could not update the kept recording %s", take_id)
@@ -355,7 +398,7 @@ class FailedTakes:
                 # the only copy over a lock that is gone a second later. But
                 # one that is never readable (an ACL that denies it) still
                 # ages out, by its files' own time, or it would be kept past
-                # its 7 days, unlisted, for good.
+                # its retention, unlisted, for good.
                 if not pinned and self._aged_out(take_id, now):
                     log.warning("dropping the kept recording %s — unreadable, expired", take_id)
                     removed += int(self._delete(take_id))
@@ -413,6 +456,7 @@ class FailedTakes:
             "source": known_source(data.get("source")) or SOURCE_MIC,
             "seconds": _seconds(data.get("seconds")),
             "error": _error_text(data.get("error")),
+            "status": known_status(data.get("status")),
         }
 
     def _delete(self, take_id: str, *, strict: bool = False) -> bool:
@@ -433,20 +477,30 @@ class FailedTakes:
         return removed
 
 
-def start_purge(store: FailedTakes) -> None:
+def start_purge(
+    store: FailedTakes, interrupted_before: float | None = None, interrupted_error: str = ""
+) -> None:
     """Purge expired takes once, off the startup path. Never raises: a store
-    that cannot be cleaned up must not cost the app its start."""
+    that cannot be cleaned up must not cost the app its start.
+
+    With `interrupted_before` (the app's start time, at startup only) the
+    takes a quit or a crash left "pending" are marked failed first
+    (`FailedTakes.fail_pending`)."""
 
     def purge() -> None:
         try:
+            if interrupted_before is not None:
+                marked = store.fail_pending(interrupted_before, interrupted_error)
+                if marked:
+                    log.info("marked %d interrupted recording(s) as failed", marked)
             removed = store.purge_expired()
         except Exception:
             log.exception("could not purge the expired recordings in %s", store.directory)
             return
         if removed:
-            log.info("purged %d expired or unreadable failed recording(s)", removed)
+            log.info("purged %d expired or unreadable recording(s)", removed)
 
     try:
         threading.Thread(target=purge, name="failed-takes-purge", daemon=True).start()
     except Exception:
-        log.exception("could not start the purge of expired failed recordings")
+        log.exception("could not start the purge of expired recordings")

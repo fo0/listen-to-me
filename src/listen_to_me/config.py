@@ -320,10 +320,17 @@ DEFAULTS: dict = {
     "cpu_threads": 0,
     # Keep a local history of transcribed text so a lost transcript can be
     # recovered from Settings → History. Stored in history.json next to this
-    # config file. Never audio — except a take whose transcription failed,
-    # kept 7 days for a retry in failed_takes_dir() (machine-local, see
-    # there), and only while this is on.
+    # config file. While this is on, the audio of every take is kept as well,
+    # for recording_retention_days, in failed_takes_dir() (machine-local, see
+    # there) — so a take can be transcribed again. Off stores neither.
     "history_enabled": True,
+    # How many days the recording of a take is kept before it is deleted
+    # (1-7, held to that range at the point of use). Purged at startup, hourly
+    # while the app runs, and whenever the recordings are listed.
+    "recording_retention_days": 1,
+    # Try a transcription that failed once more, automatically, before the
+    # take is reported as failed (the model is unloaded in between).
+    "transcription_auto_retry": True,
     # How many of the most recent transcripts to keep.
     "history_max": 200,
     # Delete transcripts older than this many days (0 = keep them until
@@ -445,13 +452,14 @@ FAILED_TAKES_DIR_NAME = "failed-takes"
 
 
 def failed_takes_dir() -> Path:
-    """Where the audio of a take whose transcription failed is kept for a
-    retry (#363, `failed_takes.py`) — deliberately NOT beside the config.
+    """Where the audio of every take is kept for "recording_retention_days",
+    so it can be transcribed again (#363, #506, `failed_takes.py`) —
+    deliberately NOT beside the config.
 
     `config_dir()` is ``%APPDATA%``, the *roaming* profile on Windows: in a
     corporate domain, roaming profiles and folder redirection copy it to a
     file server at every logoff, and up to a gigabyte of voice recordings
-    would end up there, outliving the 7-day purge, Delete… and "Clear
+    would end up there, outliving the purge, Delete… and "Clear
     history…" on this machine. So each platform gets the place that stays
     local and is skipped by backups:
 

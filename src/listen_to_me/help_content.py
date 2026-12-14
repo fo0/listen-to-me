@@ -14,7 +14,6 @@ from __future__ import annotations
 import html
 
 from . import APP_NAME, REPO_URL
-from .failed_takes_text import RETENTION_DAYS
 
 HELP_CATEGORIES: tuple[str, ...] = (
     "Quick Reference",
@@ -145,8 +144,9 @@ and set it to <b>CPU</b>. No CUDA required. It is a bit slower but reliable; for
 the small models the difference is minor.</p>
 
 <p><b>The recording that failed is not lost.</b> While the history is on, its
-audio is kept for {RETENTION_DAYS}&nbsp;days: once the device is fixed, press <b>Retry</b> on
-its row in <b>Settings → History</b> to transcribe it again.</p>
+audio is kept for the days set under <b>Keep recordings for</b>: once the device
+is fixed, press <b>Retry</b> on its row in <b>Settings → History</b> to
+transcribe it again.</p>
 
 <p><b>Use the GPU (NVIDIA graphics cards only).</b> For <b>faster-whisper</b>,
 you need a recent NVIDIA driver plus <b>cuBLAS&nbsp;12 only</b> &mdash; cuDNN is
@@ -426,10 +426,12 @@ with the floating icon switched off, and clicks pass straight through the bubble
     {
         "id": "history",
         "category": "Features",
-        "title": "Transcript history, search & failed takes recovery",
+        "title": "Transcript history, search & kept recordings",
         "body": f"""
-<p>Every finished transcript is stored locally in <b>Settings → History</b>
-(text only &mdash; audio is never kept for successful recordings).</p>
+<p>Every finished transcript is stored locally in <b>Settings → History</b>,
+and with it the audio of the take, for the days set under <b>Keep recordings
+for</b> (1&ndash;7, one by default) &mdash; then it is deleted automatically.
+Turning the history off stores neither.</p>
 <ul>
 <li><b>Fast search (<code>Ctrl+F</code>):</b> search by words, exact
 <code>"quoted phrases"</code>, exclusions (<code>-meeting</code>), or date/time
@@ -441,9 +443,15 @@ floating icon menus also include <b>Copy last transcript</b> and <b>Recent
 transcripts</b> (last 5, numbered <code>1</code>&ndash;<code>5</code>).</li>
 <li><b>Retention:</b> cap the number of entries or set <b>Delete transcripts
 after</b> a number of days (default <i>Never</i>).</li>
-<li><b>Failed takes recovery:</b> when a transcription fails while history is
-enabled, its audio is kept locally for {RETENTION_DAYS}&nbsp;days so you can fix
-the engine or device and press <b>Retry</b> on its row without re-recording.</li>
+<li><b>Play &amp; transcribe again:</b> a transcript whose recording is still
+kept has <b>Play</b> and <b>Transcribe again</b> on its row &mdash; the new
+transcript replaces the old one. Deleting the transcript deletes its recording
+too.</li>
+<li><b>Failed takes recovery:</b> a take whose transcription failed (it is tried
+once more automatically, unless <b>Retry a failed transcription once
+automatically</b> is off), found no speech, or was cut short by quitting the
+app gets a row of its own &mdash; fix the engine or device and press
+<b>Retry</b> there without re-recording.</li>
 </ul>
 """,
     },

@@ -2,9 +2,11 @@
 
 Keeps the most recent transcripts in a small JSON file next to the config so a
 transcript can be recovered from Settings → History if a paste is lost. Only the
-text is stored here — never the audio. The one exception lives in its own
-store: the audio of a take whose transcription failed is kept for 7 days so it
-can be retried from the same page (`failed_takes.py`, #363). Thread-safe: the
+text is stored here — never the audio. That lives in its own store: the
+recording of every take is kept for "recording_retention_days" so it can be
+transcribed again from the same page (`failed_takes.py`, #363, #506); a
+transcript is joined to its recording by the take's time, which both carry.
+Thread-safe: the
 recording worker appends while the settings window reads/clears on the main
 thread.
 
@@ -299,7 +301,7 @@ def export_start_path(
     return filename
 
 
-def clear_prompt(count: int | None, filtered: bool = False, failed: int = 0) -> str:
+def clear_prompt(count: int | None, filtered: bool = False, recordings: int = 0) -> str:
     """The question Settings → History → "Clear history…" asks before it
     deletes anything.
 
@@ -317,29 +319,30 @@ def clear_prompt(count: int | None, filtered: bool = False, failed: int = 0) -> 
     so instead of leaving the user to infer it. An unreadable file lists no
     rows at all, so there the note would explain nothing and is left out.
 
-    `failed` is how many failed recordings are kept for a retry
-    (`failed_takes.py`). Clear deletes their audio as well, and audio is the
-    one thing this page holds that has no transcript anywhere — so the prompt
-    names them, and asks about them alone when no transcript is stored.
+    `recordings` is how many take recordings are kept (`failed_takes.py`,
+    #363, #506) — whatever became of their transcription, so none of them is
+    called "failed" here. Clear deletes their audio as well, and audio is the
+    one thing this page holds that may have no transcript anywhere — so the
+    prompt names them, and asks about them alone when no transcript is stored.
 
     Qt-free, so the wording is checkable on a headless runner.
     """
     try:
-        failed = max(0, int(failed))
+        recordings = max(0, int(recordings))
     except (TypeError, ValueError, OverflowError):
-        failed = 0
-    if count == 0 and failed:
-        if failed == 1:
-            head = "Delete the failed recording kept for a retry?"
+        recordings = 0
+    if count == 0 and recordings:
+        if recordings == 1:
+            head = "Delete the kept recording?"
             body = (
-                "Its audio is deleted, so it can no longer be retried, and this cannot "
-                "be undone."
+                "Its audio is deleted, so it can no longer be played or transcribed "
+                "again, and this cannot be undone."
             )
         else:
-            head = f"Delete the {failed} failed recordings kept for a retry?"
+            head = f"Delete the {recordings} kept recordings?"
             body = (
-                "Their audio is deleted, so they can no longer be retried, and this "
-                "cannot be undone."
+                "Their audio is deleted, so they can no longer be played or transcribed "
+                "again, and this cannot be undone."
             )
         if filtered:
             body += (
@@ -356,10 +359,10 @@ def clear_prompt(count: int | None, filtered: bool = False, failed: int = 0) -> 
     else:
         head = f"Delete all {count} stored transcripts?"
         body = "Every one of them is removed from the history and this cannot be undone."
-    if failed == 1:
-        body += "\n\nThe audio of the failed recording kept for a retry is deleted too."
-    elif failed:
-        body += f"\n\nThe audio of the {failed} failed recordings kept for a retry is deleted too."
+    if recordings == 1:
+        body += "\n\nThe audio of the one kept recording is deleted too."
+    elif recordings:
+        body += f"\n\nThe audio of the {recordings} kept recordings is deleted too."
     if filtered and count is not None:
         body += (
             "\n\nThe search field only narrows the list on this page — this "
@@ -397,6 +400,12 @@ def _same_time(stored, wanted) -> bool:
     if math.isfinite(a) and math.isfinite(b):
         return abs(a - b) < 1e-6
     return a == b or (math.isnan(a) and math.isnan(b))
+
+
+# The public name: Settings → History joins a transcript to its kept recording
+# by it (`failed_takes_text.join_recordings`), the take's time being the one
+# the transcript was stored under.
+same_time = _same_time
 
 
 def _expired(entry: dict, cutoff: float) -> bool:
@@ -505,6 +514,46 @@ class TranscriptHistory:
                 entries = [entry] + entries[excess + 1 :] if index < excess else entries[excess:]
             self._save(entries, strict=strict)
         return True
+
+    def replace(self, text: str, timestamp: float, *, strict: bool = False) -> list[dict] | None:
+        """Store `text` as *the* transcript of the take recorded at
+        `timestamp`: every entry at that time is taken out and this one put
+        where it belongs in time, in one step under the lock. The entries it
+        replaced (none for a take that had no transcript yet); None — and
+        nothing written — for blank text.
+
+        For a kept recording transcribed again (#506): its transcript is
+        joined to it by this time (`_same_time`), so a second entry at the
+        same time would be a second transcript of one recording. No duplicate
+        check against the neighbouring entry, unlike `add`: skipping the write
+        would leave the recording without the transcript the user asked for.
+
+        Raises like `add`: `HistoryUnavailable` for a file that cannot be
+        read, and with `strict` the error of a write that failed — the stored
+        transcript is then untouched, the write being atomic.
+        """
+        text = (text or "").strip()
+        if not text:
+            return None
+        entry = {"time": float(timestamp), "text": text}
+        with self._lock:
+            entries = self._load()
+            replaced = [e for e in entries if _same_time(e.get("time"), entry["time"])]
+            entries = [e for e in entries if not _same_time(e.get("time"), entry["time"])]
+            index = len(entries)
+            while index and _later(entries[index - 1].get("time"), entry["time"]):
+                index -= 1
+            entries.insert(index, entry)
+            # Neither limit drops this entry, for the reasons `add` gives.
+            cutoff = self._cutoff()
+            if cutoff is not None:
+                entries = [e for e in entries if e is entry or not _expired(e, cutoff)]
+                index = next(i for i, e in enumerate(entries) if e is entry)
+            excess = len(entries) - self.max_entries
+            if excess > 0:
+                entries = [entry] + entries[excess + 1 :] if index < excess else entries[excess:]
+            self._save(entries, strict=strict)
+        return replaced
 
     def entries(self) -> list[dict]:
         """All stored transcripts, newest first.
