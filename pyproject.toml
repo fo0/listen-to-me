@@ -29,7 +29,7 @@ openvino = [
 # NVIDIA Parakeet transcription backend (Settings → Whisper → Backend = Parakeet).
 # [cpu] pulls the CPU onnxruntime wheel; install onnxruntime-gpu yourself for CUDA.
 parakeet = [
-    "onnx-asr[cpu,hub]>=0.12",
+    "onnx-asr[cpu,hub]>=0.12.0",
 ]
 
 [project.urls]
