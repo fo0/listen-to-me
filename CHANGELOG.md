@@ -618,6 +618,12 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **No more blank gaps under the notes in Settings.** A wrapping note in a
+  settings card reserved several empty lines below it — most visibly between
+  **Install updates automatically** and **Include pre-releases** on the
+  Updates page, also on Engine, Audio and Assistant. The release history on
+  the Updates page now keeps a usable height and fills the rest of the page
+  instead of shrinking to a few rows. (#514)
 - **A failed automatic update download is not fetched again on every start.**
   After a network cut or timeout the version waits four hours, then longer
   after each further failure (at most a day), and only the first failure

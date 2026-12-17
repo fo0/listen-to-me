@@ -207,6 +207,54 @@ def elastic_label(*labels, min_chars: int = 24) -> None:
         )
         label.setSizePolicy(policy)
         label.setMinimumWidth(min_chars * label.fontMetrics().averageCharWidth())
+        label.installEventFilter(_form_height_cap())
+
+
+_FORM_HEIGHT_CAP = None
+
+
+def _form_height_cap():
+    """The shared event filter that keeps an elastic label in a QFormLayout
+    row no taller than its text.
+
+    QFormLayout sizes a row by the field's `sizeHint()`, and a wrapping
+    QLabel's hint is the height of its text wrapped at the hint's *width* —
+    for an elastic label that is the narrow explicit minimum, so a two-line
+    note laid out across the whole card still reserved five lines and left a
+    blank gap under it (Settings → Updates, Engine, Audio). Capping the
+    maximum height at `heightForWidth(actual width)` is what the layout
+    honours; it is re-measured whenever the width, the text or the font can
+    have changed. Other layouts already do height-for-width, and a cap would
+    only re-centre the label in its row there, so they are left alone.
+    """
+    global _FORM_HEIGHT_CAP
+    if _FORM_HEIGHT_CAP is None:
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtWidgets import QFormLayout
+
+        watched = (
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+            QEvent.Type.Paint,
+            QEvent.Type.FontChange,
+            QEvent.Type.StyleChange,
+        )
+
+        class _Cap(QObject):
+            def eventFilter(self, label, event):  # noqa: N802 (Qt naming)
+                if event.type() in watched:
+                    parent = label.parentWidget()
+                    form = parent.layout() if parent is not None else None
+                    if isinstance(form, QFormLayout) and form.indexOf(label) >= 0:
+                        need = label.heightForWidth(label.width())
+                        if need > 0:
+                            need = max(need, label.minimumHeight())
+                            if label.maximumHeight() != need:
+                                label.setMaximumHeight(need)
+                return False
+
+        _FORM_HEIGHT_CAP = _Cap()
+    return _FORM_HEIGHT_CAP
 
 
 def _set_label_role(label, role: str) -> None:

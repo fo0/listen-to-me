@@ -20719,6 +20719,50 @@ def _update_verdict(status: str) -> str:
     return match.group(1)
 
 
+def _elastic_hint_in_a_form_is_as_tall_as_its_text():
+    """An elastic hint in a QFormLayout row takes the height of its text at
+    the width it is laid out with — not the height at its narrow minimum
+    width, which left a blank gap under every such note (#514)."""
+    from PySide6.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QLabel, QVBoxLayout, QWidget
+
+    from listen_to_me.qtutil import elastic_label
+
+    app = _ensure_qapp()
+    top = QWidget()
+    outer = QVBoxLayout(top)
+    box = QGroupBox("Card")
+    form = QFormLayout(box)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+    form.addRow("", QCheckBox("Above"))
+    note = QLabel(
+        "Paused while the certificate check is off: an update is announced and "
+        "installed by hand, after its warning."
+    )
+    elastic_label(note)
+    form.addRow("", note)
+    form.addRow("", QCheckBox("Below"))
+    outer.addWidget(box)
+    outer.addStretch(1)
+    try:
+        for width in (720, 420, 900):
+            top.resize(width, 600)
+            top.show()
+            for _ in range(5):
+                app.processEvents()
+            need = note.heightForWidth(note.width())
+            assert note.height() == need, (width, note.height(), need)
+        # A longer text at the same width grows the row again.
+        note.setText(note.text() * 6)
+        top.repaint()
+        for _ in range(5):
+            app.processEvents()
+        need = note.heightForWidth(note.width())
+        assert note.height() == need, (note.height(), need)
+    finally:
+        top.close()
+        top.deleteLater()
+
+
 def _settings_updates_lists_the_release_history():
     """The Updates page is a release history, not only a list of updates
     (#314): newer releases, then the running build — marked, its changelog on
@@ -21732,6 +21776,8 @@ _LIGHT_CHECKS = [
     ("saved empty prompt shows what was stored", _saved_empty_prompt_shows_what_was_stored),
     ("settings updates lists the release history",
      _settings_updates_lists_the_release_history),
+    ("elastic hint in a form is as tall as its text",
+     _elastic_hint_in_a_form_is_as_tall_as_its_text),
     ("home stat cards are buttons to a screen reader", _home_stat_cards_are_buttons),
     ("hero and light/dark icon contrast", _hero_and_icon_contrast),
     ("bundled changelog parser", _bundled_changelog_parser),

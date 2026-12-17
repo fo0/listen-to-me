@@ -5616,7 +5616,10 @@ class SettingsWindow(QDialog):
         self.update_list = QListWidget()
         self.update_list.setObjectName("update_list")
         self.update_list.setAccessibleName("Release history")
-        self.update_list.setMaximumHeight(text_rows_height(self.update_list, 7))
+        # A floor, not a cap: the list takes whatever the page has left below
+        # the cards (stretch 1 further down) and never shrinks to a row or two
+        # when the banner above it grows — the page scrolls instead.
+        self.update_list.setMinimumHeight(text_rows_height(self.update_list, 10))
         self.update_list.currentRowChanged.connect(self._on_release_selected)
         self.update_list.setToolTip(
             "Releases, newest first: the newer ones you can install, then the version you "
@@ -5635,8 +5638,7 @@ class SettingsWindow(QDialog):
         more.addWidget(self.update_more_button)
         hbv.addLayout(more)
         self._sync_release_more()
-        layout.addWidget(history_box)
-        layout.addStretch(1)
+        layout.addWidget(history_box, 1)
         return page
 
     def _toggle_update_notes(self) -> None:
