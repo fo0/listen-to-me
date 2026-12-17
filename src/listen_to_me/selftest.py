@@ -15239,11 +15239,16 @@ def _history_page_lists_a_failed_take():
 
             # A failed recording is always rendered, the render cap counts
             # only the transcripts: one older than the newest 300 would be
-            # unreachable while a notification sends the user there.
+            # unreachable while a notification sends the user there. A
+            # no-speech one is capped with them — up to 500 can exist.
             stub.history.add("First transcript.", timestamp=time.time() - 30)
             stub.history.add("Second transcript.", timestamp=time.time() - 20)
             stub.failed_takes.keep(
                 [0.1] * 16000, SOURCE_SYSTEM, "too old to render", time.time() - 3600
+            )
+            silent = stub.failed_takes.keep(
+                [0.1] * 16000, SOURCE_SYSTEM, "silent and capped", time.time() - 1800,
+                status="empty",
             )
             real_limit = _settings_module._HISTORY_RENDER_LIMIT
             _settings_module._HISTORY_RENDER_LIMIT = 1
@@ -15253,8 +15258,12 @@ def _history_page_lists_a_failed_take():
                 _settings_module._HISTORY_RENDER_LIMIT = real_limit
             shown = page_text()
             assert "too old to render" in shown, shown
-            assert "Showing the 1 most recent of 2 transcripts." in shown, shown
+            assert "silent and capped" not in shown, shown
+            assert (
+                "Showing the 1 most recent of 3 transcripts and recordings." in shown
+            ), shown
             assert "First transcript." not in shown
+            stub.failed_takes.remove(silent["id"])
             # An unreadable history.json still lists the recordings below its
             # note, and the note no longer says nothing is listed.
             stub.history.path.write_text("{ truncated", encoding="utf-8")
