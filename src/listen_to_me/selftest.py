@@ -5035,6 +5035,19 @@ def _quit_asks_while_a_take_would_be_lost():
     retry._request_quit()
     assert retry.quits == 1 and not retry.asked
 
+    # "Stays in History" only for a take whose recording is on disk — not
+    # merely because the history is on (a failed write keeps no entry).
+    import types
+
+    on_disk = _App(STATE_PROCESSING, answer=False)
+    on_disk.running_take = types.SimpleNamespace(entry={"id": "0123abcd"})
+    on_disk._request_quit()
+    assert on_disk.asked == [quit_question(STATE_PROCESSING, kept=True)], on_disk.asked
+    unwritten = _App(STATE_PROCESSING, answer=False)
+    unwritten.running_take = types.SimpleNamespace(entry=None)
+    unwritten._request_quit()
+    assert unwritten.asked == [quit_question(STATE_PROCESSING)], unwritten.asked
+
     shutting_down = _App(STATE_RECORDING)
     shutting_down._quitting = True
     shutting_down._request_quit()
@@ -7581,15 +7594,23 @@ def _auto_update_rules():
     # A stale marker still reports, but no longer keeps a start by hand quiet.
     assert rules.restart_notice(pending, (2026, 12, 5), now + 2 * hour)[2] is False
 
-    # --- the record survives a round trip, and a broken one is just empty -----
+    # --- the record survives a round trip; a missing one is empty, a broken
+    # one is unknown (None), never empty: that would drop the loop guard -----
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / rules.STATE_FILE_NAME
         assert rules.load_attempt(path) == {}
         assert rules.save_attempt(path, pending) and rules.load_attempt(path) == pending
         path.write_text("{not json", encoding="utf-8")
-        assert rules.load_attempt(path) == {}
+        assert rules.load_attempt(path) is None
         path.write_text("[1, 2]", encoding="utf-8")
-        assert rules.load_attempt(path) == {}
+        assert rules.load_attempt(path) is None
+
+    # --- a passing download failure holds its tag back, doubling per failure --
+    failed = {"download_failed": {"tag": "v1", "count": 1, "at": now}}
+    assert rules.download_retry_at("v1", failed, now) == now + hour * 4
+    assert rules.download_retry_at("v2", failed, now) == now, "another tag is not held"
+    failed["download_failed"]["count"] = 9
+    assert rules.download_retry_at("v1", failed, now) == now + rules.DOWNLOAD_RETRY_MAX_S
 
 
 def _auto_update_cycle():
@@ -7773,6 +7794,24 @@ def _auto_update_cycle():
             ]
             netutil.verify = lambda: True
 
+            # --- auto-update.json unreadable: the loop guard is unknown, so the
+            # update is announced and nothing is installed this session ----------
+            state_path.write_text("{truncated", encoding="utf-8")
+            app4u = _Stub(cfg)
+            app4u.auto_updater = u4u = autoupdate.AutoUpdater(app4u)
+            assert u4u.start() is False
+            tick(u4u)
+            app4u.drain()
+            assert u4u._candidate is None and u4u._ready is None
+            assert app4u.messages == [
+                ("Update available: v2099.1.1 — open Updates to review and install.", False)
+            ]
+            state_path.write_text("{}", encoding="utf-8")  # readable again
+            u4u._last_attempt = 0.0
+            tick(u4u)
+            app4u.drain()
+            assert u4u._candidate is None, "the guard stays unknown for this session"
+
             # --- insecure_ssl switched off while the check was in flight: the
             # unauthenticated answer still installs nothing ---------------------
             state_path.unlink(missing_ok=True)
@@ -7823,6 +7862,24 @@ def _auto_update_cycle():
             assert "v2099.1.1" in u5._skipped and u5._failures == 0
             tick(u5)
             assert u5._candidate is None and u5._ready is None
+
+            # --- a passing download failure: said once, backs off across starts -
+            state_path.unlink(missing_ok=True)
+            updater.download_asset = lambda *_a, **_kw: 1 / 0  # a passing failure
+            forced = []
+            for start in range(3):  # three starts; the third after the backoff
+                app5b = _Stub(cfg)
+                app5b.auto_updater = u5b = autoupdate.AutoUpdater(app5b)
+                for _ in range(2):  # the check, then the download
+                    tick(u5b)
+                    app5b.drain()
+                forced.append(sum(force for _m, force in app5b.messages))
+                record5 = rules.load_attempt(state_path)
+                assert "tag" not in record5, "a passing failure sets no loop guard"
+                record5["download_failed"]["at"] -= rules.CHECK_INTERVAL_S * start
+                rules.save_attempt(state_path, record5)
+            assert forced == [1, 0, 0] and record5["download_failed"]["count"] == 2
+            updater.download_asset = download
 
             # --- a failed check backs off instead of retrying at once -------------
             def broken(**_kw):
@@ -7882,6 +7939,20 @@ def _auto_update_switches():
         netutil.verify = lambda: False
         auto.setChecked(True)
         assert "Paused" in note.text()
+
+        # With the General page's box given, the note follows it unsaved.
+        netutil.verify = lambda: True
+        ssl = QCheckBox()
+        start3, auto3, note3 = QCheckBox(), QCheckBox(), QLabel()
+        auto3.setChecked(True)
+        AutoUpdateSwitches(start3, auto3, note3, start_choice=False, ssl_box=ssl)
+        assert "Paused" not in note3.text()
+        ssl.setChecked(True)
+        assert "Paused" in note3.text(), "ticking the SSL box re-syncs the note"
+        ssl.setChecked(False)
+        assert "Paused" not in note3.text()
+        for widget in (ssl, start3, auto3, note3):
+            widget.deleteLater()
 
         updater.can_self_update = lambda: False
         start2, auto2, note2 = QCheckBox(), QCheckBox(), QLabel()
@@ -15193,11 +15264,16 @@ def _history_page_lists_a_failed_take():
 
             # A failed recording is always rendered, the render cap counts
             # only the transcripts: one older than the newest 300 would be
-            # unreachable while a notification sends the user there.
+            # unreachable while a notification sends the user there. A
+            # no-speech one is capped with them — up to 500 can exist.
             stub.history.add("First transcript.", timestamp=time.time() - 30)
             stub.history.add("Second transcript.", timestamp=time.time() - 20)
             stub.failed_takes.keep(
                 [0.1] * 16000, SOURCE_SYSTEM, "too old to render", time.time() - 3600
+            )
+            silent = stub.failed_takes.keep(
+                [0.1] * 16000, SOURCE_SYSTEM, "silent and capped", time.time() - 1800,
+                status="empty",
             )
             real_limit = _settings_module._HISTORY_RENDER_LIMIT
             _settings_module._HISTORY_RENDER_LIMIT = 1
@@ -15207,8 +15283,12 @@ def _history_page_lists_a_failed_take():
                 _settings_module._HISTORY_RENDER_LIMIT = real_limit
             shown = page_text()
             assert "too old to render" in shown, shown
-            assert "Showing the 1 most recent of 2 transcripts." in shown, shown
+            assert "silent and capped" not in shown, shown
+            assert (
+                "Showing the 1 most recent of 3 transcripts and recordings." in shown
+            ), shown
             assert "First transcript." not in shown
+            stub.failed_takes.remove(silent["id"])
             # An unreadable history.json still lists the recordings below its
             # note, and the note no longer says nothing is listed.
             stub.history.path.write_text("{ truncated", encoding="utf-8")

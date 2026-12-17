@@ -40,6 +40,7 @@ FAILURE_BACKOFF_S = 15 * 60
 # The app must have been idle this long before an update restarts it: a take
 # that just ended is often followed by the next one.
 IDLE_QUIET_S = 120
+DOWNLOAD_RETRY_MAX_S = 24 * 3600  # cap of a failed download's doubling backoff
 # A restart marker older than this is not the restart it announced — a later
 # start by hand must open the way a start by hand does.
 RESTART_MARKER_MAX_AGE_S = 15 * 60
@@ -157,6 +158,28 @@ def auto_candidate(releases, current: tuple[int, ...], attempt: dict | None, ski
     return release
 
 
+def failed_downloads(tag: str, attempt: dict | None) -> tuple[int, float]:
+    """``(count, at)`` of the passing download failures `attempt` records for
+    `tag` (``download_failed``), ``(0, 0.0)`` for none or a broken entry."""
+    failed = (attempt or {}).get("download_failed")
+    try:
+        if isinstance(failed, dict) and failed.get("tag") == tag:
+            return max(0, int(failed.get("count") or 0)), float(failed.get("at") or 0)
+    except (TypeError, ValueError):
+        pass
+    return 0, 0.0
+
+
+def download_retry_at(tag: str, attempt: dict | None, now: float) -> float:
+    """When `tag` may be downloaded again — `now` without recorded failures; a
+    clock set back delays it by one backoff at most."""
+    count, at = failed_downloads(tag, attempt)
+    if count <= 0:
+        return now
+    delay = min(DOWNLOAD_RETRY_MAX_S, CHECK_INTERVAL_S * 2 ** min(count - 1, 16))
+    return min(at + delay, now + delay)
+
+
 def restart_notice(
     attempt: dict | None, current: tuple[int, ...], now: float
 ) -> tuple[str, bool, bool] | None:
@@ -185,17 +208,23 @@ def restart_notice(
     )
 
 
-def load_attempt(path: Path) -> dict:
-    """The attempt record, or {} when there is none or it cannot be read."""
+def load_attempt(path: Path) -> dict | None:
+    """The attempt record: {} when there is none, None when the file exists
+    but cannot be read or parsed. The loop guard is unknown then, so the
+    caller installs nothing automatically (announce only) — treating it as
+    empty would let a swap that fails every time repeat on every start."""
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except FileNotFoundError:
         return {}
     except Exception:
-        log.warning("could not read %s — treating it as empty", path, exc_info=True)
-        return {}
-    return data if isinstance(data, dict) else {}
+        log.warning("could not read %s — no automatic install", path, exc_info=True)
+        return None
+    if not isinstance(data, dict):
+        log.warning("%s holds no attempt record — no automatic install", path)
+        return None
+    return data
 
 
 def save_attempt(path: Path, data: dict) -> bool:

@@ -929,8 +929,8 @@ def quit_question(state: str, retrying: bool = False, kept: bool = False) -> str
     the history. "Quit" sits at the bottom of both menus, right under the
     entries used during a take, so one slip used to cost the dictation.
 
-    `kept`: the history is on, so the take's recording was written to disk
-    before its transcription started (failed_takes_flow.KeptTake, #506) — a
+    `kept`: the take's recording was written to disk before its
+    transcription started (failed_takes_flow.KeptTake, #506) — a
     quit costs the insertion, not the words: the next start lists the take
     in Settings → History as a failed row to retry. Still asked, since the
     text will not reach the cursor.
@@ -960,13 +960,13 @@ def quit_question(state: str, retrying: bool = False, kept: bool = False) -> str
     return None
 
 
-def _history_on(app) -> bool:
-    """Whether the history (and with it the recording of every take) is on —
-    False for a stub without a config, as `_request_quit` is borrowed by one."""
-    try:
-        return bool(app.cfg["history_enabled"])
-    except (AttributeError, KeyError, TypeError):
-        return False
+def _take_kept(app) -> bool:
+    """Whether the running take's recording is on disk — its `KeptTake` has an
+    entry. Not the history switch: with it on, a write that failed (full disk,
+    refused directory) or a take too short to keep has no recording, and a
+    quit then costs the words. getattr: `_request_quit` is borrowed by stubs."""
+    take = getattr(app, "running_take", None)
+    return getattr(take, "entry", None) is not None
 
 
 def _stop_playback(app) -> None:
@@ -1127,6 +1127,9 @@ class App:
         # The id of the kept take being transcribed again, or None — read by
         # the History page to label that row's button (see _retry_take).
         self.retrying_take: str | None = None
+        # The fresh take being transcribed, as kept on disk (KeptTake) — set by
+        # the worker, cleared by its "done"; read by the quit question.
+        self.running_take: KeptTake | None = None
         # Plays a kept recording from Settings → History (#506). Its end comes
         # back as a PLAYBACK_DONE event; a recording starting stops it.
         self.player = Player(self.post, lambda message: self.notify(message, force=True))
@@ -1657,6 +1660,7 @@ class App:
                 )
                 self._finish_recording()
         elif kind == "done":
+            self.running_take = None
             end_retry(self)  # before the state change: its re-render reads it
             self._set_state(STATE_IDLE)
         elif kind == "retry_take":
@@ -2090,6 +2094,8 @@ class App:
         # out below settles it. Outside the try, so the failure path can
         # always read it; it never raises (and never costs the take).
         take = KeptTake(self, captured, source) if retry is None else None
+        if take is not None:
+            self.running_take = take
         try:
             if retry is not None and audio is None:
                 audio = captured = self.failed_takes.load_audio(retry["id"])
@@ -3484,7 +3490,7 @@ class App:
         if self._quitting or self._quit_asking:
             return
         question = quit_question(
-            self.state, bool(getattr(self, "retrying_take", None)), kept=_history_on(self)
+            self.state, bool(getattr(self, "retrying_take", None)), kept=_take_kept(self)
         )
         if question is not None:
             self._quit_asking = True

@@ -78,6 +78,9 @@ class AutoUpdater:
         self._candidate = None  # Release waiting for the download to start
         self._ready = None  # (Release, Path): verified, waiting for idle
         self._skipped: set[str] = set()  # tags that failed in this session
+        # auto-update.json could not be read: the loop guard is unknown, so
+        # this session announces updates and installs none.
+        self._guard_unreadable = False
         self._notified_tag = ""  # "Update available" said once per tag
         self._idle_since: float | None = None
         self._notice: tuple[str, bool] | None = None
@@ -96,6 +99,9 @@ class AutoUpdater:
         from .updater import current_version
 
         attempt = rules.load_attempt(self._state_path)
+        if attempt is None:
+            self._guard_unreadable = True
+            return False
         notice = rules.restart_notice(attempt, current_version(), time.time())
         if notice is None:
             return False
@@ -294,11 +300,12 @@ class AutoUpdater:
             self._skipped.add(release.tag)
             if lasting:
                 self._record(release.tag, restart_pending=False)
-            self.app.notify(
-                f"Automatic update to {release.tag} failed: {message} — open Updates to "
-                "install it.",
-                force=True,
-            )
+            if lasting or self._note_download_failure(release.tag) <= 1:
+                self.app.notify(
+                    f"Automatic update to {release.tag} failed: {message} — open "
+                    "Updates to install it.",
+                    force=True,
+                )
         elif kind == "downloaded":
             self._downloading = False
             _, release, path = payload
@@ -336,7 +343,19 @@ class AutoUpdater:
         self.app.record_update_check(releases, checked_at, complete=complete)
         offered = getattr(self.app, "available_update", None)
         attempt = rules.load_attempt(self._state_path)
+        if attempt is None:
+            self._guard_unreadable = True
         candidate = rules.auto_candidate(releases, current_version(), attempt, self._skipped)
+        now = time.time()
+        if candidate is not None and now < rules.download_retry_at(candidate.tag, attempt, now):
+            log.info("automatic update of %s skipped: download failed recently", candidate.tag)
+            candidate = None
+        if candidate is not None and self._guard_unreadable:
+            log.info(
+                "automatic update of %s skipped: %s could not be read",
+                candidate.tag, rules.STATE_FILE_NAME,
+            )
+            candidate = None
         if candidate is not None and not (authenticated and netutil.verify()):
             # ADR-0006 lets the update path run unauthenticated only on a
             # click past the install dialog's warning — never automatically.
@@ -365,6 +384,17 @@ class AutoUpdater:
                 "restart_pending": restart_pending,
             },
         )
+
+    def _note_download_failure(self, tag: str) -> int:
+        """Record a passing download failure of `tag` next to the attempt
+        record; how many in a row it has had (1 when the record is unknown)."""
+        attempt = rules.load_attempt(self._state_path)
+        if attempt is None:
+            return 1
+        count = rules.failed_downloads(tag, attempt)[0] + 1
+        attempt["download_failed"] = {"tag": tag, "count": count, "at": time.time()}
+        rules.save_attempt(self._state_path, attempt)
+        return count
 
     def _apply(self) -> None:
         """Swap the verified download in and quit; the swapper relaunches us."""

@@ -5600,6 +5600,7 @@ class SettingsWindow(QDialog):
             self.chk_auto_update,
             auto_note,
             self.cfg["update_check_on_start"],
+            ssl_box=self.chk_insecure_ssl,
         )
         self.chk_prereleases = self._checkbox(
             "Include pre-releases",
@@ -6353,9 +6354,10 @@ class SettingsWindow(QDialog):
         the transcripts, newest first — so an unreadable history.json still
         lists every recording under its note."""
         from .failed_takes_text import (
-            STATUS_OK,
+            STATUS_FAILED,
             STATUS_PENDING,
             join_recordings,
+            known_status,
             merge_newest_first,
         )
         from .history import HistoryUnavailable, filter_entries
@@ -6438,15 +6440,17 @@ class SettingsWindow(QDialog):
             ))
             return True
         # The cap is a scrolling concern for the transcripts (up to 5000) and
-        # the recordings whose transcription went fine. A recording that has
-        # no transcript for another reason (failed, no speech, unfinished) is
+        # the recordings whose transcription went fine or heard no speech (up
+        # to MAX_TAKES = 500 of those). A failed or unfinished recording is
         # always rendered: a notification sends the user here to retry it,
         # and a row below the cap could not be reached at all.
+        exempt = (STATUS_FAILED, STATUS_PENDING)
         shown, rendered, capped, alone = [], 0, 0, 0
         for entry in entries:
-            if not entry.get("recording_only") or entry.get("status") == STATUS_OK:
+            recording = bool(entry.get("recording_only"))
+            if not recording or known_status(entry.get("status")) not in exempt:
                 capped += 1
-                alone += bool(entry.get("recording_only"))
+                alone += recording
                 if rendered >= _HISTORY_RENDER_LIMIT:
                     continue
                 rendered += 1
