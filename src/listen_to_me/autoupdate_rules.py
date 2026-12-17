@@ -185,17 +185,23 @@ def restart_notice(
     )
 
 
-def load_attempt(path: Path) -> dict:
-    """The attempt record, or {} when there is none or it cannot be read."""
+def load_attempt(path: Path) -> dict | None:
+    """The attempt record: {} when there is none, None when the file exists
+    but cannot be read or parsed. The loop guard is unknown then, so the
+    caller installs nothing automatically (announce only) — treating it as
+    empty would let a swap that fails every time repeat on every start."""
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except FileNotFoundError:
         return {}
     except Exception:
-        log.warning("could not read %s — treating it as empty", path, exc_info=True)
-        return {}
-    return data if isinstance(data, dict) else {}
+        log.warning("could not read %s — no automatic install", path, exc_info=True)
+        return None
+    if not isinstance(data, dict):
+        log.warning("%s holds no attempt record — no automatic install", path)
+        return None
+    return data
 
 
 def save_attempt(path: Path, data: dict) -> bool:

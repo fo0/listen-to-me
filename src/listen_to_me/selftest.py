@@ -7581,15 +7581,16 @@ def _auto_update_rules():
     # A stale marker still reports, but no longer keeps a start by hand quiet.
     assert rules.restart_notice(pending, (2026, 12, 5), now + 2 * hour)[2] is False
 
-    # --- the record survives a round trip, and a broken one is just empty -----
+    # --- the record survives a round trip; a missing one is empty, a broken
+    # one is unknown (None), never empty: that would drop the loop guard -----
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / rules.STATE_FILE_NAME
         assert rules.load_attempt(path) == {}
         assert rules.save_attempt(path, pending) and rules.load_attempt(path) == pending
         path.write_text("{not json", encoding="utf-8")
-        assert rules.load_attempt(path) == {}
+        assert rules.load_attempt(path) is None
         path.write_text("[1, 2]", encoding="utf-8")
-        assert rules.load_attempt(path) == {}
+        assert rules.load_attempt(path) is None
 
 
 def _auto_update_cycle():
@@ -7772,6 +7773,24 @@ def _auto_update_cycle():
                 ("Update available: v2099.1.1 — open Updates to review and install.", False)
             ]
             netutil.verify = lambda: True
+
+            # --- auto-update.json unreadable: the loop guard is unknown, so the
+            # update is announced and nothing is installed this session ----------
+            state_path.write_text("{truncated", encoding="utf-8")
+            app4u = _Stub(cfg)
+            app4u.auto_updater = u4u = autoupdate.AutoUpdater(app4u)
+            assert u4u.start() is False
+            tick(u4u)
+            app4u.drain()
+            assert u4u._candidate is None and u4u._ready is None
+            assert app4u.messages == [
+                ("Update available: v2099.1.1 — open Updates to review and install.", False)
+            ]
+            state_path.write_text("{}", encoding="utf-8")  # readable again
+            u4u._last_attempt = 0.0
+            tick(u4u)
+            app4u.drain()
+            assert u4u._candidate is None, "the guard stays unknown for this session"
 
             # --- insecure_ssl switched off while the check was in flight: the
             # unauthenticated answer still installs nothing ---------------------

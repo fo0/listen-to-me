@@ -78,6 +78,9 @@ class AutoUpdater:
         self._candidate = None  # Release waiting for the download to start
         self._ready = None  # (Release, Path): verified, waiting for idle
         self._skipped: set[str] = set()  # tags that failed in this session
+        # auto-update.json could not be read: the loop guard is unknown, so
+        # this session announces updates and installs none.
+        self._guard_unreadable = False
         self._notified_tag = ""  # "Update available" said once per tag
         self._idle_since: float | None = None
         self._notice: tuple[str, bool] | None = None
@@ -96,6 +99,9 @@ class AutoUpdater:
         from .updater import current_version
 
         attempt = rules.load_attempt(self._state_path)
+        if attempt is None:
+            self._guard_unreadable = True
+            return False
         notice = rules.restart_notice(attempt, current_version(), time.time())
         if notice is None:
             return False
@@ -336,7 +342,15 @@ class AutoUpdater:
         self.app.record_update_check(releases, checked_at, complete=complete)
         offered = getattr(self.app, "available_update", None)
         attempt = rules.load_attempt(self._state_path)
+        if attempt is None:
+            self._guard_unreadable = True
         candidate = rules.auto_candidate(releases, current_version(), attempt, self._skipped)
+        if candidate is not None and self._guard_unreadable:
+            log.info(
+                "automatic update of %s skipped: %s could not be read",
+                candidate.tag, rules.STATE_FILE_NAME,
+            )
+            candidate = None
         if candidate is not None and not (authenticated and netutil.verify()):
             # ADR-0006 lets the update path run unauthenticated only on a
             # click past the install dialog's warning — never automatically.
