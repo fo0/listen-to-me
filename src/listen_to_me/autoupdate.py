@@ -300,11 +300,12 @@ class AutoUpdater:
             self._skipped.add(release.tag)
             if lasting:
                 self._record(release.tag, restart_pending=False)
-            self.app.notify(
-                f"Automatic update to {release.tag} failed: {message} — open Updates to "
-                "install it.",
-                force=True,
-            )
+            if lasting or self._note_download_failure(release.tag) <= 1:
+                self.app.notify(
+                    f"Automatic update to {release.tag} failed: {message} — open "
+                    "Updates to install it.",
+                    force=True,
+                )
         elif kind == "downloaded":
             self._downloading = False
             _, release, path = payload
@@ -345,6 +346,10 @@ class AutoUpdater:
         if attempt is None:
             self._guard_unreadable = True
         candidate = rules.auto_candidate(releases, current_version(), attempt, self._skipped)
+        now = time.time()
+        if candidate is not None and now < rules.download_retry_at(candidate.tag, attempt, now):
+            log.info("automatic update of %s skipped: download failed recently", candidate.tag)
+            candidate = None
         if candidate is not None and self._guard_unreadable:
             log.info(
                 "automatic update of %s skipped: %s could not be read",
@@ -379,6 +384,17 @@ class AutoUpdater:
                 "restart_pending": restart_pending,
             },
         )
+
+    def _note_download_failure(self, tag: str) -> int:
+        """Record a passing download failure of `tag` next to the attempt
+        record; how many in a row it has had (1 when the record is unknown)."""
+        attempt = rules.load_attempt(self._state_path)
+        if attempt is None:
+            return 1
+        count = rules.failed_downloads(tag, attempt)[0] + 1
+        attempt["download_failed"] = {"tag": tag, "count": count, "at": time.time()}
+        rules.save_attempt(self._state_path, attempt)
+        return count
 
     def _apply(self) -> None:
         """Swap the verified download in and quit; the swapper relaunches us."""

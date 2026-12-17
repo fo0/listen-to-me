@@ -7605,6 +7605,13 @@ def _auto_update_rules():
         path.write_text("[1, 2]", encoding="utf-8")
         assert rules.load_attempt(path) is None
 
+    # --- a passing download failure holds its tag back, doubling per failure --
+    failed = {"download_failed": {"tag": "v1", "count": 1, "at": now}}
+    assert rules.download_retry_at("v1", failed, now) == now + hour * 4
+    assert rules.download_retry_at("v2", failed, now) == now, "another tag is not held"
+    failed["download_failed"]["count"] = 9
+    assert rules.download_retry_at("v1", failed, now) == now + rules.DOWNLOAD_RETRY_MAX_S
+
 
 def _auto_update_cycle():
     """The automatic update cycle end to end against a stub app: the check, the
@@ -7855,6 +7862,24 @@ def _auto_update_cycle():
             assert "v2099.1.1" in u5._skipped and u5._failures == 0
             tick(u5)
             assert u5._candidate is None and u5._ready is None
+
+            # --- a passing download failure: said once, backs off across starts -
+            state_path.unlink(missing_ok=True)
+            updater.download_asset = lambda *_a, **_kw: 1 / 0  # a passing failure
+            forced = []
+            for start in range(3):  # three starts; the third after the backoff
+                app5b = _Stub(cfg)
+                app5b.auto_updater = u5b = autoupdate.AutoUpdater(app5b)
+                for _ in range(2):  # the check, then the download
+                    tick(u5b)
+                    app5b.drain()
+                forced.append(sum(force for _m, force in app5b.messages))
+                record5 = rules.load_attempt(state_path)
+                assert "tag" not in record5, "a passing failure sets no loop guard"
+                record5["download_failed"]["at"] -= rules.CHECK_INTERVAL_S * start
+                rules.save_attempt(state_path, record5)
+            assert forced == [1, 0, 0] and record5["download_failed"]["count"] == 2
+            updater.download_asset = download
 
             # --- a failed check backs off instead of retrying at once -------------
             def broken(**_kw):
