@@ -5035,6 +5035,19 @@ def _quit_asks_while_a_take_would_be_lost():
     retry._request_quit()
     assert retry.quits == 1 and not retry.asked
 
+    # "Stays in History" only for a take whose recording is on disk — not
+    # merely because the history is on (a failed write keeps no entry).
+    import types
+
+    on_disk = _App(STATE_PROCESSING, answer=False)
+    on_disk.running_take = types.SimpleNamespace(entry={"id": "0123abcd"})
+    on_disk._request_quit()
+    assert on_disk.asked == [quit_question(STATE_PROCESSING, kept=True)], on_disk.asked
+    unwritten = _App(STATE_PROCESSING, answer=False)
+    unwritten.running_take = types.SimpleNamespace(entry=None)
+    unwritten._request_quit()
+    assert unwritten.asked == [quit_question(STATE_PROCESSING)], unwritten.asked
+
     shutting_down = _App(STATE_RECORDING)
     shutting_down._quitting = True
     shutting_down._request_quit()
