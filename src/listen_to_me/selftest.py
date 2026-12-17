@@ -7902,6 +7902,20 @@ def _auto_update_switches():
         auto.setChecked(True)
         assert "Paused" in note.text()
 
+        # With the General page's box given, the note follows it unsaved.
+        netutil.verify = lambda: True
+        ssl = QCheckBox()
+        start3, auto3, note3 = QCheckBox(), QCheckBox(), QLabel()
+        auto3.setChecked(True)
+        AutoUpdateSwitches(start3, auto3, note3, start_choice=False, ssl_box=ssl)
+        assert "Paused" not in note3.text()
+        ssl.setChecked(True)
+        assert "Paused" in note3.text(), "ticking the SSL box re-syncs the note"
+        ssl.setChecked(False)
+        assert "Paused" not in note3.text()
+        for widget in (ssl, start3, auto3, note3):
+            widget.deleteLater()
+
         updater.can_self_update = lambda: False
         start2, auto2, note2 = QCheckBox(), QCheckBox(), QLabel()
         auto2.setChecked(True)

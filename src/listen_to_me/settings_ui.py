@@ -5600,6 +5600,7 @@ class SettingsWindow(QDialog):
             self.chk_auto_update,
             auto_note,
             self.cfg["update_check_on_start"],
+            ssl_box=self.chk_insecure_ssl,
         )
         self.chk_prereleases = self._checkbox(
             "Include pre-releases",
