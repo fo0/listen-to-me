@@ -382,7 +382,10 @@ it, the Windows `.exe` build keeps itself current without a click:
 - **When it fails.** A download that fails its check, or a swap that brought
   the old version back, is reported in a notification pointing at Updates, and
   that version is **not tried again automatically** — install it from the
-  Updates page, or wait for the next release, which is tried again.
+  Updates page, or wait for the next release, which is tried again. A
+  download cut off by the network or a timeout is tried again later instead:
+  four hours after the first failure, twice as long after each further one
+  (at most a day), and only the first failure shows a notification.
 - **Where it does nothing.** A source checkout, Linux and macOS cannot replace
   their own program file: the switch is disabled there and the startup notice
   works as before. With **Ignore SSL certificate errors** on, automatic
