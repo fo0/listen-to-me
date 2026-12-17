@@ -618,6 +618,17 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **A failed automatic update download is not fetched again on every start.**
+  After a network cut or timeout the version waits four hours, then longer
+  after each further failure (at most a day), and only the first failure
+  shows a notification.
+- **The quit question promises a kept recording only when there is one.** It
+  said the take stays in History whenever the history was on, also when its
+  recording could not be saved.
+- **The Updates page note follows "Ignore SSL certificate errors" at once**,
+  without saving and reopening the window first.
+- **The History page stays quick with many no-speech recordings.** They are
+  limited like transcripts; failed and unfinished ones are always listed.
 - **The assistant timeout holds for a reply that trickles in.** An endpoint
   that sent its answer a few bytes at a time kept the app in "transcribing"
   far beyond the configured timeout; the raw transcript is now inserted once
