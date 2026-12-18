@@ -183,6 +183,37 @@ def _download_watcher(model_name: str, model_dir, progress):
     return DownloadWatcher(folder, total, progress, label=f"Downloading {model_name}")
 
 
+def unload_model(backend, logger, model_attr: str, *cleared: str) -> str:
+    """The `unload()` of every backend: drop `backend`'s loaded model (its
+    `model_attr`, then each of `cleared`, set to None) so its memory goes back
+    to the system. `logger` is the backend module's own.
+
+    Returns "unloaded", "not_loaded" or "busy". Never waits: a load or a
+    transcription in flight holds its lock for as long as it runs, and the
+    caller is the UI thread. The next `ensure_loaded` loads the model again
+    from the local cache — the take after an unload pays that load once.
+    """
+    if not backend._lock.acquire(blocking=False):
+        return "busy"
+    try:
+        if not backend._use_lock.acquire(blocking=False):
+            return "busy"
+        try:
+            if getattr(backend, model_attr) is None:
+                return "not_loaded"
+            for name in (model_attr, *cleared):
+                setattr(backend, name, None)
+        finally:
+            backend._use_lock.release()
+    finally:
+        backend._lock.release()
+    # The native model is freed when its last reference goes; a cycle
+    # would otherwise keep gigabytes alive until some later collection.
+    gc.collect()
+    logger.info("transcription model unloaded on request")
+    return "unloaded"
+
+
 def create_transcriber(cfg):
     """Build the transcription backend selected by cfg["backend"].
 
@@ -270,34 +301,9 @@ class Transcriber:
         return self._model is not None and self._key == self._current_key()
 
     def unload(self) -> str:
-        """Drop the loaded model so its memory goes back to the system.
-
-        Returns "unloaded", "not_loaded" or "busy". Never waits: a load or a
-        transcription in flight holds its lock for as long as it runs, and the
-        caller is the UI thread. The next `ensure_loaded` loads the model again
-        from the local cache — the take after an unload pays that load once.
-        """
-        if not self._lock.acquire(blocking=False):
-            return "busy"
-        try:
-            if not self._use_lock.acquire(blocking=False):
-                return "busy"
-            try:
-                if self._model is None:
-                    return "not_loaded"
-                self._model = None
-                self._key = None
-                self._runtime = None
-                self._prompt_memo = None
-            finally:
-                self._use_lock.release()
-        finally:
-            self._lock.release()
-        # The native model is freed when its last reference goes; a cycle
-        # would otherwise keep gigabytes alive until some later collection.
-        gc.collect()
-        log.info("transcription model unloaded on request")
-        return "unloaded"
+        """Drop the loaded model so its memory goes back to the system:
+        "unloaded", "not_loaded" or "busy" — see `transcriber.unload_model`."""
+        return unload_model(self, log, "_model", "_key", "_runtime", "_prompt_memo")
 
     def ensure_loaded(self, notify=None, progress=None) -> None:
         """Load the Whisper model, reloading if the settings changed.

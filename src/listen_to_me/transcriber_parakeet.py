@@ -24,7 +24,6 @@ GPU provider is active forces the CPU for the session and retries once.
 
 from __future__ import annotations
 
-import gc
 import logging
 import os
 import threading
@@ -39,7 +38,7 @@ from .parakeet_models import (
     model_path,
     parakeet_model,
 )
-from .transcriber import _PREVIEW_WINDOW_SECONDS
+from .transcriber import _PREVIEW_WINDOW_SECONDS, unload_model
 
 log = logging.getLogger(__name__)
 
@@ -202,33 +201,9 @@ class ParakeetTranscriber:
     # ------------------------------------------------------------ loading
 
     def unload(self) -> str:
-        """Drop the loaded model so its memory goes back to the system.
-
-        Returns "unloaded", "not_loaded" or "busy". Never waits: a load or a
-        transcription in flight holds its lock for as long as it runs, and the
-        caller is the UI thread. The next `ensure_loaded` loads the model again
-        from the local cache — the take after an unload pays that load once.
-        """
-        if not self._lock.acquire(blocking=False):
-            return "busy"
-        try:
-            if not self._use_lock.acquire(blocking=False):
-                return "busy"
-            try:
-                if self._model is None:
-                    return "not_loaded"
-                self._model = None
-                self._key = None
-                self._providers = None
-            finally:
-                self._use_lock.release()
-        finally:
-            self._lock.release()
-        # The native model is freed when its last reference goes; a cycle
-        # would otherwise keep gigabytes alive until some later collection.
-        gc.collect()
-        log.info("transcription model unloaded on request")
-        return "unloaded"
+        """Drop the loaded model so its memory goes back to the system:
+        "unloaded", "not_loaded" or "busy" — see `transcriber.unload_model`."""
+        return unload_model(self, log, "_model", "_key", "_providers")
 
     def ensure_loaded(self, notify=None, progress=None) -> None:
         """Load the Parakeet model, reloading if the settings changed.
