@@ -427,7 +427,7 @@ with the floating icon switched off, and clicks pass straight through the bubble
         "id": "history",
         "category": "Features",
         "title": "Transcript history, search & kept recordings",
-        "body": f"""
+        "body": """
 <p>Every finished transcript is stored locally in <b>Settings → History</b>,
 and with it the audio of the take, for the days set under <b>Keep recordings
 for</b> (1&ndash;7, one by default) &mdash; then it is deleted automatically.
