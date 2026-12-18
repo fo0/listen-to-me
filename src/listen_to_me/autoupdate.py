@@ -301,11 +301,7 @@ class AutoUpdater:
             if lasting:
                 self._record(release.tag, restart_pending=False)
             if lasting or self._note_download_failure(release.tag) <= 1:
-                self.app.notify(
-                    f"Automatic update to {release.tag} failed: {message} — open "
-                    "Updates to install it.",
-                    force=True,
-                )
+                self._notify_failed(release.tag, message)
         elif kind == "downloaded":
             self._downloading = False
             _, release, path = payload
@@ -324,11 +320,7 @@ class AutoUpdater:
                 _discard(path)
                 self._skipped.add(release.tag)
                 log.warning("automatic update to %s failed: %s", release.tag, payload[3])
-                self.app.notify(
-                    f"Automatic update to {release.tag} failed: {payload[3]} — open "
-                    "Updates to install it.",
-                    force=True,
-                )
+                self._notify_failed(release.tag, payload[3])
             elif self._idle_blocker(time.monotonic()) is None:
                 self._apply()
             # Otherwise the app stopped being idle while the file was hashed:
@@ -373,6 +365,14 @@ class AutoUpdater:
             )
 
     # ---------------------------------------------------------------- apply
+
+    def _notify_failed(self, tag: str, reason) -> None:
+        """Say that the automatic update to `tag` failed and where to install it
+        by hand — shown even with notifications off."""
+        self.app.notify(
+            f"Automatic update to {tag} failed: {reason} — open Updates to install it.",
+            force=True,
+        )
 
     def _record(self, tag: str, *, restart_pending: bool) -> bool:
         return rules.save_attempt(
@@ -424,11 +424,7 @@ class AutoUpdater:
             log.exception("could not apply the automatic update")
             self._skipped.add(release.tag)
             self._record(release.tag, restart_pending=False)
-            self.app.notify(
-                f"Automatic update to {release.tag} failed: {exc} — open Updates to "
-                "install it.",
-                force=True,
-            )
+            self._notify_failed(release.tag, exc)
             return
         log.info("automatic update to %s — restarting", release.tag)
         self.app.post("quit")
