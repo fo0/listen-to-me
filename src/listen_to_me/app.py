@@ -981,6 +981,18 @@ def _stop_playback(app) -> None:
         log.exception("could not stop the playback")
 
 
+def _retention_days(cfg):
+    """How many days a take's recording is kept: "recording_retention_days"
+    held to the range Settings offers — for the store at startup and again
+    whenever the settings are applied."""
+    return clamp_setting(
+        "recording_retention_days",
+        cfg["recording_retention_days"],
+        MIN_RETENTION_DAYS,
+        MAX_RETENTION_DAYS,
+    )
+
+
 def assistant_failure_message(exc: BaseException, inserted: bool = True) -> str:
     """What to show when the assistant could not clean up a finished dictation.
 
@@ -1111,12 +1123,7 @@ class App:
         # (purge_when_due).
         self.failed_takes = FailedTakes(
             failed_takes_dir(),
-            retention_days=clamp_setting(
-                "recording_retention_days",
-                self.cfg["recording_retention_days"],
-                MIN_RETENTION_DAYS,
-                MAX_RETENTION_DAYS,
-            ),
+            retention_days=_retention_days(self.cfg),
         )
         start_purge(
             self.failed_takes,
@@ -3063,14 +3070,7 @@ class App:
         # The recordings follow at once, off this thread: the History page's
         # listing purges too, but only while it is on screen — and a lowered
         # retention must not wait for the hourly purge to delete audio.
-        self.failed_takes.set_retention_days(
-            clamp_setting(
-                "recording_retention_days",
-                self.cfg["recording_retention_days"],
-                MIN_RETENTION_DAYS,
-                MAX_RETENTION_DAYS,
-            )
-        )
+        self.failed_takes.set_retention_days(_retention_days(self.cfg))
         start_purge(self.failed_takes)
         self.tray.set_state(self.state)
         if self.overlay is not None:
