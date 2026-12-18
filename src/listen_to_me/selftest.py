@@ -7958,8 +7958,12 @@ def _auto_update_switches():
         netutil.verify = lambda: False
         auto.setChecked(True)
         assert "Paused" in note.text()
-        # The note is voiced with the switch it explains, and cleared with it.
-        assert auto.accessibleDescription() == note.text(), auto.accessibleDescription()
+        # The note is voiced with the switch it explains (its tooltip after
+        # it, which a description replaces), and cleared with it.
+        auto.setToolTip("Installs updates.")
+        switches.sync()
+        voiced = auto.accessibleDescription()
+        assert voiced == f"{note.text()} Installs updates.", voiced
         auto.setChecked(False)
         assert auto.accessibleDescription() == ""
         auto.setChecked(True)

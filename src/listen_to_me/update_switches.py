@@ -87,5 +87,7 @@ class AutoUpdateSwitches:
         self.note.setText(text)
         self.note.setVisible(bool(text))
         # A sibling label is not announced with the checkbox it explains, and
-        # this one says why the switch is greyed out or that it is paused.
-        self.auto_box.setAccessibleDescription(text)
+        # this one says why the switch is greyed out or that it is paused. The
+        # tooltip goes along: a description is read instead of it.
+        tip = self.auto_box.toolTip()
+        self.auto_box.setAccessibleDescription(f"{text} {tip}".strip() if text else "")
