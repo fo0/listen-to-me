@@ -1,4 +1,5 @@
-"""Audible start/stop cues for a recording — short tones rendered as WAV.
+"""Audible cues for a recording — start, stop and "nothing was inserted" —
+short tones rendered as WAV.
 
 ``winsound.Beep`` drives the output at full scale with a hard on/off edge,
 which is what made the old cue shrill. It stays available as the "classic"
@@ -30,7 +31,7 @@ RATE = 22050
 CLASSIC = "classic"  # winsound.Beep, exactly as before — volume does not apply
 DEFAULT_STYLE = "marimba"
 DEFAULT_VOLUME = 50  # percent; a style's own level is its peak at this volume
-_CLASSIC_HZ = {"start": 880, "stop": 520}
+_CLASSIC_HZ = {"start": 880, "stop": 520, "fail": 330}
 _CLASSIC_MS = 120
 
 
@@ -48,6 +49,10 @@ class Style(NamedTuple):
     label: str
     start: tuple[Note, ...]
     stop: tuple[Note, ...]
+    # After a take that put nothing at the cursor (no speech, too short, a
+    # failed transcription or insertion): lower than both cues above and two
+    # quick notes a semitone apart, so it cannot be mistaken for a stop.
+    fail: tuple[Note, ...]
     level: float  # peak amplitude (0..1 of full scale) at DEFAULT_VOLUME
 
 
@@ -58,6 +63,7 @@ _WOOD = ((1.0, 1.0), (2.0, 0.10), (3.93, 0.05))
 _PAD = ((1.0, 1.0), (2.0, 0.12), (1.004, 0.5))
 
 G4, E4, C4, A4 = 392.0, 329.63, 261.63, 440.0
+CS4, A3, GS3 = 277.18, 220.0, 207.65
 
 
 def _strum(notes: tuple[float, ...], gap: float, **kw) -> tuple[Note, ...]:
@@ -70,6 +76,7 @@ STYLES: dict[str, Style] = {
         "Soft marimba",
         start=_strum((E4, A4), 0.17, length=0.45, decay=0.16, partials=_WOOD, attack=0.012),
         stop=_strum((A4, E4), 0.17, length=0.45, decay=0.16, partials=_WOOD, attack=0.012),
+        fail=_strum((CS4, C4), 0.12, length=0.40, decay=0.14, partials=_WOOD, attack=0.012),
         level=0.25,
     ),
     # A slowly strummed C major chord: upwards to start, downwards to stop.
@@ -77,6 +84,7 @@ STYLES: dict[str, Style] = {
         "Glow chord",
         start=_strum((C4, E4, G4), 0.07, length=0.60, decay=0.30, partials=_PAD, attack=0.06),
         stop=_strum((G4, E4, C4), 0.07, length=0.60, decay=0.30, partials=_PAD, attack=0.06),
+        fail=_strum((A3, GS3), 0.14, length=0.50, decay=0.22, partials=_PAD, attack=0.04),
         level=0.22,
     ),
 }
@@ -126,12 +134,13 @@ def clamp_volume(volume) -> int:
 
 @functools.lru_cache(maxsize=32)
 def wav(style: str, cue: str, volume: int = DEFAULT_VOLUME) -> bytes:
-    """The WAV bytes of one cue (``"start"`` / ``"stop"``) of a synthesized
+    """The WAV bytes of one cue (``"start"`` / ``"stop"`` / ``"fail"``) of a synthesized
     style at a volume of 0–100 %. An unknown style — ``CLASSIC`` included,
     which has no WAV — falls back to ``DEFAULT_STYLE``."""
     s = STYLES.get(style) or STYLES[DEFAULT_STYLE]
     level = min(0.95, s.level * clamp_volume(volume) / DEFAULT_VOLUME)
-    return _render(s.start if cue == "start" else s.stop, level)
+    notes = {"start": s.start, "fail": s.fail}.get(cue, s.stop)
+    return _render(notes, level)
 
 
 def play(style: str, cue: str, volume: int = DEFAULT_VOLUME) -> None:

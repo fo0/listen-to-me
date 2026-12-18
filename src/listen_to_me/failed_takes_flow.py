@@ -203,6 +203,7 @@ def report_failure(app, exc: BaseException, take: KeptTake | None) -> None:
         kept = take.settle(STATUS_FAILED, _error_of(exc))
         message = with_note(message, KEPT_NOTE if kept else NOT_KEPT_NOTE)
     app.notify(message, force=True)
+    app._beep("fail")
 
 
 def _drop_take(app, take_id: str) -> None:

@@ -1455,7 +1455,9 @@ class SettingsWindow(QDialog):
         self.chk_beep = self._checkbox(
             "Beep on start/stop of a recording",
             self.cfg["beep"],
-            "A short sound when a recording starts (rising) and stops (falling). Windows only.",
+            "A short sound when a recording starts (rising) and stops (falling), and a low "
+            "double tone when a take put nothing at the cursor (no speech, too short, failed). "
+            "Windows only.",
         )
         bv.addWidget(self.chk_restore)
         bv.addWidget(self._clipboard_hint)

@@ -319,7 +319,9 @@ def _sounds_render_valid_scaled_cached_wavs():
         return max(abs(v) for v in struct.unpack(f"<{count}h", frames))
 
     for style in sounds.STYLES:
-        for cue in ("start", "stop"):
+        # The "nothing inserted" cue is its own sound, never the stop cue's.
+        assert sounds.wav(style, "fail", 50) != sounds.wav(style, "stop", 50), style
+        for cue in ("start", "stop", "fail"):
             assert peak(sounds.wav(style, cue, 0)) == 0, (style, cue)
             low = peak(sounds.wav(style, cue, 30))
             high = peak(sounds.wav(style, cue, 90))
@@ -2843,9 +2845,13 @@ def _failed_take_is_kept_and_retried():
             self.no_speech: list[str] = []
             self.posts: list[tuple] = []
             self.messages: list[tuple[str, bool]] = []
+            self.cues: list[str] = []
 
         def notify(self, message, force=False):
             self.messages.append((message, force))
+
+        def _beep(self, cue):
+            self.cues.append(cue)
 
         def post(self, kind, payload=None):
             self.posts.append((kind, payload))
@@ -2927,6 +2933,7 @@ def _failed_take_is_kept_and_retried():
         assert newest["status"] == "ok", newest
         assert app.history.entries()[0]["time"] == newest["time"]
         assert app.messages[-1][0].startswith("Transcript not inserted")
+        assert app.cues == ["fail"], "nothing reached the cursor: the fail cue"
         assert app.failed_takes.remove(newest["id"]) is True  # any status can be deleted
         assert app.history.remove(("word " * 200).strip(), newest["time"]) is True
         for take in empty:
@@ -2937,6 +2944,7 @@ def _failed_take_is_kept_and_retried():
         app.transcriber.answer = RuntimeError("the model could not be loaded")
         app._process(audio, None, SOURCE_SYSTEM)
         assert app.transcriber.calls == 2 and app.transcriber.unloads == 1
+        assert app.cues == ["fail", "fail"], app.cues
         takes = [t for t in kept(app).values() if t["status"] == "failed"]
         assert len(takes) == 1 and takes[0]["source"] == SOURCE_SYSTEM, takes
         assert takes[0]["error"] == "the model could not be loaded"
@@ -3797,9 +3805,13 @@ def _implausible_take_inserts_nothing():
             self.no_speech: list = []
             self.posts: list[tuple] = []
             self.messages: list[tuple[str, bool]] = []
+            self.cues: list[str] = []
 
         def notify(self, message, force=False):
             self.messages.append((message, force))
+
+        def _beep(self, cue):
+            self.cues.append(cue)
 
         def post(self, kind, payload=None):
             self.posts.append((kind, payload))
@@ -3885,6 +3897,7 @@ def _implausible_take_inserts_nothing():
             assert "Settings → History" in message, message
             assert looped.posts == [("done", None)], looped.posts
             assert looped.no_speech == [] and looped.injector.typed == []
+            assert looped.cues == ["fail"], looped.cues
 
             # --- a normal dictation passes ---------------------------------
             spoken = _take(cfg, _PLAIN_GERMAN_DICTATION, 70.0)
@@ -6503,13 +6516,18 @@ def _clipboard_copy_is_announced():
         def __init__(self, injector):
             self.injector = injector
             self.messages: list[tuple[str, bool]] = []
+            self.cues: list[str] = []
 
         def notify(self, message, force=False):
             self.messages.append((message, force))
 
+        def _beep(self, cue):
+            self.cues.append(cue)
+
     app = _App(_Injector(True))
     app._insert_transcript("kept text")
     assert app.messages == [("Copied to the clipboard: kept text", False)]
+    assert app.cues == [], "an insertion that worked plays no fail cue"
 
     app = _App(_Injector(False))
     app._insert_transcript("inserted at the cursor")
@@ -6526,6 +6544,7 @@ def _clipboard_copy_is_announced():
     app = _App(injector)
     app._insert_transcript("recovered")
     assert len(app.messages) == 1 and app.messages[0][1] is True
+    assert app.cues == ["fail"], "nothing reached the cursor: the fail cue"
     assert "press Ctrl+V" in app.messages[0][0] and injector.recovered == ["recovered"]
 
     injector = _Injector(False, exc=RuntimeError("blocked"))
@@ -12023,6 +12042,74 @@ def _overlay_fades_while_idle():
         finally:
             window.deleteLater()
             app.processEvents()
+
+
+def _take_end_cue_says_whether_text_arrived():
+    """A take too short to keep sounds the "nothing inserted" cue *instead of*
+    the stop cue — one after the other the second would only cut the first
+    off — and a normal stop still sounds the stop cue (`App._finish_recording`).
+    The other ways to an empty cursor are asserted where their paths are
+    driven: no speech, a recognition error, a failed transcription and a
+    failed insertion."""
+    import types
+
+    from listen_to_me import app as app_module
+    from listen_to_me.app import App
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.config import Config
+
+    class _Recorder:
+        def __init__(self, seconds):
+            self.audio = [0.0] * int(seconds * SAMPLE_RATE)
+
+        def stop(self):
+            return self.audio
+
+    class _App:
+        _finish_recording = App._finish_recording
+
+        def __init__(self, tmp, seconds):
+            self.cfg = Config(path=Path(tmp) / "config.json")
+            self.recorder = _Recorder(seconds)
+            self._live_typer = None
+            self.state = "recording"
+            self.cues: list[str] = []
+            self.messages: list[str] = []
+
+        def _beep(self, cue):
+            self.cues.append(cue)
+
+        def _set_state(self, state):
+            self.state = state
+
+        def notify(self, message, force=False):
+            self.messages.append(message)
+
+        def _process(self, *args, **kwargs):
+            raise AssertionError("never started: the worker is stubbed out")
+
+    class _NoThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tap = _App(tmp, 0.1)
+        tap._finish_recording()
+        assert tap.cues == ["fail"], tap.cues
+        assert tap.state == "idle" and "too short" in tap.messages[0], tap.messages
+        # The transcription worker is not under test: app.py's own reference
+        # to the module is swapped, never the process-wide threading.Thread.
+        real_threading = app_module.threading
+        app_module.threading = types.SimpleNamespace(Event=real_threading.Event, Thread=_NoThread)
+        try:
+            take = _App(tmp, 2.0)
+            take._finish_recording()
+        finally:
+            app_module.threading = real_threading
+        assert take.cues == ["stop"], take.cues
 
 
 def _overlay_preview_anchor_places_the_bubble():
@@ -19952,9 +20039,13 @@ def _no_speech_report_names_its_own_source():
         def __init__(self):
             self.recorder = _Recorder()
             self.notified: list[tuple[str, bool]] = []
+            self.cues: list[str] = []
 
         def notify(self, message, force=False):
             self.notified.append((message, force))
+
+        def _beep(self, cue):
+            self.cues.append(cue)
 
     driven = {"verdict": "silent"}
     real_stats = diagnostics_module.clip_stats
@@ -19966,6 +20057,7 @@ def _no_speech_report_names_its_own_source():
         app = _App()
         app._notify_no_speech([], SOURCE_SYSTEM, "silent")
         assert app.notified == [(sys_silent, True)], app.notified
+        assert app.cues == ["fail"], "a take with no text plays the fail cue"
         app = _App()
         app._notify_no_speech([], SOURCE_MIC, "quiet")
         assert app.notified == [(mic_quiet, True)], app.notified
@@ -21795,6 +21887,7 @@ _LIGHT_CHECKS = [
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
     ("overlay fades while idle", _overlay_fades_while_idle),
+    ("take end cue says whether text arrived", _take_end_cue_says_whether_text_arrived),
     ("overlay preview anchor places the bubble", _overlay_preview_anchor_places_the_bubble),
     ("overlay preview follows the pointer", _overlay_preview_follows_the_pointer),
     ("overlay bubble caps a long transcript", _overlay_bubble_caps_a_long_transcript),
