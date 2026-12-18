@@ -14,6 +14,11 @@ changes at a glance.
 
 ### Added
 
+- **Fade the floating icon while idle.** Settings → Overlay → **Fade the icon
+  while idle** (off by default) draws the icon see-through while nothing is
+  happening, so it no longer covers what is underneath; it turns solid while
+  you record, while a transcript is being made, during a download and whenever
+  the pointer is on it. Saved as `overlay.fade_when_idle`.
 - **Automatic updates.** Settings → Updates → **Install updates
   automatically** (on by default) checks GitHub Releases on startup and every
   4 hours, downloads and verifies the newest stable release in the background

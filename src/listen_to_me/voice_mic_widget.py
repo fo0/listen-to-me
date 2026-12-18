@@ -156,6 +156,9 @@ class VoiceMicWidget(QWidget):
         self._processing = False
         self._progress_active = False
         self._progress: float | None = None  # 0.0-1.0, None = indeterminate
+        # Opacity the whole icon is painted at (1.0 = solid). The floating icon
+        # fades itself while idle when `overlay.fade_when_idle` is on.
+        self._opacity = 1.0
 
         self._smooth_volume = 0.0
         self._energy_low = 0.0
@@ -231,6 +234,15 @@ class VoiceMicWidget(QWidget):
         self._recording = active
         if self._timer.isActive():
             self._timer.start(_TICK_MS_RECORDING if active else _TICK_MS_IDLE)
+
+    def set_opacity(self, value: float) -> None:
+        """Paint the whole icon at `value` (0.0-1.0). Painted, not a window
+        attribute: the floating icon's window flags are what its watchdog
+        guards, and this must not touch them."""
+        value = _clamp01(value)
+        if value != self._opacity:
+            self._opacity = value
+            self.update()
 
     def set_processing(self, active: bool) -> None:
         """Tint the mic glyph in the processing color while transcribing."""
@@ -461,6 +473,7 @@ class VoiceMicWidget(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(self._opacity)
 
         cx, cy = self.width() / 2.0, self.height() / 2.0
         size = min(self.width(), self.height()) or 160
@@ -506,9 +519,9 @@ class VoiceMicWidget(QWidget):
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
-            painter.setOpacity(0.95)
+            painter.setOpacity(0.95 * self._opacity)
             painter.drawPath(self._ring_path)
-            painter.setOpacity(1.0)
+            painter.setOpacity(self._opacity)
 
         if self._progress_active:
             self._paint_progress(painter, cx, cy, size)

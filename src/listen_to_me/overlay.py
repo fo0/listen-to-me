@@ -71,6 +71,9 @@ ICON_SIZES = [
     ("normal", "Normal"),
     ("large", "Large"),
 ]
+# How solid the icon is painted while it fades itself (`overlay.fade_when_idle`):
+# still findable at a glance, no longer a solid spot over whatever is under it.
+IDLE_OPACITY = 0.4
 _DRAG_THRESHOLD = 8  # px of net movement that turns a click into a drag
 _TOGGLE_DEBOUNCE_S = 0.4  # ignore a second click this soon after one (see mouseReleaseEvent)
 _BUBBLE_BG = "#202124"
@@ -395,6 +398,9 @@ class _FloatingIcon(QWidget):
         self.mic.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._drag_start = None  # (global QPoint at press, window QPoint at press)
         self._dragged = False
+        # Whether the pointer is over the icon — a faded icon turns solid then,
+        # so the thing about to be clicked is the thing clearly seen.
+        self.hovered = False
         # Monotonic seconds of the last click that was turned into a toggle.
         self._last_toggle = 0.0
 
@@ -402,6 +408,16 @@ class _FloatingIcon(QWidget):
         """Resize the window and the animation inside it to `size` px."""
         self.setFixedSize(size, size)
         self.mic.setGeometry(0, 0, size, size)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().enterEvent(event)
+        self.hovered = True
+        self._overlay.apply_fade()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().leaveEvent(event)
+        self.hovered = False
+        self._overlay.apply_fade()
 
     @property
     def dragging(self) -> bool:
@@ -669,6 +685,7 @@ class Overlay:
         # Before the position is restored: the clamps there keep the whole
         # icon on its monitor, which depends on how big it is.
         self.win.set_icon_size(icon_size(app.cfg["overlay"].get("size")))
+        self.apply_fade()
         self._restore_position()
 
     # ---------------------------------------------------------- placement
@@ -894,6 +911,21 @@ class Overlay:
             log.exception("could not change the floating icon's always-on-top state")
         if self._visible_wanted:
             self._reassert()
+
+    def apply_fade(self) -> None:
+        """Put `overlay.fade_when_idle` into effect, now: the icon is painted
+        at `IDLE_OPACITY` while nothing is happening and solid whenever it has
+        something to say — a take, a transcription, a download — or the
+        pointer is on it. Painted by the animation, never a window opacity:
+        the icon's native window is what the watchdog probes and repairs, and
+        a fade must not give it anything new to misread."""
+        faded = (
+            bool(self.app.cfg["overlay"].get("fade_when_idle", False))
+            and self.state == "idle"
+            and self._progress_text is None
+            and not self.win.hovered
+        )
+        self.win.mic.set_opacity(IDLE_OPACITY if faded else 1.0)
 
     def apply_size(self) -> None:
         """Put the `overlay.size` setting into effect, now.
@@ -1183,6 +1215,7 @@ class Overlay:
         """
         self._progress_text = text
         self.win.mic.set_progress(fraction, active=text is not None)
+        self.apply_fade()
         # Back to whatever the state line says once the download is over.
         self._apply_status(text or self._state_tooltip())
 
@@ -1349,6 +1382,7 @@ class Overlay:
         self._sync_menu_state(state)
         self.win.mic.set_recording(state == "recording")
         self.win.mic.set_processing(state == "processing")
+        self.apply_fade()
         if state == "recording":
             self._level_timer.start(_LEVEL_POLL_MS)
             if self.app.cfg["overlay"]["live_preview"]:

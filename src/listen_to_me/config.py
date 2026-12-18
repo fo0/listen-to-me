@@ -255,6 +255,11 @@ DEFAULTS: dict = {
         # degrades to "normal" (see overlay.icon_size): the default is a
         # string, so _coerce lets every string through.
         "size": "normal",
+        # Paint the icon faded (overlay.IDLE_OPACITY) while the app is idle, so
+        # it no longer sits as a solid spot over the window underneath; it
+        # turns solid for a take, a transcription, a download and while the
+        # pointer is on it. Off by default — the icon every install knows.
+        "fade_when_idle": False,
         # Briefly show the transcribed text in a bubble after a recording;
         # overlay.preview_anchor below decides where that bubble appears.
         "show_preview": True,

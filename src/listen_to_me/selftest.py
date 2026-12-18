@@ -11951,6 +11951,80 @@ def _overlay_icon_size_follows_the_setting():
             app.processEvents()
 
 
+def _overlay_fades_while_idle():
+    """`overlay.fade_when_idle` paints the idle icon see-through and solid
+    whenever it has something to show or the pointer is on it.
+
+    The fade is painted by the animation (`VoiceMicWidget.set_opacity`), never
+    a window opacity, so the rendered pixels are what is asserted: an opacity
+    stored but not painted would pass every attribute check and change nothing
+    on screen. The Settings checkbox round-trips through `_collect`.
+    """
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtWidgets import QApplication
+
+    from listen_to_me.overlay import IDLE_OPACITY, Overlay
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+
+    def peak_alpha(widget) -> int:
+        image = widget.grab().toImage()
+        return max(
+            image.pixelColor(x, y).alpha()
+            for x in range(image.width())
+            for y in range(image.height())
+        )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        ocfg = stub.cfg["overlay"]
+        assert ocfg["fade_when_idle"] is False, "off by default: the icon every install knows"
+        overlay = Overlay(stub)
+        try:
+            mic = overlay.win.mic
+            assert mic._opacity == 1.0
+            solid = peak_alpha(mic)
+            ocfg["fade_when_idle"] = True
+            overlay.apply_fade()
+            assert mic._opacity == IDLE_OPACITY
+            faded = peak_alpha(mic)
+            assert 0 < faded < solid, (faded, solid)
+            overlay.set_state("recording")
+            assert mic._opacity == 1.0, "a running take is never faded"
+            overlay.set_state("processing")
+            assert mic._opacity == 1.0, "a transcription is never faded"
+            overlay.set_state("idle")
+            assert mic._opacity == IDLE_OPACITY
+            overlay.set_progress(0.5, "Downloading the model… 50 %")
+            assert mic._opacity == 1.0, "a download is never faded"
+            overlay.set_progress(None, None)
+            assert mic._opacity == IDLE_OPACITY
+            QApplication.sendEvent(
+                overlay.win, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5))
+            )
+            assert overlay.win.hovered and mic._opacity == 1.0, "solid under the pointer"
+            QApplication.sendEvent(overlay.win, QEvent(QEvent.Type.Leave))
+            assert not overlay.win.hovered and mic._opacity == IDLE_OPACITY
+            ocfg["fade_when_idle"] = False
+            overlay.apply_fade()
+            assert mic._opacity == 1.0 and peak_alpha(mic) == solid
+        finally:
+            overlay.destroy()
+
+        window = SettingsWindow(stub)
+        try:
+            assert not window.chk_o_fade.isChecked()
+            window.chk_o_fade.setChecked(True)
+            assert window._collect()["overlay"]["fade_when_idle"] is True
+        finally:
+            window.deleteLater()
+            app.processEvents()
+
+
 def _overlay_preview_anchor_places_the_bubble():
     """Where the transcript bubble is drawn — the pure half of #196.
 
@@ -21720,6 +21794,7 @@ _LIGHT_CHECKS = [
     ("voice mic widget", _voice_mic_widget),
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
+    ("overlay fades while idle", _overlay_fades_while_idle),
     ("overlay preview anchor places the bubble", _overlay_preview_anchor_places_the_bubble),
     ("overlay preview follows the pointer", _overlay_preview_follows_the_pointer),
     ("overlay bubble caps a long transcript", _overlay_bubble_caps_a_long_transcript),
