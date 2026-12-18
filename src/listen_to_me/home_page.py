@@ -238,7 +238,6 @@ class HomePage(QWidget):
         # Cached available update pushed from App.record_update_check or read
         # from self._app.available_update on refresh.
         self._available_update = getattr(self._app, "available_update", None)
-        self._update_checked_at = str(getattr(self._app, "update_checked_at", "") or "")
         self._alert_callback = None
         # Debounces the hero record button (monotonic seconds of the last
         # accepted click) — see _toggle.
@@ -562,9 +561,9 @@ class HomePage(QWidget):
 
     def set_available_update(self, release, checked_at: str = "") -> None:
         """Update the contextual alert bar with the latest update check result
-        without recreating the page."""
+        without recreating the page. `checked_at` is part of the signature
+        every update receiver shares; the alert bar shows no check time."""
         self._available_update = release
-        self._update_checked_at = str(checked_at or "")
         self._refresh_alert_bar()
 
     def _refresh_alert_bar(self) -> None:
