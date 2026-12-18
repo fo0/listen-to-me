@@ -1943,8 +1943,12 @@ class App:
     def _finish_recording(self) -> None:
         audio = self.recorder.stop()
         live, self._live_typer = self._live_typer, None
-        self._beep("stop")
-        if len(audio) / SAMPLE_RATE < 0.3:
+        too_short = len(audio) / SAMPLE_RATE < 0.3
+        # A take too short to keep sounds the "nothing inserted" cue in place
+        # of the stop cue — played one after the other, the second would only
+        # cut the first off.
+        self._beep("fail" if too_short else "stop")
+        if too_short:
             if live is not None:
                 live.hand_over()  # discarded: the worker must not type into idle
             self._set_state(STATE_IDLE)
@@ -2238,6 +2242,7 @@ class App:
                         f"({reason}). {where}",
                         force=True,
                     )
+                    self._beep("fail")
                     return
             acfg = assistant.profile(self.cfg["assistant"], source)
             # The transcript as recognized, while the assistant's rewrite is
@@ -2427,6 +2432,7 @@ class App:
         # membership test for the *wording*, so a verdict added here has to be
         # taught there too — otherwise this forces the generic sentence.
         self.notify(message, force=verdict in _NO_SIGNAL_VERDICTS)
+        self._beep("fail")
 
     def _insert_transcript(self, text: str) -> None:
         """Insert `text` at the cursor and say where it ended up.
@@ -2455,6 +2461,7 @@ class App:
                 f"A modifier key was held down, so the text was not inserted — {where}.",
                 force=True,
             )
+            self._beep("fail")
             return
         except Exception as exc:
             # The transcript itself worked — say so instead of letting this
@@ -2473,6 +2480,7 @@ class App:
                     "Settings → History.",
                     force=True,
                 )
+            self._beep("fail")
             return
         if on_clipboard:
             self._notify_copied(text)
@@ -2923,8 +2931,16 @@ class App:
                 self._settings_window = None
 
     def _beep(self, cue: str) -> None:
-        """The recording cue — ``"start"`` or ``"stop"`` — in the style and at
-        the volume the settings name. Non-blocking; a no-op off Windows."""
+        """The recording cue — ``"start"``, ``"stop"`` or ``"fail"`` — in the
+        style and at the volume the settings name. Non-blocking; a no-op off
+        Windows.
+
+        ``"fail"`` follows a take that put nothing at the cursor: too short,
+        no speech, a transcript held back as a recognition error, a failed
+        transcription or insertion. Whoever dictates without watching the
+        screen otherwise hears the same stop cue for a take that worked and
+        one that did not. Not after a take the user withheld or cancelled,
+        nor a system-audio transcript sent to the clipboard on purpose."""
         if not self.cfg["beep"]:
             return
         style, volume = beep_cue(self.cfg)
@@ -3062,6 +3078,7 @@ class App:
             # and hides it, so visibility is (re-)applied afterwards.
             self.overlay.apply_always_on_top()
             self.overlay.apply_size()
+            self.overlay.apply_fade()
             self.overlay.set_visible(bool(self.cfg["overlay"]["enabled"]))
 
     def _factory_reset(self) -> None:

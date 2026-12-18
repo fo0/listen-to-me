@@ -1455,7 +1455,9 @@ class SettingsWindow(QDialog):
         self.chk_beep = self._checkbox(
             "Beep on start/stop of a recording",
             self.cfg["beep"],
-            "A short sound when a recording starts (rising) and stops (falling). Windows only.",
+            "A short sound when a recording starts (rising) and stops (falling), and a low "
+            "double tone when a take put nothing at the cursor (no speech, too short, failed). "
+            "Windows only.",
         )
         bv.addWidget(self.chk_restore)
         bv.addWidget(self._clipboard_hint)
@@ -2510,6 +2512,14 @@ class SettingsWindow(QDialog):
         size_label.setBuddy(self.icon_size_combo)
         sr.addWidget(self.icon_size_combo, 1)
         cv.addWidget(size_row)
+        self.chk_o_fade = self._checkbox(
+            "Fade the icon while idle",
+            ocfg.get("fade_when_idle", False),
+            "Draws the icon see-through while nothing is happening, so it no longer covers "
+            "what is underneath. It turns solid while you record, while a transcript is "
+            "being made and whenever the pointer is on it.",
+        )
+        cv.addWidget(self.chk_o_fade)
         # Neither of these two says *where* the text appears: "Show the
         # transcript at" below owns that, and with it set to the mouse pointer
         # a label promising "next to the icon" describes the wrong place — the
@@ -7842,6 +7852,7 @@ class SettingsWindow(QDialog):
                 "enabled": self.chk_o_enabled.isChecked(),
                 "always_on_top": self.chk_o_on_top.isChecked(),
                 "size": self.icon_size_combo.currentData() or "normal",
+                "fade_when_idle": self.chk_o_fade.isChecked(),
                 "show_preview": self.chk_o_preview.isChecked(),
                 "live_preview": self.chk_o_live.isChecked(),
                 "preview_seconds": int(self.preview_seconds_spin.value()),

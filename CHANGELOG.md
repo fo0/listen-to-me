@@ -14,6 +14,17 @@ changes at a glance.
 
 ### Added
 
+- **A cue when nothing was inserted.** With the start/stop sound on, a take
+  that put nothing at the cursor — too short, no speech, held back as a
+  recognition error, a failed transcription or insertion — ends with a low
+  double tone instead of sounding like one that worked. A take too short to
+  keep plays it in place of the stop cue. Windows only, like the other cues;
+  follows the chosen sound and volume.
+- **Fade the floating icon while idle.** Settings → Overlay → **Fade the icon
+  while idle** (off by default) draws the icon see-through while nothing is
+  happening, so it no longer covers what is underneath; it turns solid while
+  you record, while a transcript is being made, during a download and whenever
+  the pointer is on it. Saved as `overlay.fade_when_idle`.
 - **Automatic updates.** Settings → Updates → **Install updates
   automatically** (on by default) checks GitHub Releases on startup and every
   4 hours, downloads and verifies the newest stable release in the background
