@@ -629,6 +629,11 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **Deleting a History entry keeps your place.** After **Delete…** on a
+  transcript or a kept recording, the keyboard focus moves to the entry that
+  took its place instead of jumping back above the list.
+- **Screen readers hear why automatic updates are off or paused.** The note
+  under **Install updates automatically** is now read with the checkbox.
 - **No more blank gaps under the notes in Settings.** A wrapping note in a
   settings card reserved several empty lines below it — most visibly between
   **Install updates automatically** and **Include pre-releases** on the
