@@ -15658,8 +15658,14 @@ def _history_page_joins_recordings_to_transcripts():
             assert not store.exists(joined["id"]), "the transcript's recording was kept"
             assert not player.playing, "the deleted recording kept playing"
             assert "Joined transcript." not in [e["text"] for e in stub.history.entries()]
+            # The focus moves to the row that took the deleted one's place,
+            # not back above the list (WCAG 2.4.3).
+            assert window.focusWidget() is row("Plain transcript.")[1]["Copy"], (
+                window.focusWidget()
+            )
             row("Plain transcript.")[1]["Delete…"].click()
             assert "recording" not in _YesBox.asked[-1], _YesBox.asked[-1]
+            assert window.focusWidget() is row("boom")[1]["Play"], window.focusWidget()
             assert not _YesBox.warned, _YesBox.warned
             _settings_module.QMessageBox = real_box
             assert store.exists(alone["id"]) and store.exists(pending["id"])
