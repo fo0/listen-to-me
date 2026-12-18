@@ -9234,14 +9234,17 @@ def _config_clamps_out_of_range_values():
                 # read delivered — not from `iter_content`, which only hands a
                 # chunk over once it is full (#489). At most 10 bytes a read,
                 # so the size cap and the deadline are both checked more than
-                # once per response.
-                left = [body]
+                # once per response. An offset, not a re-sliced remainder:
+                # copying the rest of a 1 MiB body on each of its ~100k reads
+                # made this one check take seconds.
+                data, pos = body, [0]
                 reads.append(0)
 
                 def read1(amt, decode_content=None):
                     reads[-1] += 1
-                    piece = left[0][: min(amt, trickle[0] or 10)]
-                    left[0] = left[0][len(piece) :]
+                    start = pos[0]
+                    piece = data[start : start + min(amt, trickle[0] or 10)]
+                    pos[0] = start + len(piece)
                     return piece
 
                 self.raw = types.SimpleNamespace(read1=read1)
