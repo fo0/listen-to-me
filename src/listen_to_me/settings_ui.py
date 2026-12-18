@@ -6562,7 +6562,9 @@ class SettingsWindow(QDialog):
             "Permanently delete this recording's audio. It can no longer be played "
             "or transcribed again."
         )
-        delete_btn.clicked.connect(lambda _checked=False, e=entry: self._delete_recording(e))
+        delete_btn.clicked.connect(
+            lambda _checked=False, e=entry, r=row: self._delete_recording(e, r)
+        )
         header.addWidget(delete_btn)
         rv.addLayout(header)
         if retranscribe:
@@ -6858,7 +6860,7 @@ class SettingsWindow(QDialog):
             + ". The rest of the history is kept."
         )
         delete_btn.clicked.connect(
-            lambda _checked=False, e=entry: self._delete_history_entry(e)
+            lambda _checked=False, e=entry, r=row: self._delete_history_entry(e, r)
         )
         header.addWidget(delete_btn)
         rv.addLayout(header)
@@ -7197,7 +7199,7 @@ class SettingsWindow(QDialog):
         qtutil.flash_button, which the first-run wizard shares."""
         flash_button(button, message, label)
 
-    def _delete_history_entry(self, entry: dict) -> None:
+    def _delete_history_entry(self, entry: dict, row: QWidget | None = None) -> None:
         """Delete the one transcript this row shows.
 
         Confirmed, like "Clear history": the store keeps no undo, and the text
@@ -7221,6 +7223,7 @@ class SettingsWindow(QDialog):
             preview = preview[:80].rstrip() + "…"
         recording = entry.get("recording")
         take_id = recording.get("id") if isinstance(recording, dict) else None
+        place = self._history_row_index(row)
         confirm = QMessageBox.question(
             self, APP_NAME,
             f"Delete this transcript?\n\n{preview}\n\n"
@@ -7257,6 +7260,7 @@ class SettingsWindow(QDialog):
             log.exception("could not delete the transcript")
             failed = True
         self._refresh_history()
+        self._focus_history_row(place)
         if unreadable:
             QMessageBox.warning(
                 self, APP_NAME,
@@ -7281,13 +7285,42 @@ class SettingsWindow(QDialog):
                 "not be removed. See the log file.",
             )
 
-    def _delete_recording(self, entry: dict) -> None:
+    def _history_rows(self) -> list[QWidget]:
+        """The rendered History rows, top to bottom (the notes left out)."""
+        layout = self._history_layout
+        widgets = (layout.itemAt(i).widget() for i in range(layout.count()))
+        return [w for w in widgets if isinstance(w, QGroupBox)]
+
+    def _history_row_index(self, row: QWidget | None) -> int | None:
+        """Where `row` sits among the rendered History rows, or None."""
+        rows = self._history_rows()
+        return rows.index(row) if row in rows else None
+
+    def _focus_history_row(self, place: int | None) -> None:
+        """After a Delete… re-rendered the list, put the focus on the row that
+        took the deleted one's place (or the new last one). Qt drops it on
+        Refresh above the list once the focused button is gone, and a keyboard
+        user would Tab through every row again to get back (WCAG 2.4.3)."""
+        if place is None:
+            return
+        rows = self._history_rows()
+        widgets = rows[min(place, len(rows) - 1)].findChildren(QWidget) if rows else []
+        tab = Qt.FocusPolicy.TabFocus
+        target = next((w for w in widgets if w.focusPolicy() & tab and w.isEnabled()), None)
+        if target is None:
+            target = self.history_filter_edit  # the list is empty now
+        else:
+            self._history_scroll.ensureWidgetVisible(target)
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _delete_recording(self, entry: dict, row: QWidget | None = None) -> None:
         """Delete one kept recording that has no transcript listed, confirmed
         like a transcript's Delete…: its audio is the only copy of what was
         said. A delete that failed or found nothing is said, never left to
         look like it worked."""
         from .failed_takes_text import delete_prompt
 
+        place = self._history_row_index(row)
         confirm = QMessageBox.question(
             self, APP_NAME,
             delete_prompt(entry),
@@ -7304,6 +7337,7 @@ class SettingsWindow(QDialog):
             log.exception("could not delete the kept recording")
             failed = True
         self._refresh_history()
+        self._focus_history_row(place)
         if failed:
             QMessageBox.warning(
                 self, APP_NAME,

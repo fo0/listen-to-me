@@ -7958,6 +7958,15 @@ def _auto_update_switches():
         netutil.verify = lambda: False
         auto.setChecked(True)
         assert "Paused" in note.text()
+        # The note is voiced with the switch it explains (its tooltip after
+        # it, which a description replaces), and cleared with it.
+        auto.setToolTip("Installs updates.")
+        switches.sync()
+        voiced = auto.accessibleDescription()
+        assert voiced == f"{note.text()} Installs updates.", voiced
+        auto.setChecked(False)
+        assert auto.accessibleDescription() == ""
+        auto.setChecked(True)
 
         # With the General page's box given, the note follows it unsaved.
         netutil.verify = lambda: True
@@ -7979,7 +7988,7 @@ def _auto_update_switches():
         start2.setChecked(False)
         AutoUpdateSwitches(start2, auto2, note2, start_choice=False)
         assert not auto2.isEnabled() and start2.isEnabled() and not start2.isChecked()
-        assert "Windows" in note2.text()
+        assert "Windows" in note2.text() and "Windows" in auto2.accessibleDescription()
         for widget in (start, auto, note, start2, auto2, note2):
             widget.deleteLater()
     finally:
@@ -15653,8 +15662,14 @@ def _history_page_joins_recordings_to_transcripts():
             assert not store.exists(joined["id"]), "the transcript's recording was kept"
             assert not player.playing, "the deleted recording kept playing"
             assert "Joined transcript." not in [e["text"] for e in stub.history.entries()]
+            # The focus moves to the row that took the deleted one's place,
+            # not back above the list (WCAG 2.4.3).
+            assert window.focusWidget() is row("Plain transcript.")[1]["Copy"], (
+                window.focusWidget()
+            )
             row("Plain transcript.")[1]["Delete…"].click()
             assert "recording" not in _YesBox.asked[-1], _YesBox.asked[-1]
+            assert window.focusWidget() is row("boom")[1]["Play"], window.focusWidget()
             assert not _YesBox.warned, _YesBox.warned
             _settings_module.QMessageBox = real_box
             assert store.exists(alone["id"]) and store.exists(pending["id"])
