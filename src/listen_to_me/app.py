@@ -1943,7 +1943,7 @@ class App:
     def _finish_recording(self) -> None:
         audio = self.recorder.stop()
         live, self._live_typer = self._live_typer, None
-        too_short = len(audio) / SAMPLE_RATE < 0.3
+        too_short = len(audio) / SAMPLE_RATE < MIN_TAKE_SECONDS
         # A take too short to keep sounds the "nothing inserted" cue in place
         # of the stop cue — played one after the other, the second would only
         # cut the first off.
