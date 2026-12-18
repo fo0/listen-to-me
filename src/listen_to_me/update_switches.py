@@ -86,3 +86,6 @@ class AutoUpdateSwitches:
             )
         self.note.setText(text)
         self.note.setVisible(bool(text))
+        # A sibling label is not announced with the checkbox it explains, and
+        # this one says why the switch is greyed out or that it is paused.
+        self.auto_box.setAccessibleDescription(text)

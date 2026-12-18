@@ -7958,6 +7958,11 @@ def _auto_update_switches():
         netutil.verify = lambda: False
         auto.setChecked(True)
         assert "Paused" in note.text()
+        # The note is voiced with the switch it explains, and cleared with it.
+        assert auto.accessibleDescription() == note.text(), auto.accessibleDescription()
+        auto.setChecked(False)
+        assert auto.accessibleDescription() == ""
+        auto.setChecked(True)
 
         # With the General page's box given, the note follows it unsaved.
         netutil.verify = lambda: True
@@ -7979,7 +7984,7 @@ def _auto_update_switches():
         start2.setChecked(False)
         AutoUpdateSwitches(start2, auto2, note2, start_choice=False)
         assert not auto2.isEnabled() and start2.isEnabled() and not start2.isChecked()
-        assert "Windows" in note2.text()
+        assert "Windows" in note2.text() and "Windows" in auto2.accessibleDescription()
         for widget in (start, auto, note, start2, auto2, note2):
             widget.deleteLater()
     finally:
