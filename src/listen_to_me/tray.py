@@ -188,6 +188,14 @@ def recent_entry_label(
     return text
 
 
+# The words as recognized, when the assistant rewrote the newest transcript.
+# Shared with the floating icon's menu, which carries the same entry.
+_ORIGINAL_LABEL = "Copy last transcript without the assistant"
+_ORIGINAL_TOOLTIP = (
+    "Put the newest transcript on the clipboard as it was recognized, "
+    "before the assistant rewrote it. Kept until the next transcript."
+)
+
 # The last entry of both "Recent transcripts" submenus. The submenu is bounded
 # to a few transcripts — the History page is the archive — and the way there
 # from either icon was Settings…, then the sidebar: the one dictation that had
@@ -195,6 +203,31 @@ def recent_entry_label(
 # "H" is its access key: the transcripts above it are keyed 1–5, so without
 # one the keyboard still had to arrow past all of them to get here.
 _HISTORY_LINK_LABEL = "Open &history…"
+
+
+def current_assistant_original(app) -> tuple[str, str] | None:
+    """`app.assistant_original` while the newest stored transcript is still
+    that rewrite, else None.
+
+    The pair is memory only and outlives anything the History page does: once
+    the rewrite was deleted, the history cleared or a newer entry stored, the
+    newest transcript is no longer the one it belongs to, and "Copy last
+    transcript without the assistant" would only answer "Nothing to copy" —
+    so the entry must not be offered (#493), and the click refuses on the same
+    rule. Reads the history file — only while there is a pair at all — so main
+    thread only: a menu opening, a state change, a click. Touches nothing —
+    the recording worker may be setting a newer pair at the same moment.
+    getattr keeps the self-test's App stubs working.
+    """
+    pair = getattr(app, "assistant_original", None)
+    if pair is None:
+        return None
+    try:
+        latest = app.history.latest()
+    except Exception as exc:
+        log.warning("could not read the transcript history: %s", exc)
+        return None
+    return pair if latest == pair[0] else None
 
 
 def add_history_link(menu: QMenu, app) -> None:
@@ -429,11 +462,8 @@ class Tray:
         # The words as recognized, when the assistant rewrote the newest
         # transcript — the rewrite is what was inserted and stored. Shown only
         # then, like "Cancel recording" only while there is a take.
-        self._act_original = QAction("Copy last transcript without the assistant", menu)
-        self._act_original.setToolTip(
-            "Put the newest transcript on the clipboard as it was recognized, "
-            "before the assistant rewrote it. Kept until the next transcript."
-        )
+        self._act_original = QAction(_ORIGINAL_LABEL, menu)
+        self._act_original.setToolTip(_ORIGINAL_TOOLTIP)
         self._act_original.triggered.connect(lambda: app.post("copy_original"))
         self._act_original.setVisible(False)
         menu.addAction(self._act_original)
@@ -942,9 +972,7 @@ class Tray:
         if self._act_pause is not None:
             self._act_pause.setChecked(paused)
         if self._act_original is not None:
-            self._act_original.setVisible(
-                getattr(self.app, "assistant_original", None) is not None
-            )
+            self._act_original.setVisible(current_assistant_original(self.app) is not None)
         if self._act_assistant is not None:
             # Re-read on every opening: the Assistant page writes the same key.
             # Read the way the worker reads it, so a hand-edited "false"

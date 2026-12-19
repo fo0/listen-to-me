@@ -39,9 +39,10 @@ changes at a glance.
   dictations go to. A profile with no usable endpoint stays off and points at
   Settings → Assistant; the system-audio switch stays on that page.
 - **Copy last transcript without the assistant.** When the assistant rewrote
-  the newest transcript, this tray entry puts the words as they were
-  recognized on the clipboard. Held in memory until the next transcript; the
-  rewrite stays what was inserted and stored.
+  the newest transcript, this entry in the tray menu and on the floating
+  icon's menu puts the words as they were recognized on the clipboard. Held in
+  memory until the next transcript; the rewrite stays what was inserted and
+  stored, and the entry is gone once that rewrite is deleted from History.
 - **System-audio transcripts to the clipboard.** Settings → Audio → _System
   audio_ → **Insert the transcript at the cursor** can now be switched off: a
   recorded meeting's transcript is then copied to the clipboard instead of
