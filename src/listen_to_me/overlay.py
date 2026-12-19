@@ -47,8 +47,11 @@ from .keymap import hotkey_label
 from .tray import (
     UNLOAD_MODEL_TOOLTIP,
     _CANCEL_LABEL,
+    _ORIGINAL_LABEL,
+    _ORIGINAL_TOOLTIP,
     _SYSTEM_START_LABEL,
     _apply_cancel_entry,
+    current_assistant_original,
     fill_recent_menu,
     format_duration,
     system_stop_label,
@@ -615,6 +618,16 @@ class Overlay:
         self._act_copy.setToolTip(
             "Put the text of the most recent recording back on the clipboard."
         )
+        # The tray's way back from an assistant rewrite, here for the reason
+        # the entries below are duplicated: with the tray icon off (or a shell
+        # without a notification area) this menu is the only one, and the
+        # words as recognized were otherwise out of reach. Shown only while
+        # the newest stored transcript is that rewrite — see _sync_menu_state.
+        self._act_original = self._menu.addAction(
+            _ORIGINAL_LABEL, lambda: app.post("copy_original")
+        )
+        self._act_original.setToolTip(_ORIGINAL_TOOLTIP)
+        self._act_original.setVisible(False)
         # …and the ones before it, exactly as in the tray menu. Reaching the
         # second-newest transcript from here meant opening Settings and walking
         # the sidebar to History — and someone working from the floating icon
@@ -1366,6 +1379,8 @@ class Overlay:
             # where it was. getattr keeps the self-test's App stub (state-only,
             # like the tray's) working — see _paused().
             self._act_pause.setChecked(self._paused())
+            # Same rule as the tray's entry and the click itself (#493).
+            self._act_original.setVisible(current_assistant_original(self.app) is not None)
         except Exception:
             log.debug("could not update the floating icon menu entries", exc_info=True)
 

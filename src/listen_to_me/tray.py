@@ -188,6 +188,14 @@ def recent_entry_label(
     return text
 
 
+# The words as recognized, when the assistant rewrote the newest transcript.
+# Shared with the floating icon's menu, which carries the same entry.
+_ORIGINAL_LABEL = "Copy last transcript without the assistant"
+_ORIGINAL_TOOLTIP = (
+    "Put the newest transcript on the clipboard as it was recognized, "
+    "before the assistant rewrote it. Kept until the next transcript."
+)
+
 # The last entry of both "Recent transcripts" submenus. The submenu is bounded
 # to a few transcripts — the History page is the archive — and the way there
 # from either icon was Settings…, then the sidebar: the one dictation that had
@@ -454,11 +462,8 @@ class Tray:
         # The words as recognized, when the assistant rewrote the newest
         # transcript — the rewrite is what was inserted and stored. Shown only
         # then, like "Cancel recording" only while there is a take.
-        self._act_original = QAction("Copy last transcript without the assistant", menu)
-        self._act_original.setToolTip(
-            "Put the newest transcript on the clipboard as it was recognized, "
-            "before the assistant rewrote it. Kept until the next transcript."
-        )
+        self._act_original = QAction(_ORIGINAL_LABEL, menu)
+        self._act_original.setToolTip(_ORIGINAL_TOOLTIP)
         self._act_original.triggered.connect(lambda: app.post("copy_original"))
         self._act_original.setVisible(False)
         menu.addAction(self._act_original)

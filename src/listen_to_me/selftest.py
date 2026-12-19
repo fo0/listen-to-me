@@ -13508,6 +13508,31 @@ def _overlay_menu_follows_the_state():
             overlay._act_unload.trigger()
             assert stub.posts == [("unload_model",)], stub.posts
 
+            # The tray's way back from an assistant rewrite is here too — with
+            # the tray icon off this menu is the only one — and it follows the
+            # tray's rule: offered only while the newest stored transcript is
+            # that rewrite, taken away once it is deleted (#493).
+            entry = overlay._act_original
+            assert entry in overlay._menu.actions()
+            overlay.show_menu(QPoint(0, 0))
+            overlay._menu.hide()
+            assert not entry.isVisible()
+            stub.history.add("Dear team, hello")
+            stub.assistant_original = ("Dear team, hello", "hello")
+            overlay.show_menu(QPoint(0, 0))
+            overlay._menu.hide()
+            assert entry.isVisible()
+            assert entry.text() == "Copy last transcript without the assistant"
+            assert "before the assistant rewrote it" in entry.toolTip()
+            stub.posts.clear()
+            entry.trigger()
+            assert stub.posts == [("copy_original",)], stub.posts
+            assert stub.history.remove("Dear team, hello")
+            overlay.show_menu(QPoint(0, 0))
+            overlay._menu.hide()
+            assert not entry.isVisible()
+            stub.assistant_original = None
+
             # The icon's own tooltip says so too, re-rendered by the
             # refresh_status App calls after the toggle — a pause is no state
             # transition, and "press Ctrl+Alt+Space" named a key that does

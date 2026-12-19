@@ -1218,10 +1218,11 @@ class App:
         # Deliberately not a config key — see _toggle_hotkey_pause.
         self.hotkey_paused = False
         # (rewrite, recognized text) of the newest transcript when the
-        # assistant changed it — memory only, for tray → "Copy last transcript
-        # without the assistant". The rewrite is what was inserted and stored,
-        # so without this an assistant that mangled a dictation (or turned a
-        # meeting into a summary) left no way back to the words themselves.
+        # assistant changed it — memory only, for "Copy last transcript
+        # without the assistant" (tray and floating icon menus). The rewrite
+        # is what was inserted and stored, so without this an assistant that
+        # mangled a dictation (or turned a meeting into a summary) left no way
+        # back to the words themselves.
         self.assistant_original: tuple[str, str] | None = None
         # True while the newest transcript is one the history does not hold
         # (history off, or its write failed): "Copy last transcript" must then
@@ -2723,7 +2724,7 @@ class App:
         self._copy_transcript(text)
 
     def _copy_original_transcript(self) -> None:
-        """Tray → "Copy last transcript without the assistant".
+        """Tray / floating icon → "Copy last transcript without the assistant".
 
         Offered only while the newest stored transcript is an assistant
         rewrite: anything that replaced it since — a newer take, a deleted
