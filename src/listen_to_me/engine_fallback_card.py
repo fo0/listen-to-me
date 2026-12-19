@@ -46,6 +46,7 @@ from .choices import (
 from .config import DEFAULTS, clamp_setting
 from .engine_fallback import ENGINE_KEYS, FallbackConfig, describe_engine
 from .qtutil import elastic_combo, elastic_label
+from .widgets import InfoButton
 
 log = logging.getLogger(__name__)
 
@@ -93,16 +94,31 @@ class EngineFallbackCard:
         form.setVerticalSpacing(8)
         self._form = form
 
-        self.enabled_box = QCheckBox("Switch to a fallback engine while the graphics memory is nearly full")
+        # The one control of the card while the option is off: alone on its
+        # row at the left edge, where the eye lands after the title. In the
+        # field column, among greyed-out rows, it was overlooked.
+        self.enabled_box = QCheckBox("Enable the fallback engine")
         self.enabled_box.setChecked(bool(self._values["enabled"]))
-        self.enabled_box.setToolTip(
+        tip = (
             "Checks the VRAM usage of the NVIDIA graphics card in the background. "
             "At or above the threshold the app transcribes with the fallback "
-            "engine below and unloads the main model, so its memory goes to the "
+            "engine and unloads the main model, so its memory goes to the "
             "program that filled the card; it returns once the memory is free again. "
             "A running recording is never interrupted."
         )
-        form.addRow("", self.enabled_box)
+        self.enabled_box.setToolTip(tip)
+        head = QWidget()
+        hh = QHBoxLayout(head)
+        hh.setContentsMargins(0, 0, 0, 0)
+        hh.setSpacing(6)
+        hh.addWidget(self.enabled_box)
+        badge = QLabel("BETA")
+        badge.setProperty("role", "beta")
+        badge.setToolTip("Experimental feature — behavior may change in future releases.")
+        hh.addWidget(badge)
+        hh.addWidget(InfoButton(tip, accessible_name="About the fallback engine", parent=head))
+        hh.addStretch(1)
+        form.addRow(head)
 
         self.threshold_spin = QSpinBox()
         self.threshold_spin.setRange(10, 99)
@@ -155,6 +171,7 @@ class EngineFallbackCard:
         rh.addWidget(self.recommend_button)
         rh.addStretch(1)
         form.addRow("", row)
+        self._recommend_row = row
 
         self.note = self._hint("")
         form.addRow("", self.note)
@@ -167,13 +184,12 @@ class EngineFallbackCard:
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         self.device_combo.currentIndexChanged.connect(self._on_device_changed)
         self.enabled_box.toggled.connect(lambda _checked: self._sync_enabled())
-        self._sync_enabled()
 
         self._timer = QTimer(self.box)
         self._timer.setInterval(_STATUS_REFRESH_MS)
         self._timer.timeout.connect(self.refresh_status)
         self._timer.start()
-        self.refresh_status()
+        self._sync_enabled()
 
     @staticmethod
     def _hint(text: str) -> QLabel:
@@ -249,6 +265,9 @@ class EngineFallbackCard:
         self._values[self._device_key()] = self.device_combo.currentText()
 
     def _sync_enabled(self) -> None:
+        """Show the settings only while the option is on: switched off, the
+        card is its checkbox and one status line — nothing greyed out that
+        could be taken for a feature this PC cannot use."""
         on = self.enabled_box.isChecked()
         for widget in (
             self.threshold_spin,
@@ -256,13 +275,15 @@ class EngineFallbackCard:
             self.backend_combo,
             self.model_combo,
             self.device_combo,
-            self.recommend_button,
+            self._recommend_row,
         ):
-            widget.setEnabled(on)
+            self._form.setRowVisible(widget, on)
+        self._form.setRowVisible(self.note, on and bool(self.note.text()))
+        self.refresh_status()
 
     def _set_note(self, text: str) -> None:
         self.note.setText(text)
-        self._form.setRowVisible(self.note, bool(text))
+        self._form.setRowVisible(self.note, bool(text) and self.enabled_box.isChecked())
         self.recommend_button.setAccessibleDescription(text)
 
     # --------------------------------------------------------- recommendation
@@ -311,6 +332,12 @@ class EngineFallbackCard:
         fallback = getattr(self._window.app, "engine_fallback", None)
         if fallback is None:
             self.status.setText("")
+            return
+        if self.enabled_box.isChecked() != bool(self._window.app.cfg[SECTION]["enabled"]):
+            # Ticked or unticked but not saved: the check still runs as saved.
+            self.status.setText("Press Apply or Save to switch the check " + (
+                "on." if self.enabled_box.isChecked() else "off."
+            ))
             return
         try:
             text = fallback.status_text()
