@@ -273,9 +273,8 @@ class EngineFallback:
             message = "Back on the main engine."
         log.info("%s", message)
         self.app.notify(message)
-        if was_loaded:
-            # A model was ready before the switch, so one is ready after it.
-            self.app._warm_up_model()
+        # The new engine is not loaded here: its model loads when the next
+        # recording starts, like any model — a switch only frees memory.
 
     def stop(self) -> None:
         """End the check thread — on quit."""
@@ -284,7 +283,7 @@ class EngineFallback:
     def status_text(self) -> str:
         """What the Engine page shows under the fallback settings."""
         if not enabled(self.app.cfg):
-            return "Off — the graphics memory is not checked."
+            return "Off."
         with self._lock:
             reading, problem = self.reading, self.problem
         if problem:

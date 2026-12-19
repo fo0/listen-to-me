@@ -21992,7 +21992,7 @@ def _engine_fallback_swaps_the_transcriber():
         fallback.apply(True)
         assert app.transcriber is second and fallback.active
         assert len(app.notes) == 1 and "80 %" in app.notes[0] and "openvino" in app.notes[0]
-        assert app.warmed == 1, "a model was ready before the switch, so one is after it"
+        assert app.warmed == 0, "a switch only unloads; the next recording loads"
         assert primary.loaded and primary.unloads == 1
         primary.busy = False
         fallback.tick()
@@ -22108,9 +22108,15 @@ def _engine_fallback_card():
     card = EngineFallbackCard(window, cfg)
     try:
         assert card.values() == DEFAULTS["vram_fallback"], card.values()
-        assert not card.threshold_spin.isEnabled() and not card.backend_combo.isEnabled()
+        # Off, the card is its checkbox alone: greyed-out rows read as "not
+        # available on this PC" and hid the one control that mattered.
+        card.box.show()
+        assert card.enabled_box.isVisible() and card.enabled_box.x() < 40, card.enabled_box.x()
+        assert not card.threshold_spin.isVisible() and not card.backend_combo.isVisible()
+        assert not card.recommend_button.isVisible()
         card.enabled_box.setChecked(True)
-        assert card.threshold_spin.isEnabled() and card.recommend_button.isEnabled()
+        assert card.threshold_spin.isVisible() and card.recommend_button.isVisible()
+        assert card.threshold_spin.isEnabled() and card.backend_combo.isEnabled()
         card.threshold_spin.setValue(85)
         card.interval_spin.setValue(4)
 
