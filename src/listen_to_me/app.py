@@ -2730,13 +2730,12 @@ class App:
         entry, a cleared history — also drops the recognized text, so a
         cleared history leaves nothing of it behind in this menu either.
         """
-        pair = self.assistant_original
-        try:
-            latest = self.history.latest() if pair is not None else None
-        except Exception:
-            log.exception("could not read the transcript history")
-            latest = None
-        if pair is None or latest != pair[0]:
+        from .tray import current_assistant_original
+
+        # The same rule that decides whether the tray offers the entry, so a
+        # click can never be refused for a reason the menu did not apply.
+        pair = current_assistant_original(self)
+        if pair is None:
             self.assistant_original = None
             self.notify(
                 "Nothing to copy — the newest transcript is not an assistant "

@@ -197,6 +197,31 @@ def recent_entry_label(
 _HISTORY_LINK_LABEL = "Open &history…"
 
 
+def current_assistant_original(app) -> tuple[str, str] | None:
+    """`app.assistant_original` while the newest stored transcript is still
+    that rewrite, else None.
+
+    The pair is memory only and outlives anything the History page does: once
+    the rewrite was deleted, the history cleared or a newer entry stored, the
+    newest transcript is no longer the one it belongs to, and "Copy last
+    transcript without the assistant" would only answer "Nothing to copy" —
+    so the entry must not be offered (#493), and the click refuses on the same
+    rule. Reads the history file — only while there is a pair at all — so main
+    thread only: a menu opening, a state change, a click. Touches nothing —
+    the recording worker may be setting a newer pair at the same moment.
+    getattr keeps the self-test's App stubs working.
+    """
+    pair = getattr(app, "assistant_original", None)
+    if pair is None:
+        return None
+    try:
+        latest = app.history.latest()
+    except Exception as exc:
+        log.warning("could not read the transcript history: %s", exc)
+        return None
+    return pair if latest == pair[0] else None
+
+
 def add_history_link(menu: QMenu, app) -> None:
     """End a "Recent transcripts" submenu with the way to the full History page.
 
@@ -942,9 +967,7 @@ class Tray:
         if self._act_pause is not None:
             self._act_pause.setChecked(paused)
         if self._act_original is not None:
-            self._act_original.setVisible(
-                getattr(self.app, "assistant_original", None) is not None
-            )
+            self._act_original.setVisible(current_assistant_original(self.app) is not None)
         if self._act_assistant is not None:
             # Re-read on every opening: the Assistant page writes the same key.
             # Read the way the worker reads it, so a hand-edited "false"

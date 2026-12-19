@@ -3558,7 +3558,8 @@ def _assistant_rewrite_keeps_the_original():
     rewrite, and only while it differs and the rewrite reached the history. A
     newer take without the assistant drops it, and the copy refuses once the
     newest stored transcript is no longer that rewrite — a cleared history
-    leaves nothing to hand out. The tray entry shows only while there is one.
+    leaves nothing to hand out. The tray entry shows only while there is one,
+    by the same rule: a deleted rewrite takes it away (#493).
     """
     from listen_to_me import assistant as assistant_module
     from listen_to_me import tray as tray_module
@@ -3694,12 +3695,25 @@ def _assistant_rewrite_keeps_the_original():
                 assert entry in tray._menu.actions()
                 tray._menu.aboutToShow.emit()
                 assert not entry.isVisible()
+                stub.history.add("Dear team, hello")
                 stub.assistant_original = ("Dear team, hello", "hello")
                 tray._menu.aboutToShow.emit()
                 assert entry.isVisible()
                 stub.posts.clear()
                 entry.trigger()
                 assert stub.posts == [("copy_original",)], stub.posts
+                # #493: the rewrite deleted in Settings → History (or any
+                # newer entry on top of it) takes the entry away on the next
+                # opening — not only the click that would have been refused.
+                assert stub.history.remove("Dear team, hello")
+                tray._menu.aboutToShow.emit()
+                assert not entry.isVisible()
+                stub.history.add("Dear team, hello")
+                tray._menu.aboutToShow.emit()
+                assert entry.isVisible()
+                stub.history.add("A newer dictation")
+                tray._menu.aboutToShow.emit()
+                assert not entry.isVisible()
             finally:
                 tray.stop()
     finally:
