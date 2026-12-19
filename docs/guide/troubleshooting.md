@@ -120,6 +120,24 @@ The app downloads the ONNX export
 of [FluidVoice-Labs/fluid-speech-pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro),
 licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/).
 
+## The fallback engine never activates
+
+**Fallback engine while the graphics memory is full** (_Settings → Engine_)
+reads the VRAM usage through the NVIDIA driver's NVML library, and only on the
+first NVIDIA card. The status line under the card says what the check sees
+(what is saved, so press **Apply** after a change):
+
+- **`Cannot read the graphics memory: …`** — no NVIDIA driver or card was
+  found, or the driver did not answer. Intel and AMD graphics are not read:
+  the main engine stays active and the fallback never takes over. A
+  notification says so once per reason.
+- **`Graphics memory: … % of … GB in use — main engine active.`** — the check
+  works and the usage is below **Switch at**. The threshold counts the whole
+  card, this app's own model included; lower it for an earlier switch.
+- **It switched, but does not come back** — the way back needs the usage, with
+  the main model counted back in, to stay 5 points below the threshold for
+  three readings in a row.
+
 ## SSL certificate errors behind a corporate proxy
 
 Corporate proxies often intercept HTTPS with their own (self-signed)

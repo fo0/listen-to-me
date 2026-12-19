@@ -137,6 +137,33 @@ DEFAULTS: dict = {
     # autoconfig_target; an unknown value counts as balanced
     # (autoconfig.normalize_focus). The setup wizard always uses balanced.
     "autoconfig_focus": "balanced",
+    # A second engine for the time the graphics card's memory (VRAM) is nearly
+    # full (#524): the engine above is the primary one, and while the card's
+    # usage is at or above threshold_percent the app transcribes with the
+    # engine in this section instead — typically an Intel NPU or the CPU — and
+    # unloads the primary model, so its memory goes to whichever program
+    # filled the card. See engine_fallback.py.
+    "vram_fallback": {
+        "enabled": False,
+        # VRAM usage of the card in percent, the app's own model included, at
+        # which the fallback engine takes over (10–99). The app returns once
+        # the usage — with the primary model counted back in — has stayed a
+        # few points below it for several readings.
+        "threshold_percent": 70,
+        # Seconds between two readings (1–600).
+        "interval_seconds": 5,
+        # The fallback engine: the same keys, with the same values, as the
+        # engine keys above. Everything else (language, prompt, beam size,
+        # model folder, CPU threads) is shared with the primary engine.
+        "backend": "faster-whisper",
+        "model": "small",
+        "device": "cpu",
+        "compute_type": "auto",
+        "openvino_device": "npu",
+        "openvino_precision": "int8",
+        "parakeet_model": "parakeet-tdt-0.6b-v3",
+        "parakeet_quantization": "int8",
+    },
     # sounddevice input device index, null = system default.
     "input_device": None,
     # Hard cap for a single recording.

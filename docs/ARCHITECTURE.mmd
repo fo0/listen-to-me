@@ -40,6 +40,7 @@ flowchart TD
         Transcriber("Transcriber — faster-whisper"):::backend
         TranscriberOV("OpenVinoTranscriber — OpenVINO GenAI (Intel GPU/NPU)"):::backend
         TranscriberPK("ParakeetTranscriber — Parakeet TDT via onnx-asr (v3 or the German fine-tune)"):::backend
+        EngineFallback("EngineFallback — swaps App.transcriber for a second engine (NPU/CPU) while the NVIDIA card's VRAM is at or above the threshold; vram-check thread reads NVML"):::backend
         ParakeetModels["parakeet_models — Parakeet model registry: which files a model needs, the pinned download"]:::backend
         Fillers("fillers — is the whole transcript one of the invented silence phrases?"):::backend
         Hallucination("hallucination — judges invented text: foreign-script segments, repetition loops, prompt echo"):::backend
@@ -113,6 +114,10 @@ flowchart TD
     App -->|"_process worker"| Transcriber
     App -->|"backend = openvino (factory)"| TranscriberOV
     App -->|"backend = parakeet (factory)"| TranscriberPK
+    App -->|"sync() at start and on save; engine_fallback event → apply() while idle"| EngineFallback
+    EngineFallback -->|"post engine_fallback / notify"| Events
+    EngineFallback -->|"create_transcriber(FallbackConfig) / unload()"| Transcriber
+    Settings -->|"Engine page: fallback card, status_text()"| EngineFallback
     Recorder -->|"audio frames"| Transcriber
     Recorder -->|"audio frames"| TranscriberOV
     Recorder -->|"audio frames"| TranscriberPK
@@ -186,6 +191,7 @@ flowchart TD
     Selftest -->|"release gate: the loaded library must enumerate WASAPI loopback"| PortAudio
     Selftest -->|"help_html() renders every topic"| Help
     Selftest -->|"recommendation matrix: every value a dropdown member"| AutoConfig
+    Selftest -->|"fake NVML, hysteresis, swap only while idle"| EngineFallback
     Selftest -->|"paints in recording / processing / download state"| VoiceMic
     Selftest -->|"stand-in probe on a joined thread: recommended, manual, failed, pending"| OnboardingEngine
 
@@ -214,6 +220,7 @@ flowchart TD
     click Transcriber "src/listen_to_me/transcriber.py"
     click TranscriberOV "src/listen_to_me/transcriber_openvino.py"
     click TranscriberPK "src/listen_to_me/transcriber_parakeet.py"
+    click EngineFallback "src/listen_to_me/engine_fallback.py"
     click Assistant "src/listen_to_me/assistant.py"
     click Injector "src/listen_to_me/injector.py"
     click LiveType "src/listen_to_me/livetype.py"

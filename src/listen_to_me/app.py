@@ -31,6 +31,8 @@ from . import assistant, autostart, netutil, portaudio, singleinstance, sounds
 from .audio import MAX_RECORDING_SECONDS, SAMPLE_RATE, Recorder
 from .autoupdate import EVENT as AUTO_UPDATE_EVENT
 from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
+from .engine_fallback import EVENT as ENGINE_FALLBACK_EVENT
+from .engine_fallback import EngineFallback
 from .choices import (
     LANGUAGES,
     SOURCE_MIC,
@@ -1100,6 +1102,9 @@ class App:
         self.events: queue.Queue = queue.Queue()
         self.recorder = Recorder()
         self.transcriber = create_transcriber(self.cfg)
+        # Swaps self.transcriber for a second engine while the graphics
+        # memory is nearly full (#524); started at the end of __init__.
+        self.engine_fallback = EngineFallback(self)
         self.injector = Injector(self.cfg)
         # Forced notifications: a mute target that is skipped is a settings
         # problem the user has to fix, not a status message to suppress.
@@ -1248,6 +1253,7 @@ class App:
         # Automatic updates (#508, autoupdate.py) — idle on builds that
         # cannot replace their own exe, or while the setting is off.
         self.auto_updater = AutoUpdater(self)
+        self.engine_fallback.sync()
 
     def post(self, kind: str, payload=None) -> None:
         """Thread-safe: queue an event for the main loop."""
@@ -1701,6 +1707,8 @@ class App:
                 self.notify(
                     f"Update available: {self.available_update.tag} — open Updates to review and install."
                 )
+        elif kind == ENGINE_FALLBACK_EVENT:
+            self.engine_fallback.apply(bool(payload))
         elif kind == AUTO_UPDATE_EVENT:
             self.auto_updater.handle(payload)
         elif kind == "help":
@@ -3053,10 +3061,10 @@ class App:
         """
         netutil.apply_insecure_ssl(bool(self.cfg["insecure_ssl"]))
         self._register_hotkey()
-        if self.transcriber.backend != self.cfg["backend"]:
-            # A backend switch needs a fresh instance; a worker thread that
-            # still holds the old transcriber finishes on it harmlessly.
-            self.transcriber = create_transcriber(self.cfg)
+        # A backend switch needs a fresh transcriber, and the VRAM fallback
+        # (#524) its second engine and its check thread: all of it is the
+        # fallback's own to bring in line.
+        self.engine_fallback.sync()
         # repair_block: saving the settings is the explicit user action that
         # may switch a Windows-disabled entry back on (see autostart.sync).
         self._sync_autostart(repair_block=True)
@@ -3572,6 +3580,7 @@ class App:
             except Exception:
                 log.debug("error closing the settings window during shutdown", exc_info=True)
         _stop_hotkeys(self)
+        self.engine_fallback.stop()
         self.tray.stop()
         if self.overlay is not None:
             try:

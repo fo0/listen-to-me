@@ -21756,6 +21756,408 @@ def _report(lines: list[str], ok: bool) -> int:
     return 0 if ok else 1
 
 
+def _vram_reading_through_nvml():
+    """The VRAM reading goes through NVML's three calls and reports bytes and
+    percent; a failed call is worded for the user, drops the driver session
+    and the next reading starts a new one (#524). On Windows the library is
+    only ever loaded by full path."""
+    from listen_to_me import vram
+
+    class _Nvml:
+        def __init__(self):
+            self.inits = self.shutdowns = 0
+            self.init_code = self.handle_code = self.memory_code = 0
+            self.total, self.used = 8 * 1024**3, 2 * 1024**3
+
+        def nvmlInit_v2(self):
+            self.inits += 1
+            return self.init_code
+
+        def nvmlShutdown(self):
+            self.shutdowns += 1
+            return 0
+
+        def nvmlDeviceGetHandleByIndex_v2(self, index, handle):
+            assert index.value == 0
+            return self.handle_code
+
+        def nvmlDeviceGetMemoryInfo(self, handle, memory):
+            memory._obj.total, memory._obj.used = self.total, self.used
+            memory._obj.free = self.total - self.used
+            return self.memory_code
+
+    lib = _Nvml()
+    reader = vram.NvmlReader(load=lambda: lib)
+    reading = reader.read()
+    assert (reading.used, reading.total) == (2 * 1024**3, 8 * 1024**3), reading
+    assert reading.percent == 25.0, reading.percent
+    reader.read()
+    assert lib.inits == 1, "one driver session for every reading"
+
+    lib.memory_code = 15
+    try:
+        reader.read()
+        raise AssertionError("a failed NVML call must not read as a usage")
+    except vram.Unavailable as exc:
+        assert "NVML error 15" in str(exc), exc
+    assert lib.shutdowns == 1
+    lib.memory_code = 0
+    assert reader.read().percent == 25.0 and lib.inits == 2, "the next reading starts over"
+
+    for attr in ("init_code", "handle_code"):
+        broken = _Nvml()
+        setattr(broken, attr, 9)
+        try:
+            vram.NvmlReader(load=lambda: broken).read()
+            raise AssertionError(attr)
+        except vram.Unavailable:
+            pass
+
+    # A driver too old to export the calls is "cannot be read", not a crash.
+    try:
+        vram.NvmlReader(load=object).read()
+        raise AssertionError("a library without the calls must not read as a usage")
+    except vram.Unavailable as exc:
+        assert "cannot be asked" in str(exc), exc
+
+    def missing():
+        raise vram.Unavailable("no NVIDIA graphics driver was found")
+
+    try:
+        vram.NvmlReader(load=missing).read()
+        raise AssertionError("no library must not read as a usage")
+    except vram.Unavailable as exc:
+        assert "driver" in str(exc)
+
+    windows = vram.library_candidates("win32", {"SystemRoot": r"C:\Windows"})
+    assert windows[0].startswith("C:\\Windows") and "System32" in windows[0], windows
+    assert all("nvml.dll" in path and path[1:3] == ":\\" for path in windows), windows
+    assert vram.library_candidates("linux", {})[0] == "libnvidia-ml.so.1"
+
+
+def _vram_switch_does_not_flip_flop():
+    """The fallback switch leaves at the threshold on one reading and returns
+    only once the usage — with what the primary model released counted back
+    in — has stayed below it for several readings (#524). Without that the
+    unload itself would lower the usage and bring the model straight back. A
+    switch that is due but not made yet is forgotten when the usage drops,
+    and a released share that was measured wrong wears off."""
+    from listen_to_me.engine_fallback import (
+        FORGET_READINGS,
+        RETURN_MARGIN,
+        RETURN_READINGS,
+        Switch,
+    )
+
+    switch = Switch()
+    assert switch.update(69.9, 70, False, True) is False
+    assert switch.update(72.0, 70, False, True) is True
+    # Not made yet (a take is running) and the other program lets go: not due.
+    assert switch.update(40.0, 70, False, True) is False
+    assert switch.update(72.0, 70, False, True) is True
+    switch.switched(72.0, True)
+    # The primary model is still on the card (a take is finishing on it).
+    assert switch.update(40.0, 70, True, True) is True and switch.released == 0.0
+    # Unloaded: 20 points came back. 52 % reads as "free", but with the model
+    # back it would be 72 % again — so the switch stays.
+    for _ in range(RETURN_READINGS * 3):
+        assert switch.update(52.0, 70, True, False) is True
+    assert switch.released == 20.0, switch.released
+    # The other program let go: 44 + 20 is below 70 - margin, several times.
+    quiet = 70 - RETURN_MARGIN - 20 - 1
+    for _ in range(RETURN_READINGS - 1):
+        assert switch.update(quiet, 70, True, False) is True
+    assert switch.update(60.0, 70, True, False) is True, "one busy reading starts over"
+    for _ in range(RETURN_READINGS - 1):
+        assert switch.update(quiet, 70, True, False) is True
+    assert switch.update(quiet, 70, True, False) is False
+
+    # A switch before the primary model was ever loaded has nothing to count
+    # back in and keeps what was learned before.
+    switch.switched(90.0, False)
+    assert switch.update(90.0, 70, True, False) is True and switch.released == 20.0
+    fresh = Switch()
+    fresh.switched(90.0, False)
+    for _ in range(RETURN_READINGS - 1):
+        assert fresh.update(64.0, 70, True, False) is True
+    assert fresh.update(64.0, 70, True, False) is False
+    assert fresh.update(66.0, 70, False, False) is False, "below the threshold: stay put"
+
+    # Another program freed 60 points in the very moment the model went: the
+    # measured share is wrong, and must not keep the main engine away for good.
+    wrong = Switch()
+    wrong.switched(72.0, True)
+    assert wrong.update(5.0, 70, True, False) is True and wrong.released == 67.0
+    readings = 1
+    while wrong.update(5.0, 70, True, False):
+        readings += 1
+        assert readings <= FORGET_READINGS * 3, "stuck on the fallback engine"
+    assert readings > FORGET_READINGS, "a measured share is not dropped at once"
+
+
+def _engine_fallback_swaps_the_transcriber():
+    """With `vram_fallback` on, a full graphics memory swaps `App.transcriber`
+    for the fallback engine — while idle only, with the primary model unloaded
+    (a busy one retried), one notification per switch — and a free one swaps
+    it back; a reading that fails returns to the primary engine and says so
+    once. Off, nothing runs and nothing is built (#524)."""
+    import copy
+    from types import SimpleNamespace
+
+    from listen_to_me import engine_fallback, vram
+    from listen_to_me.config import DEFAULTS
+    from listen_to_me.engine_fallback import (
+        EVENT,
+        RETURN_READINGS,
+        EngineFallback,
+        FallbackConfig,
+        describe_engine,
+    )
+
+    class _Engine:
+        def __init__(self, cfg):
+            self.cfg = cfg
+            self.backend = cfg["backend"]
+            self.loaded = False
+            self.busy = False
+            self.unloads = 0
+
+        def unload(self):
+            self.unloads += 1
+            if self.busy:
+                return "busy"
+            was, self.loaded = self.loaded, False
+            return "unloaded" if was else "not_loaded"
+
+    cfg = copy.deepcopy(DEFAULTS)
+    cfg["backend"], cfg["model"], cfg["device"] = "faster-whisper", "large-v3", "cuda"
+    cfg["vram_fallback"].update(backend="openvino", model="small", openvino_device="npu")
+
+    view = FallbackConfig(cfg)
+    assert (view["backend"], view["model"], view["openvino_device"]) == ("openvino", "small", "npu")
+    assert view["language"] == cfg["language"] and view["model_dir"] is cfg["model_dir"]
+    assert describe_engine(view) == "openvino · small · npu"
+    assert describe_engine(cfg) == "faster-whisper · large-v3 · cuda"
+
+    usage = {"percent": 30.0, "error": None}
+
+    def read():
+        if usage["error"]:
+            raise vram.Unavailable(usage["error"])
+        return vram.Reading(used=int(usage["percent"] * 100), total=10000)
+
+    app = SimpleNamespace(cfg=cfg, state="idle", posted=[], notes=[], warmed=0)
+    app.post = lambda kind, payload=None: app.posted.append((kind, payload))
+    app.notify = lambda message, force=False: app.notes.append(str(message))
+
+    def warm():
+        app.warmed += 1
+
+    app._warm_up_model = warm
+    real_create = engine_fallback.create_transcriber
+    engine_fallback.create_transcriber = _Engine
+    try:
+        app.transcriber = primary = _Engine(cfg)
+        fallback = EngineFallback(app, read=read)
+        started: list[int] = []
+        fallback._start_thread = lambda: started.append(1)
+
+        fallback.sync()
+        assert fallback.fallback is None and not started, "off: no engine, no thread"
+        assert app.transcriber is primary
+        assert fallback.status_text().startswith("Off")
+
+        cfg["vram_fallback"]["enabled"] = True
+        fallback.sync()
+        second = fallback.fallback
+        assert started == [1] and second.backend == "openvino" and app.transcriber is primary
+        fallback.sync()
+        assert fallback.fallback is second, "a save that changes nothing keeps the engine"
+
+        primary.loaded = True
+        fallback.tick()
+        assert app.posted == [] and "30 %" in fallback.status_text(), fallback.status_text()
+
+        usage["percent"] = 80.0
+        fallback.tick()
+        assert app.posted == [(EVENT, True)], app.posted
+        # Never under a running take: the check asks again on its next reading.
+        app.state = "recording"
+        fallback.apply(True)
+        assert app.transcriber is primary and not app.notes
+        fallback.tick()
+        assert app.posted[-1] == (EVENT, True) and len(app.posted) == 2
+        app.state = "idle"
+        primary.busy = True  # the take's worker is still on it
+        fallback.apply(True)
+        assert app.transcriber is second and fallback.active
+        assert len(app.notes) == 1 and "80 %" in app.notes[0] and "openvino" in app.notes[0]
+        assert app.warmed == 1, "a model was ready before the switch, so one is after it"
+        assert primary.loaded and primary.unloads == 1
+        primary.busy = False
+        fallback.tick()
+        assert not primary.loaded and primary.unloads == 2, "the refused unload is retried"
+        assert "fallback engine active" in fallback.status_text()
+        fallback.apply(True)
+        assert len(app.notes) == 1, "an event that changes nothing says nothing"
+
+        # 80 % with the model on the card, 55 % without: 25 points released.
+        usage["percent"] = 55.0
+        del app.posted[:]
+        for _ in range(RETURN_READINGS * 2):
+            fallback.tick()
+        assert app.posted == [], "55 % + the 25 points the model takes is over the threshold"
+        usage["percent"] = 20.0
+        for _ in range(RETURN_READINGS):
+            fallback.tick()
+        assert app.posted and app.posted[-1] == (EVENT, False), app.posted
+        second.loaded = True
+        fallback.apply(False)
+        assert app.transcriber is primary and not fallback.active and not second.loaded
+        assert len(app.notes) == 2 and "main engine" in app.notes[1]
+
+        # Asked for at 90 %, but the usage is gone before the app is idle.
+        usage["percent"] = 90.0
+        fallback.tick()
+        usage["percent"] = 30.0
+        fallback.tick()
+        fallback.apply(True)
+        assert app.transcriber is primary and len(app.notes) == 2, "no switch for a past usage"
+
+        # No reading: nothing justifies the fallback engine, said once.
+        usage["percent"] = 90.0
+        fallback.tick()
+        fallback.apply(True)
+        assert app.transcriber is second
+        usage["error"] = "no NVIDIA graphics driver was found"
+        del app.posted[:], app.notes[:]
+        fallback.tick()
+        fallback.tick()
+        assert (EVENT, False) in app.posted
+        assert len(app.notes) == 1 and "no NVIDIA graphics driver" in app.notes[0], app.notes
+        assert "Cannot read" in fallback.status_text()
+        fallback.apply(False)
+        assert app.transcriber is primary and app.notes[-1] == "Back on the main engine."
+
+        # A changed backend on either side gets a fresh engine.
+        usage["error"] = None
+        cfg["vram_fallback"]["backend"] = "parakeet"
+        cfg["backend"] = "openvino"
+        fallback.sync()
+        assert fallback.fallback is not second and fallback.fallback.backend == "parakeet"
+        assert fallback.primary is not primary and app.transcriber is fallback.primary
+
+        # Switched off while the fallback engine is active: back to the primary.
+        usage["percent"] = 95.0
+        fallback.tick()
+        fallback.apply(True)
+        assert app.transcriber is fallback.fallback
+        busy = fallback.fallback
+        busy.loaded = busy.busy = True  # a take is still running on it
+        cfg["vram_fallback"]["enabled"] = False
+        fallback.sync()
+        assert fallback.fallback is None and app.transcriber is fallback.primary
+        assert not fallback.active
+        assert busy.loaded and fallback._leftover == [], (
+            "no thread is left to unload it: the reference goes, the model with its worker"
+        )
+        fallback.apply(True)
+        assert app.transcriber is fallback.primary, "a late event finds nothing to switch to"
+    finally:
+        engine_fallback.create_transcriber = real_create
+
+
+def _engine_fallback_card():
+    """The fallback card on the Engine page answers the whole `vram_fallback`
+    section, re-lists model and device for the chosen backend, and its
+    recommendation picks the NPU when the PC has one, else the CPU — never a
+    graphics card (#524)."""
+    import copy
+    from types import SimpleNamespace
+
+    from listen_to_me.config import DEFAULTS
+    from listen_to_me.engine_fallback_card import EngineFallbackCard, recommend_fallback
+
+    _ensure_qapp()
+    with_npu = {
+        "cuda": {"available": True, "count": 1},
+        "openvino": {
+            "installed": True,
+            "devices": [{"device": "NPU", "name": "Intel(R) AI Boost"}],
+        },
+        "parakeet": {"installed": True},
+        "cpu": {"physical_cores": 8, "performance_cores": 4, "avx2": True, "x86": True},
+    }
+    without = dict(with_npu, openvino={"installed": False, "devices": []})
+    npu = recommend_fallback(with_npu, "de", "balanced").values
+    assert npu["backend"] == "openvino" and npu["openvino_device"] == "npu", npu
+    cpu = recommend_fallback(without, "de", "balanced").values
+    assert cpu.get("device", "cpu") == "cpu" and cpu.get("openvino_device") != "gpu", cpu
+    assert cpu["backend"] != "faster-whisper" or cpu["device"] == "cpu", cpu
+
+    cfg = copy.deepcopy(DEFAULTS)
+    probes: list[int] = []
+    window = SimpleNamespace(
+        app=SimpleNamespace(engine_fallback=None),
+        _hw_last=None,
+        _hw_busy=False,
+        _refresh_hw_status=lambda: probes.append(1),
+        _selected_language=lambda: "de",
+        _selected_autoconfig_focus=lambda: "balanced",
+    )
+    card = EngineFallbackCard(window, cfg)
+    try:
+        assert card.values() == DEFAULTS["vram_fallback"], card.values()
+        assert not card.threshold_spin.isEnabled() and not card.backend_combo.isEnabled()
+        card.enabled_box.setChecked(True)
+        assert card.threshold_spin.isEnabled() and card.recommend_button.isEnabled()
+        card.threshold_spin.setValue(85)
+        card.interval_spin.setValue(4)
+
+        def items(combo):
+            return [combo.itemText(row) for row in range(combo.count())]
+
+        assert items(card.device_combo) == ["cpu"], "the NVIDIA card is the one that is full"
+        card.backend_combo.setCurrentIndex(1)  # OpenVINO
+        assert items(card.device_combo) == ["auto", "cpu", "gpu", "npu"]
+        assert card.device_combo.currentText() == "npu"
+        card.device_combo.setCurrentIndex(card.device_combo.findText("cpu"))
+        values = card.values()
+        assert values["backend"] == "openvino" and values["openvino_device"] == "cpu"
+        assert values["device"] == "cpu", "the other backend's device is left alone"
+        assert (values["enabled"], values["threshold_percent"], values["interval_seconds"]) == (
+            True, 85, 4,
+        )
+        assert set(values) == set(DEFAULTS["vram_fallback"]), "one shape, whatever is shown"
+
+        card.backend_combo.setCurrentIndex(2)  # Parakeet
+        assert card.model_combo.count() >= 2 and "parakeet" in card.model_combo.itemText(0)
+        card.model_combo.setCurrentIndex(1)
+        assert card.values()["parakeet_model"] == "parakeet-primeline-de"
+        assert card.values()["model"] == "small", "the Whisper model is kept for the way back"
+
+        # No probe yet: one is started, nothing is filled in.
+        before = card.values()
+        card.recommend()
+        assert probes == [1] and card.values() == before and "again" in card.note.text()
+        window._hw_last = with_npu
+        card.recommend()
+        values = card.values()
+        assert values["backend"] == "openvino" and values["openvino_device"] == "npu", values
+        assert card.device_combo.currentText() == "npu"
+        assert "Apply or Save" in card.note.text()
+
+        # A hand-edited model id stays what it is.
+        cfg["vram_fallback"].update(backend="faster-whisper", model="someone/custom-ct2")
+        custom = EngineFallbackCard(window, cfg)
+        try:
+            assert custom.values()["model"] == "someone/custom-ct2"
+        finally:
+            custom.box.deleteLater()
+    finally:
+        card.box.deleteLater()
+
+
 def _run_checks(checks, imports=()) -> int:
     lines: list[str] = []
     ok = True
@@ -21913,6 +22315,10 @@ _LIGHT_CHECKS = [
     ("compute type resolution", _compute_type_resolution),
     ("model unload frees and reports", _model_unload),
     ("model unload covers the settings diagnostics", _model_unload_covers_settings_diagnostics),
+    ("VRAM reading through NVML", _vram_reading_through_nvml),
+    ("VRAM switch does not flip-flop", _vram_switch_does_not_flip_flop),
+    ("engine fallback swaps the transcriber", _engine_fallback_swaps_the_transcriber),
+    ("engine fallback card", _engine_fallback_card),
     ("foreign-script runs are stripped", _hallucination_script_filter),
     ("segment drop reasons", _hallucination_segment_drop_reason),
     ("whisper decode carries the hallucination guards", _whisper_decode_guards),

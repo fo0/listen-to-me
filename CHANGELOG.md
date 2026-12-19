@@ -14,6 +14,15 @@ changes at a glance.
 
 ### Added
 
+- **Fallback engine while the graphics memory is full.** Settings → Engine →
+  **Fallback engine while the graphics memory is full** (off by default) reads
+  the NVIDIA card's VRAM usage every 5 seconds and, at or above 70 % (both
+  adjustable), transcribes with a second engine — typically the Intel NPU or
+  the CPU — and unloads the main model; it switches back once the memory is
+  free again. A switch never interrupts a take and is announced in a
+  notification. **Recommend a fallback for this PC** picks the NPU when
+  OpenVINO lists one, else the CPU. Without an NVIDIA driver or card the main
+  engine stays active and the app says so once. Saved as `vram_fallback`.
 - **A cue when nothing was inserted.** With the start/stop sound on, a take
   that put nothing at the cursor — too short, no speech, held back as a
   recognition error, a failed transcription or insertion — ends with a low

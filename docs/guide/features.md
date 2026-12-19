@@ -320,6 +320,13 @@ Everything Listen To Me does, in detail. The short version is in the
   primeline's German fine-tune of it, even more accurately in German, and with
   FluidVoice's **Fluid Speech Pro**, more accurately in all 25 languages at
   about half the CPU speed.
+- **A fallback engine while the graphics memory is full** — off by default
+  (Settings → Engine). The app reads the NVIDIA card's VRAM usage every 5 s
+  and, at or above 70 % (both adjustable), transcribes with a second engine —
+  typically the Intel NPU via OpenVINO, or the CPU — and unloads the main
+  model, so a game or another GPU program gets its memory. It switches back
+  once the memory is free again, never in the middle of a take, and announces
+  each switch. Details: [Settings](settings.md).
 - **Optional assistant post-processing** — pipe the transcript through any
   OpenAI-compatible API (local **Ollama**, LM Studio, llama.cpp, OpenWebUI, or a
   hosted service) with a **freely editable system prompt** (a sensible default
