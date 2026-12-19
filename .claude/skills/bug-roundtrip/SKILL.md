@@ -54,7 +54,9 @@ A flow that cannot run here — a missing secret, an external service — is `no
 
 **Bug list**, IDs `B1`, `B2`, …:
 
-| ID | Core flow | Severity | Steps to reproduce | Expected | Actual | Suspected cause (file:line) |
+| ID | Core flow | Severity | Steps to reproduce | Expected | Actual | Suspected cause (file:line) | Recommendation |
+
+**Recommendation:** `fix` or `defer`, with a reason of a few words (CLAUDE.md → _Chat Layout_); in `auto` the column follows the cut.
 
 **Coverage**, one row per core flow: `ok` · `bugs` · `not checked (reason)` — `ok` only for a flow that ran in this session.
 
