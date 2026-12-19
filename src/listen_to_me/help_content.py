@@ -125,6 +125,34 @@ you press <b>Apply</b> or <b>Save</b>, and your spoken language is never changed
 """,
     },
     {
+        "id": "vram-fallback",
+        "category": "Engines & Hardware",
+        "title": "Keep dictating while the graphics memory is full (fallback engine)",
+        "body": """
+<p>A game, a local AI model or a render job can fill the graphics card's memory
+(VRAM), and the transcription model on that card then loads slowly or not at
+all. <b>Settings → Engine → Fallback engine while the graphics memory is
+full</b> lets the app step aside by itself.</p>
+<ul>
+<li>While the option is on, the app reads the VRAM usage of the NVIDIA graphics
+card every few seconds (<b>Check every</b>).</li>
+<li>At or above <b>Switch at</b> (70&nbsp;% by default) it transcribes with the
+<b>fallback engine</b> &mdash; an Intel NPU or the processor &mdash; and unloads
+the main model, so its memory goes to the program that needs it.</li>
+<li>The threshold counts the whole card, this app's own model included. The app
+returns to the main engine once the memory has stayed free enough to hold that
+model again, so it never flips back and forth.</li>
+<li>A recording that is running is never interrupted; the switch happens while
+the app is idle, and a notification says which engine is active.</li>
+<li><b>Recommend a fallback for this PC</b> fills in the NPU when the PC has one
+and <a href="#intel">OpenVINO</a> can use it, otherwise the processor.</li>
+<li>The line under the settings shows the current reading. Without an NVIDIA
+card or driver the memory cannot be read: the line says so and the main engine
+stays active.</li>
+</ul>
+""",
+    },
+    {
         "id": "cuda",
         "category": "Engines & Hardware",
         "title": "Transcription failed: cublas64_12.dll not found (GPU / CUDA errors)",

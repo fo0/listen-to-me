@@ -167,6 +167,7 @@ from .system_audio import (
     outputs_without_loopback,
     system_audio_help,
 )
+from .engine_fallback_card import EngineFallbackCard
 from .update_switches import AutoUpdateSwitches
 from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info
 
@@ -359,7 +360,7 @@ _SYSTEM_AUDIO_NOTE = (
 # copy loop in _apply_values and the merge below can never disagree about which
 # key is a section — a new section added to one and not the other would be
 # written flat and then overwritten by the merge.
-_NESTED_SECTIONS = ("overlay", "system_audio", "assistant", "integrations")
+_NESTED_SECTIONS = ("overlay", "system_audio", "assistant", "integrations", "vram_fallback")
 
 # The choice lists (models, languages, backends, …) live in choices.py, shared
 # with the first-run onboarding wizard.
@@ -1824,6 +1825,11 @@ class SettingsWindow(QDialog):
         sform.setRowVisible(self.autoconfig_status, False)
         self._hw_form = sform
         layout.addWidget(status)
+
+        # The second engine for the time the graphics memory is full (#524):
+        # the card owns its widgets and answers the whole config section.
+        self.fallback_card = EngineFallbackCard(self, self.cfg)
+        layout.addWidget(self.fallback_card.box)
 
         folder = QGroupBox("Model download folder")
         fv = QVBoxLayout(folder)
@@ -7923,6 +7929,7 @@ class SettingsWindow(QDialog):
                 "mute_while_recording": self.chk_mute_enabled.isChecked(),
                 "targets": [row.values() for row in self._target_rows],
             },
+            "vram_fallback": self.fallback_card.values(),
         }
 
     def _validate(self, values: dict) -> bool:
