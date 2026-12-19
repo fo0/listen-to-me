@@ -48,9 +48,9 @@ Bigger than `M` is no candidate, whatever its fit; it is counted under _Not list
 
 IDs `L1`, `L2`, …; ordered by fit (`in the diff`, `same area`, `standalone`), within a fit by benefit:
 
-| ID | Source | What | Effort | Fit | Benefit |
+| ID | Source | What | Effort | Fit | Benefit | Recommendation |
 
-**Source:** the issue as a link (CLAUDE.md → _Chat Layout_), the `BACKLOG.md` row number, or `own: path:line`. Under the table one line **Not listed:** how many open issues and backlog rows were read and left out, by reason — too big, assigned or in a PR, obsolete.
+**Source:** the issue as a link (CLAUDE.md → _Chat Layout_), the `BACKLOG.md` row number, or `own: path:line`. **Recommendation:** `do` or `skip`, with a reason of a few words — your pick, so the answer can be `as recommended`. Under the table one line **Not listed:** how many open issues and backlog rows were read and left out, by reason — too big, assigned or in a PR, obsolete.
 
 The turn ends here, on the question table (CLAUDE.md → _Chat Layout_): which candidates to do — several at once is a valid pick.
 

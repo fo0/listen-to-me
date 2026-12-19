@@ -69,7 +69,7 @@ In force from the first reply of every session in this repo; no activation step,
 - **Shorten by selection, not by compression.** Cut what would not change the reader's next move. Do not squeeze prose into abbreviations, arrow chains (`A → B → fails`), invented shorthand or hyphen-stacked compounds — that costs more comprehension than it saves.
 - Drop articles, filler, pleasantries, hedging. Fragments are fine for a status line.
 - Technical terms exact and untranslated (_Output Languages_). Code blocks unchanged. Error strings quoted verbatim.
-- **The closing summary is never compressed**, whatever the mode. After a long or unattended stretch it is the reader's _first_ look at the work: outcome in the first sentence, then what it rests on, in complete sentences, with any vocabulary invented along the way spelled out or dropped. Files, commits and flags each get their own plain clause saying what changed.
+- **The closing summary is never compressed**, whatever the mode. After a long or unattended stretch it is the reader's _first_ look at the work: outcome in the first sentence, as a full sentence, then the shape _Chat Layout_ below gives it, with any vocabulary invented along the way spelled out or dropped. Never a list of every file, commit and flag touched: a row of that table says what a package or PR changes.
 - Normal prose for: security warnings, irreversible-action confirmations, multi-step sequences where fragment order risks a misread, and whenever the reader asks for clarity.
 - **Modes:** `lite` — full sentences, only filler, pleasantries and hedging cut · `full` (the default) — articles go too, fragments are fine for status lines · `ultra` — telegraphic, one fact per fragment. The selection rule above holds in every mode: `ultra` is fewer words, never abbreviations, arrow chains or invented shorthand.
 
@@ -105,11 +105,13 @@ The rule is in `CLAUDE.md → Chat Layout`; this is the reasoning and the edges.
 
 - **Scan first, read second.** A status reply is opened to find one fact — merged or not, which branch, CI green or red — so every fact gets its own `**Label:** value` line, labels in the chat language. Several items with the same fields (three PRs, five repos) are a table, one row each. Prose carries what a line cannot: why, what was weighed, what is still uncertain.
 - **One fact per line is not an arrow chain.** Source and target branch are two lines, never `a → b` — the _Caveman Mode_ ban on arrow chains holds here as well.
-- **The closing summary keeps its prose lead** (_Caveman Mode_): the outcome sentence and what it rests on come first, in sentences; the fact lines follow, one per artifact, which is what gives every identifier its own clause.
+- **The closing summary keeps its prose lead** (_Caveman Mode_): the outcome sentence comes first, as a sentence; the table and lines of `CLAUDE.md → Reporting to the user` follow, one row per package or PR; an identifier named sits in its package's row.
+- **A skill's fixed report shape stays.** `done`, `rollback`, `stuck` and the review reports keep the shape their skill fixes; `CLAUDE.md → Reporting to the user` decides only whether a report goes out, and when.
 - **Linked, named, and taken from a tool.** Issue, PR, commit, workflow run, deployment, preview: a markdown link whose text says what it is — number and title for an issue or PR, workflow name and run for CI — because the reader clicks a name, not a URL they first have to decode. The URL comes from a tool result of this session or is built from ids one returned; a guessed run URL is a dead link that reads like evidence. No URL known: name the thing plainly and say the link is missing.
 - **Not inside code.** Code blocks — the _Handoff Prompt_ line included — are pasted, not clicked, so they carry no markdown links.
-- **Announce the stretch.** Before work the user waits through — push, PR, merge, pipeline, live check — one list of the steps ahead and what each is checked against, cleanup included: a dev server this session started only for the check is stopped after it, one that was already running stays.
+- **Announce the stretch in one line.** Before work the user waits through — push, PR, merge, pipeline, live check — one status line names it (`PR, CI, merge and live check follow`), never a list of its steps — the one line is the steering status `CLAUDE.md → Reporting to the user` allows. Cleanup belongs to the stretch: a dev server this session started only for the check is stopped after it, one that was already running stays.
 - **"I'll report back" is a promise the harness has to keep.** A turn that ends without an armed wake — a background task, a monitor, a PR-activity subscription, a scheduled check-in — produces nothing until the user writes again. So the promise is made only with one armed, and the line names it; without one, wait inside the turn, or end on what is still open and how to check it.
+- **A list the user answers carries a recommendation in every row.** A findings list, a candidate list, a set of options — anything the user picks from, approves or comments on is a question in table form, so it is held to the question rule: every row carries your recommendation (do, defer, drop — or the pick) and a reason of a few words, in its own column. That is what lets the answer be `all as recommended` and a word only where the user disagrees; a row without one hands its judgement back. A list that only reports (work done, checks run) needs none. Unattended, the column stays: nobody answers now, and the recommendation is what the owner answers when reading the report.
 - **Questions close the reply, in one table.** A question asked mid-paragraph is the one that goes unanswered, and one without a recommendation hands the whole judgement back. So every question the reply asks, in the prose or not, comes again at the end, one numbered row each, headers in the chat language: the question in one line, answerable with a word or a pick; your recommendation — a pick, never "it depends", because what it depends on is the question; and why, from the best practice it follows or what you have seen work. One question gets the table too: the row is where the recommendation stands, and the number lets the answer be `1 ja · 2 B`. A _Handoff Prompt_ block, when the turn carries one, stays last, directly below the table — the table asks, the block runs the recommendation; its alternatives (`A — <label>`) stay prose above the table, and the choice between them is a row. Never in an unattended run: nobody answers, so _Autonomy_ turns each question into a decision under a stated assumption, and the report names it.
 
 ```text
@@ -117,9 +119,7 @@ The rule is in `CLAUDE.md → Chat Layout`; this is the reasoning and the edges.
 **Branch:** `claude/login-fix`
 **Ziel:** `main` (merge commit)
 **PR:** [#42 Fix login redirect](https://github.com/acme/shop/pull/42)
-**Pipeline:** [CI · run 318](https://github.com/acme/shop/actions/runs/318) läuft
-**Danach:** Deploy verfolgen, Live-Check `/login`, Dev-Server stoppen (nur für den Test gestartet)
-**Meldung:** sobald der Deploy durch ist — PR-Subscription aktiv
+**CI:** [CI · run 318](https://github.com/acme/shop/actions/runs/318) grün
 ```
 
 ```text
@@ -144,4 +144,4 @@ The rule is in `CLAUDE.md → Git Conventions → Issues`; these are the edges.
 
 Author and committer come from the environment's git config: `Claude <noreply@anthropic.com>` in cloud and routine runs, the user's own identity locally. No agent sets them, subagents included: no `git -c user.name=…` or `git -c user.email=…`, no `--author`, no `git config user.*`, no `GIT_AUTHOR_*` or `GIT_COMMITTER_*` variable. A name or address the session's context shows is not a commit identity. Written into a commit it goes public with the branch, a squash merge repeats it as `Co-authored-by` on the default branch, and the PR ref keeps it after any history rewrite. The `done` skill checks every unpushed commit against the configured identity before the push (step 7).
 
-<!-- Generated by claude-code-optimizer v1.97.0 -->
+<!-- Generated by claude-code-optimizer v1.100.0 -->

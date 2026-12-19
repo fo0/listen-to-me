@@ -83,11 +83,11 @@ one of the two and says which; only new work runs plain.
    unit smaller than that costs more delegated than done. **A change you wrote yourself still gets its `reviewer`**
    (item 2), at the tier item 13 sets.
 2. **Each assignment names a role, from the roster in CLAUDE.md → _Subagents_.** The role is the lens the brief
-   frames — `architect`, `implementer`, `reviewer`, `domain`, `product`, `docs`, `security` — and the wave report
-   names it. Seat the roles the change actually calls for, never a standing panel and never two agents with the same
-   lens: agreement between identical lenses is not evidence. **A code change always seats `reviewer`, and never the
-   agent that wrote it** — a fresh reading beats an author verifying the intent it already holds; item 13 says when
-   it runs. A unit that judges no code — a search, a log read, a pipeline watch — applies no lens and names none.
+   frames and names — `architect`, `implementer`, `reviewer`, `domain`, `product`, `docs`, `security`. Seat the roles
+   the change actually calls for, never a standing panel and never two agents with the same lens: agreement between
+   identical lenses is not evidence. **A code change always seats `reviewer`, and never the agent that wrote it** — a
+   fresh reading beats an author verifying the intent it already holds; item 13 says when it runs. A unit that judges
+   no code — a search, a log read, a pipeline watch — applies no lens and names none.
 3. **The orchestrator keeps five things:** decomposition and assignment · the short units of item 1 ·
    read-only verification of what comes back (`git status`, `git diff`, reading the changed files) · integration and
    its gates (commit, push, `/pr`, `/ci`, `/rollback`, merge, release dispatch) · the report to the user. A gate handed to a
@@ -105,13 +105,13 @@ one of the two and says which; only new work runs plain.
    a Fable seat that ends on a usage or rate limit, missing access or an unavailable model —
    `Agent terminated early due to an API error`, a background failure naming that error, or a partial return marked as cut off by it — hands
    the same assignment, with what it returned, to the `opus-*` seat its description names, and both Fable seats stay
-   on their fallbacks for the rest of the session: the wave report says so, and `SCRATCHPAD.md` → _Current Work_ keeps
-   `**Orca** — Fable out (<date>)` so a compaction cannot lose it. That line holds for its own date only: a session
-   on a later date deletes it and seats Fable again. A report that opens `⚠ This agent switched to` ran
-   on Claude Code's own fallback chain and counts the same. An overload or connection error is retried once on the
-   same seat first. A weak result is no fallback case (_Rules_), and no fallback seat is picked first. An `opus-*`
-   seat that ends on such an error has no fallback: its package is not handed to any other seat, and the run stops
-   as at a stop of item 11 and names that error in its report.
+   on their fallbacks for the rest of the session: say so at once (_What reaches the user_), and `SCRATCHPAD.md` →
+   _Current Work_ keeps `**Orca** — Fable out (<date>)` so a compaction cannot lose it. That line holds for its own
+   date only: a session on a later date deletes it and seats Fable again. A report that opens
+   `⚠ This agent switched to` ran on Claude Code's own fallback chain and counts the same. An overload or connection
+   error is retried once on the same seat first. A weak result is no fallback case (_Rules_), and no fallback seat is
+   picked first. An `opus-*` seat that ends on such an error has no fallback: its package is not handed to any other
+   seat, and the run stops as at a stop of item 11 and names that error in its report.
    **Never a type whose level the session decides:** `general-purpose`, `Explore`, `Plan` and `subagent_type: fork`
    inherit the session's effort, so none of them is a seat; neither is a `model` or `effort` passed on the call, which
    would override the seat's own — never `sonnet`, never `haiku`. A repo agent of its own is a seat only when its
@@ -134,7 +134,7 @@ one of the two and says which; only new work runs plain.
    already known and what was already tried, the skill file to follow if one applies, the rules, and the return
    format. The project's rules still bind it — the `CLAUDE.md` files of user, workspace and repo — and the
    orchestrator answers for their being kept. The return is terse: result, evidence (path:line, command, PR), open
-   points — no retelling.
+   points — no retelling. `CLAUDE.md → Reporting to the user` binds what reaches the user, not this return.
 8. **Verify the diff, not the summary.** A subagent's report describes intent. After every write-capable agent, read
    the actual change. A wave is done when the orchestrator has looked at what it produced, not when the agent says so.
 9. **Only the current goal, and no bigger than it needs.** No curiosity assignment, no second agent clarifying what
@@ -243,11 +243,6 @@ v1.30.0 removed.
   Fable out the climb is `opus-high` → `opus-xhigh` → `opus-max`. The orchestrator never "just fixes it quickly"
   itself. Third failure on the same unit →
   `.claude/skills/stuck/SKILL.md`.
-- **Results reach the user only through you.** The user sees no subagent report, so pass on what matters. Never
-  invent or anticipate a result: an agent still running is reported as running.
-- **Report the start of a long wait.** Right after a wave goes out that waits long or reads in bulk, one short
-  message: what runs now (package and seat), which stages follow, and that the result comes when it is back. Then
-  no polling and no guessed interim state; your own short units go on until a completion wakes you.
 - **Unattended runs** (`CLAUDE_CODE_REMOTE=true`) keep the mode and keep the ban on ending a turn with a question —
   subagents cannot ask either, so the assignment states the assumption it runs under. See `CLAUDE.md` → _Autonomy_.
   An objective run there states its assumption and finishes; it never stops on the decision it cannot get answered.
@@ -260,21 +255,37 @@ v1.30.0 removed.
   and do not announce it every turn — mention it only if the user asks or if a task is genuinely the wrong shape for
   it, and then say so once with the recommendation, not as a question.
 
+## What reaches the user
+
+`CLAUDE.md → Reporting to the user` decides it; for the orchestrator it means:
+
+- **A subagent's report is working material, not a reason to write to the user.** Read it, verify the diff
+  (contract 8), integrate it and start what follows yourself: the next wave, the milestone review, the fixes a review
+  found. The user sees no subagent report, so what the rule reports reaches them only through you: what it sends at
+  once goes out at once — a Fable fallback (contract 4) is such a surprise — and everything else waits for the next
+  report below. Never invent or anticipate a result: an agent still running has none yet.
+- **A long wait starts with one status line.** Right after a wave goes out that waits long or reads in bulk, one
+  line such as `wave 2 out, 8 packages, reviews follow`, with no list of packages or seats. Then no polling and no
+  guessed interim state; your own short units go on until a completion wakes you.
+- **Reports come at the end of a wave, a milestone or the run,** in the shape below; between them only what goes
+  out at once and the long-wait line.
+
 ## Report
 
-Close every wave with:
+At the end of a wave, a milestone or the run, labels in the chat language:
 
 ```
-### Orca — wave <n> (<k>/<N> parallel)
-| Assignment | Role | subagent_type | Scope | Result | Verified |
-|------------|------|---------------|-------|--------|----------|
-| <what> | <role from the roster> | <seat — a fallback marked as such> | <files> | done / partial / failed | diff read ✅ / ❌ |
+Wave <n>/<total, or "open">: <one sentence of overall state>
+| # | Package / PR | Result | Effect |
+|---|--------------|--------|--------|
+| <n> | <package, or the PR as a link> | done / partial / failed | <what it changes, one line> |
 
-Next: <next wave / integration step / "nothing — reporting to user">
+Decide: <what only the user can decide, each once, as a row of the question table>
+Changes for you: <what the user now does or has to know differently>
+Unverified: <a diff not read, a check not run, a milestone without its review, a step skipped>
 ```
 
-An objective run adds one line above the table, so the run's own state is never inferred from the wave count:
-
-```
-objective: <one sentence> — step <i>/<n> · <on track | stopped: stuck | stopped: wrong objective | stopped: decision needed>
-```
+The table counts packages across the whole run, so its last number says how far the run is. A line below it with
+nothing new in it is left out. An objective run's sentence names its step and state:
+`step <i>/<n> · on track | stopped: stuck | stopped: wrong objective | stopped: decision needed`. After the last wave
+this report is the closing summary, not a second one.
