@@ -81,17 +81,28 @@ def write_temp(directory: Path, prefix: str, pcm: bytes) -> Path:
     return tmp
 
 
-def read(path: Path):
-    """A kept take's audio as float32 samples at `SAMPLE_RATE`. ValueError
-    for a file this app did not write (another format, or longer than any
-    take can be); OSError / wave.Error for one that cannot be read."""
+def open_reader(path: Path):
+    """An open `wave` reader on a kept take, checked as `read` checks it —
+    for playing one back block by block (`playback`). The caller closes it."""
     if path.is_symlink():
         raise OSError(f"{path} is a symlink — refusing to read it")
-    with wave.open(str(path), "rb") as reader:
+    reader = wave.open(str(path), "rb")
+    try:
         shape = (reader.getnchannels(), reader.getsampwidth(), reader.getframerate())
         if shape != (1, 2, SAMPLE_RATE):
             raise ValueError(f"{path.name} is not a 16 kHz mono 16-bit recording")
         if reader.getnframes() > MAX_SECONDS * SAMPLE_RATE:
             raise ValueError(f"{path.name} is longer than any recording this app makes")
+    except BaseException:
+        reader.close()
+        raise
+    return reader
+
+
+def read(path: Path):
+    """A kept take's audio as float32 samples at `SAMPLE_RATE`. ValueError
+    for a file this app did not write (another format, or longer than any
+    take can be); OSError / wave.Error for one that cannot be read."""
+    with open_reader(path) as reader:
         pcm = reader.readframes(reader.getnframes())
     return samples(pcm)

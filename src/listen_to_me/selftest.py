@@ -15853,34 +15853,48 @@ def _playback_plays_a_kept_recording():
         fake = _FakeSd()
         player = playback.Player(post, notes.append, sounddevice=fake)
         assert not player.playing
+        # The wav is read while it plays, and closed once it ends or stops.
+        readers: list = []
+        real_open = playback.wav.open_reader
 
-        # Plays, and reports its end through the app's queue.
-        token = player.play(path, lambda: done.append("first"))
-        assert player.playing
-        wait_for(lambda: fake.started, "the stream to start")
-        stream = fake.started[-1]
-        assert stream.rate == 16000
-        data = stream.run()
-        played = array("f")
-        played.frombytes(data)
-        # Three buffers: the recording, the last one padded with silence.
-        assert len(played) == 3000 + 1000 and not any(played[3000:]), len(played)
-        assert abs(played[0] - 0.5) < 1e-3 and abs(played[2999] + 0.25) < 1e-3
-        assert events == [(playback.EVENT, token)], events
-        assert done == [] and player.playing, "on_done ran off the main thread"
-        player.finished(token)
-        assert done == ["first"] and not player.playing and stream.closed
-        player.finished(token)  # a late duplicate changes nothing
-        assert done == ["first"]
+        def tracked_open(where):
+            readers.append(real_open(where))
+            return readers[-1]
 
-        # Stop ends it at once; its own late event is ignored.
-        token = player.play(path, lambda: done.append("stopped"))
-        wait_for(lambda: len(fake.started) == 2, "the second stream")
-        player.stop()
-        assert done[-1] == "stopped" and fake.started[-1].closed and not player.playing
-        fake.started[-1].run()
-        player.finished(token)
-        assert done.count("stopped") == 1
+        playback.wav.open_reader = tracked_open
+        try:
+            # Plays, and reports its end through the app's queue.
+            token = player.play(path, lambda: done.append("first"))
+            assert player.playing
+            wait_for(lambda: fake.started, "the stream to start")
+            stream = fake.started[-1]
+            assert stream.rate == 16000
+            data = stream.run()
+            played = array("f")
+            played.frombytes(data)
+            # Three buffers: the recording, the last one padded with silence.
+            assert len(played) == 3000 + 1000 and not any(played[3000:]), len(played)
+            assert abs(played[0] - 0.5) < 1e-3 and abs(played[2999] + 0.25) < 1e-3
+            assert events == [(playback.EVENT, token)], events
+            assert done == [] and player.playing, "on_done ran off the main thread"
+            assert readers[-1].getfp() is not None, "closed before its end was handled"
+            player.finished(token)
+            assert done == ["first"] and not player.playing and stream.closed
+            assert readers[-1].getfp() is None, "the played recording stayed open"
+            player.finished(token)  # a late duplicate changes nothing
+            assert done == ["first"]
+
+            # Stop ends it at once; its own late event is ignored.
+            token = player.play(path, lambda: done.append("stopped"))
+            wait_for(lambda: len(fake.started) == 2, "the second stream")
+            player.stop()
+            assert done[-1] == "stopped" and fake.started[-1].closed and not player.playing
+            assert readers[-1].getfp() is None, "the stopped recording stayed open"
+            assert fake.started[-1].run() == bytes(4000), "a closed recording plays nothing"
+            player.finished(token)
+            assert done.count("stopped") == 1
+        finally:
+            playback.wav.open_reader = real_open
 
         # A second play stops the first.
         player.play(path, lambda: done.append("a"))
