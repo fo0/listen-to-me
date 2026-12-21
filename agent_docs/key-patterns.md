@@ -34,7 +34,7 @@ Qt, `sounddevice`, `pynput`, `faster_whisper`, `numpy` are imported **inside** f
 
 ## VRAM fallback engine (#524)
 
-`engine_fallback.py` — `EngineFallback` owns the primary and the fallback transcriber. Its `vram-check` thread only reads the VRAM (`vram.read`), feeds `Switch` and posts the `engine_fallback` event; `App.transcriber` is swapped on the main thread by that event's handler (`apply`), and only while `App.state` is idle — otherwise the next reading asks again. `sync()` (startup and every save) rebuilds the transcribers and starts or stops the thread; the replaced engine's model is unloaded, a busy one retried from the check thread.
+`engine_fallback.py` — `EngineFallback` owns the primary and the fallback transcriber. Its `vram-check` thread only reads the VRAM (`vram.read`), feeds `Switch` and posts the `engine_fallback` event; `App.transcriber` is swapped on the main thread by that event's handler (`apply`), and only while `App.state` is idle — otherwise the next reading asks again. `sync()` (startup and every save) rebuilds the transcribers and starts or stops the thread; the replaced engine's model is unloaded, a busy one retried from the check thread. `take_failed(exc)` (from `App._process`, for a failure inside `transcribe`) hands back to the primary engine when the active fallback engine's model is not loaded afterwards, says so once and keeps the fallback off until its `ENGINE_KEYS` change.
 
 ## Two recording sources (microphone + system audio, #191 · #194 the bundled PortAudio · #195 the device picker)
 

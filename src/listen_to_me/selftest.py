@@ -22063,6 +22063,41 @@ def _engine_fallback_swaps_the_transcriber():
         )
         fallback.apply(True)
         assert app.transcriber is fallback.primary, "a late event finds nothing to switch to"
+
+        # A fallback engine whose model cannot load: back on the main engine,
+        # said once, and kept off until the fallback engine is changed.
+        cfg["vram_fallback"]["enabled"] = True
+        fallback.sync()
+        fallback.tick()
+        fallback.apply(True)
+        broken = fallback.fallback
+        assert app.transcriber is broken
+        del app.posted[:], app.notes[:]
+        broken.loaded = True
+        fallback.take_failed(RuntimeError("decoding failed"))
+        assert not app.posted and not app.notes, "a loaded model failing one take is not broken"
+        broken.loaded = False
+        fallback.take_failed(RuntimeError("no NPU was found"))
+        fallback.take_failed(RuntimeError("no NPU was found"))
+        assert app.posted == [(EVENT, False)] and len(app.notes) == 1, (app.posted, app.notes)
+        assert "no NPU was found" in app.notes[0] and "main engine" in app.notes[0]
+        fallback.apply(False)
+        assert app.transcriber is fallback.primary and len(app.notes) == 1
+        fallback.tick()
+        fallback.apply(True)
+        assert app.posted == [(EVENT, False)] and app.transcriber is fallback.primary
+        assert "could not load" in fallback.status_text(), fallback.status_text()
+        fallback.sync()
+        fallback.tick()
+        assert app.posted == [(EVENT, False)], "a save that changes nothing keeps it off"
+        cfg["vram_fallback"]["model"] = "base"
+        fallback.sync()
+        fallback.tick()
+        assert app.posted[-1] == (EVENT, True), "a changed fallback engine gets a new try"
+        fallback.take_failed(RuntimeError("on the main engine"))
+        assert len(app.notes) == 1 and app.transcriber is fallback.primary, "only the fallback's"
+        cfg["vram_fallback"]["enabled"] = False
+        fallback.sync()
     finally:
         engine_fallback.create_transcriber = real_create
 

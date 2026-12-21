@@ -192,6 +192,9 @@ class EngineFallback:
         self._thread: threading.Thread | None = None
         self._leftover: list = []  # replaced transcribers still holding a model
         self._reported: set[str] = set()
+        # The fallback engine settings whose model could not load: kept off
+        # until the fallback engine is changed in Settings.
+        self._broken: tuple | None = None
 
     # ------------------------------------------------------------ main thread
 
@@ -225,8 +228,12 @@ class EngineFallback:
                 self._switch = Switch()
                 self.reading = None
                 self.problem = None
+                self._broken = None
             self.app.transcriber = self.primary
             return
+        with self._lock:
+            if self._broken is not None and self._broken != _engine_keys(cfg):
+                self._broken = None  # a changed fallback engine gets a new try
         view = FallbackConfig(cfg)
         if self.fallback is None or self.fallback.backend != view["backend"]:
             self._retire(self.fallback)
@@ -248,7 +255,9 @@ class EngineFallback:
         if self.app.state != _STATE_IDLE:
             return
         with self._lock:
-            reading = self.reading
+            reading, broken = self.reading, self._broken is not None
+        if want_fallback and broken:
+            return
         if want_fallback and (reading is None or reading.percent < threshold(self.app.cfg)):
             return  # asked for at a usage that is gone by now
         old, new = (
@@ -267,6 +276,8 @@ class EngineFallback:
                 f"fallback engine ({describe_engine(FallbackConfig(self.app.cfg))}) "
                 "until it frees up."
             )
+        elif broken:
+            return  # `take_failed` said why already
         elif reading:
             message = "Graphics memory is free again — back on the main engine."
         else:
@@ -275,6 +286,28 @@ class EngineFallback:
         self.app.notify(message)
         # The new engine is not loaded here: its model loads when the next
         # recording starts, like any model — a switch only frees memory.
+
+    def take_failed(self, exc: BaseException) -> None:
+        """A take failed on `app.transcriber` — any thread. A fallback engine
+        whose model did not load fails every take for as long as the card
+        stays full, so the app goes back to the main engine, says so once and
+        leaves the fallback engine off until it is changed in Settings. A
+        model that loaded and then failed one take is no reason to."""
+        if not self._active or self.app.transcriber is not self.fallback:
+            return
+        if _is_loaded(self.fallback):
+            return
+        with self._lock:
+            if self._broken is not None:
+                return
+            self._broken = _engine_keys(self.app.cfg)
+        message = (
+            f"The fallback engine could not load ({exc}) — back on the main engine "
+            "until the fallback engine is changed in Settings."
+        )
+        log.warning("%s", message)
+        self.app.notify(message)
+        self.app.post(EVENT, False)  # applied once the take is over
 
     def stop(self) -> None:
         """End the check thread — on quit."""
@@ -296,6 +329,8 @@ class EngineFallback:
             f"Graphics memory: {reading.percent:.0f} % of {total:.1f} GB in use — "
             f"{engine} active."
         )
+        if self._broken is not None:
+            text += " The fallback engine could not load; change it to try again."
         with self._lock:
             released = self._switch.released
         if self._active and released >= 1:
@@ -363,6 +398,8 @@ class EngineFallback:
             want = self._switch.update(
                 reading.percent, threshold(cfg), self._active, primary_loaded
             )
+        if self._broken is not None:
+            want = False
         if want != self._active:
             self.app.post(EVENT, want)
         self._retry_unloads()
@@ -397,6 +434,11 @@ class EngineFallback:
             if still:
                 with self._lock:
                     self._leftover.extend(still)
+
+
+def _engine_keys(cfg) -> tuple:
+    """The fallback engine's settings, to tell whether they changed."""
+    return tuple(cfg["vram_fallback"][key] for key in ENGINE_KEYS)
 
 
 def _is_loaded(transcriber) -> bool:
