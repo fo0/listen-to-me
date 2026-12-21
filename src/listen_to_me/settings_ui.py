@@ -399,6 +399,22 @@ def _days_suffix(days: int) -> str:
     return " day" if days == 1 else " days"
 
 
+def _history_key(entry: dict) -> str:
+    """What names a History row across re-renders: its kept recording's id —
+    the same before and after a retry gives the recording a transcript —
+    else the transcript's time and text."""
+    take = entry if entry.get("recording_only") else entry.get("recording")
+    if isinstance(take, dict) and take.get("id"):
+        return f"take:{take['id']}"
+    return f"text:{entry.get('time')}\n{entry.get('text')}"
+
+
+def _tab_controls(row: QWidget) -> list[QWidget]:
+    """A History row's controls that Tab reaches, top to bottom."""
+    tab = Qt.FocusPolicy.TabFocus
+    return [w for w in row.findChildren(QWidget) if w.focusPolicy() & tab]
+
+
 class SettingsWindow(QDialog):
     def __init__(self, app):
         super().__init__(None)
@@ -1107,7 +1123,9 @@ class SettingsWindow(QDialog):
         the Qt main thread (by `set_app_state`, and by App for a retry it
         refused before any state change)."""
         if self.isVisible() and self.stack.currentIndex() == self._history_index:
+            key, slot = self._history_focus()
             self._refresh_history()
+            self._restore_history_focus(key, slot)
         else:
             self._history_rendered = False
 
@@ -6493,6 +6511,8 @@ class SettingsWindow(QDialog):
                 row = self._recording_row(entry)
             else:
                 row = self._history_row(entry)
+            # Which row it is, so a re-render can put the focus back on it.
+            row.setProperty("historyKey", _history_key(entry))
             self._history_layout.insertWidget(insert_at, row)
             insert_at += 1
         # Rebuilt rows join the end of the window's Tab chain, behind Save.
@@ -7310,11 +7330,43 @@ class SettingsWindow(QDialog):
         if place is None:
             return
         rows = self._history_rows()
-        widgets = rows[min(place, len(rows) - 1)].findChildren(QWidget) if rows else []
-        tab = Qt.FocusPolicy.TabFocus
-        target = next((w for w in widgets if w.focusPolicy() & tab and w.isEnabled()), None)
+        controls = _tab_controls(rows[min(place, len(rows) - 1)]) if rows else []
+        target = next((w for w in controls if w.isEnabled()), None)
         if target is None:
             target = self.history_filter_edit  # the list is empty now
+        else:
+            self._history_scroll.ensureWidgetVisible(target)
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _history_focus(self) -> tuple[str | None, int]:
+        """The History row holding the keyboard focus, as its key, and which
+        of its controls has it — for a re-render no Delete… asked for (a take
+        finished, a retry stored its transcript): rows shift with a new take,
+        so its place would point at the wrong row."""
+        focused = self.focusWidget()
+        if focused is None:
+            return None, 0
+        for row in self._history_rows():
+            if row.isAncestorOf(focused):
+                controls = _tab_controls(row)
+                slot = controls.index(focused) if focused in controls else 0
+                return row.property("historyKey"), slot
+        return None, 0
+
+    def _restore_history_focus(self, key: str | None, slot: int) -> None:
+        """Put the focus back on control `slot` of the row `key` names (its
+        first enabled one when that is disabled now), or on the search field
+        when the row is gone — not above the list, where Qt drops it once the
+        focused control is deleted (WCAG 2.4.3)."""
+        if key is None:
+            return
+        row = next((r for r in self._history_rows() if r.property("historyKey") == key), None)
+        controls = _tab_controls(row) if row is not None else []
+        target = controls[slot] if slot < len(controls) else None
+        if target is None or not target.isEnabled():
+            target = next((w for w in controls if w.isEnabled()), None)
+        if target is None:
+            target = self.history_filter_edit
         else:
             self._history_scroll.ensureWidgetVisible(target)
         target.setFocus(Qt.FocusReason.OtherFocusReason)

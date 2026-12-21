@@ -15717,6 +15717,27 @@ def _history_page_joins_recordings_to_transcripts():
             assert store.exists(alone["id"]) and store.exists(pending["id"])
             assert store.exists(empty["id"])
 
+            # A re-render no Delete… asked for keeps the focus on its row and
+            # control, though a new transcript shifts the rows (WCAG 2.4.3).
+            shown = window.isVisible()
+            window.show()
+            row("boom")[1]["Delete…"].setFocus()
+            newest = time.time()
+            stub.history.add("Newest transcript.", timestamp=newest)
+            window.history_changed()
+            assert "Newest transcript." in page_text(), "the page was not re-rendered"
+            assert window.focusWidget() is row("boom")[1]["Delete…"], window.focusWidget()
+            row("Newest transcript.")[1]["Delete…"].setFocus()
+            stub.history.remove("Newest transcript.", newest)
+            window.history_changed()
+            assert window.focusWidget() is window.history_filter_edit, window.focusWidget()
+            if not shown:
+                window.hide()
+            # A retry that gives a recording its transcript keeps the row's key.
+            assert _settings_module._history_key(
+                {"recording_only": True, "id": "t1", "time": 5}
+            ) == _settings_module._history_key({"time": 5, "text": "x", "recording": {"id": "t1"}})
+
             # The two settings: a stepper of 1–7 days, off with the history…
             spin = window.recording_days_spin
             assert (spin.minimum(), spin.maximum(), spin.value()) == (1, 7, 1)
