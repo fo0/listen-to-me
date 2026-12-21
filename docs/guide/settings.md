@@ -78,6 +78,9 @@ through the recommendation or `config.json`. Language, prompt, beam size,
 model folder and CPU threads are shared with the main engine. When the usage
 cannot be read (no NVIDIA driver or card), the main engine stays active, a
 notification says so once and the status line under the card names the reason.
+When the fallback engine's model cannot load (OpenVINO not installed, no NPU),
+the app goes back to the main engine after that take, says so once and leaves
+the fallback engine off until it is changed on the card.
 
 Every option has a hover tooltip explaining what it does. The sidebar groups
 the pages into **Home**, **Settings** and **More** (History/Updates/Help).

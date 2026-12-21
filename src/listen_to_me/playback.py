@@ -6,12 +6,13 @@ transcript is wrong or the take itself was (a muted microphone, the wrong
 device, a meeting that never reached the loopback).
 
 One recording at a time, on the default output device, never blocking the
-window: the wav is read and the stream opened on a worker thread, and PortAudio
-pulls the samples on its own thread. Neither touches Qt — the end of a
-playback is posted to the app's event queue (`EVENT`, handled by
-`App._handle` on the main thread, which calls `Player.finished`), and a
-recording that is gone or a device that cannot be opened is reported through
-`notify`, never raised on the main thread.
+window: the wav is opened and the stream started on a worker thread, and
+PortAudio pulls the samples on its own thread, read from the file a block at a
+time — an hour-long take is never held in memory as a whole. Neither touches
+Qt — the end of a playback is posted to the app's event queue (`EVENT`,
+handled by `App._handle` on the main thread, which calls `Player.finished`),
+and a recording that is gone or a device that cannot be opened is reported
+through `notify`, never raised on the main thread.
 
 PortAudio does not resample: the stream is opened at the device's default rate
 (what a WASAPI shared-mode device insists on) and the 16 kHz recording is
@@ -58,12 +59,13 @@ def _as_bytes(block) -> bytes:
 
 
 class _Feed:
-    """The bytes a playback stream reads: the recording, converted to the
-    device's rate one block at a time."""
+    """The bytes a playback stream reads: the recording, read from its open
+    wav (`failed_takes_wav.open_reader`) and converted to the device's rate
+    one block at a time."""
 
-    def __init__(self, samples, rate: int):
-        self._samples = samples
-        self._pos = 0
+    def __init__(self, reader, rate: int):
+        self._reader = reader
+        self._ended = False  # the whole file is read, or the feed was closed
         self._pending = bytearray()
         self._resampler = None
         if rate != SAMPLE_RATE:
@@ -74,12 +76,18 @@ class _Feed:
 
     def read(self, size: int) -> bytes:
         """Up to `size` bytes; fewer only at the end of the recording."""
-        while len(self._pending) < size and not (
-            self._pos >= len(self._samples) and self._flushed
-        ):
-            if self._pos < len(self._samples):
-                block = self._samples[self._pos : self._pos + _BLOCK]
-                self._pos += len(block)
+        while len(self._pending) < size and not (self._ended and self._flushed):
+            if not self._ended:
+                try:
+                    block = wav.samples(self._reader.readframes(_BLOCK))
+                except Exception:
+                    # On PortAudio's thread: a file that stops reading ends
+                    # the playback early instead of raising there.
+                    log.warning("could not read the recording being played", exc_info=True)
+                    block = ()
+                if not len(block):
+                    self._ended = True
+                    continue
                 if self._resampler is not None:
                     block = self._resampler.process(block)
                 self._pending += _as_bytes(block)
@@ -90,6 +98,16 @@ class _Feed:
         del self._pending[:size]
         return chunk
 
+    def close(self) -> None:
+        """Close the wav — once its stream is closed; a read after this ends
+        the recording instead of raising."""
+        self._ended = self._flushed = True
+        self._pending.clear()
+        try:
+            self._reader.close()
+        except Exception:
+            log.debug("could not close the recording being played", exc_info=True)
+
 
 def _output_rate(sd) -> int:
     """The default output device's own sample rate."""
@@ -98,7 +116,16 @@ def _output_rate(sd) -> int:
     return rate if rate > 0 else SAMPLE_RATE
 
 
-def _close(stream) -> None:
+def _close(stream, feed: _Feed | None = None) -> None:
+    """Close a playback stream, then the recording it read from."""
+    try:
+        _close_stream(stream)
+    finally:
+        if feed is not None:
+            feed.close()
+
+
+def _close_stream(stream) -> None:
     if stream is None:
         return
     try:
@@ -130,6 +157,7 @@ class Player:
         self._token = 0
         self._current: int | None = None  # the playback loading or playing
         self._stream = None
+        self._feed: _Feed | None = None  # the open recording `_stream` reads
         self._on_done: Callable[[], None] | None = None
 
     @property
@@ -164,9 +192,10 @@ class Player:
         """Stop the playback (a no-op when none runs) and call its `on_done`."""
         with self._lock:
             stream, self._stream = self._stream, None
+            feed, self._feed = self._feed, None
             on_done, self._on_done = self._on_done, None
             self._current = None
-        _close(stream)
+        _close(stream, feed)
         self._done(on_done)
 
     def finished(self, token) -> None:
@@ -176,9 +205,10 @@ class Player:
             if token is None or token != self._current:
                 return
             stream, self._stream = self._stream, None
+            feed, self._feed = self._feed, None
             on_done, self._on_done = self._on_done, None
             self._current = None
-        _close(stream)
+        _close(stream, feed)
         self._done(on_done)
 
     # ------------------------------------------------- internal (other threads)
@@ -212,9 +242,9 @@ class Player:
         return self._sd
 
     def _open(self, token: int, path: Path) -> None:
-        """Worker thread: read the recording, open the stream, start it."""
+        """Worker thread: open the recording and the stream, start it."""
         try:
-            samples = wav.read(path)
+            reader = wav.open_reader(path)
         except FileNotFoundError:
             self._fail(token, GONE_MESSAGE)
             return
@@ -223,11 +253,12 @@ class Player:
             self._fail(token, UNREADABLE_MESSAGE)
             return
         if not self._wanted(token):
+            reader.close()
             return
         try:
             sd = self._sounddevice()
             rate = _output_rate(sd)
-            feed = _Feed(samples, rate)
+            feed = _Feed(reader, rate)
             stop = sd.CallbackStop
 
             def callback(outdata, _frames, _time, _status) -> None:
@@ -247,9 +278,11 @@ class Player:
             )
         except Exception:
             log.exception("could not open the audio output to play a recording")
+            reader.close()
             self._fail(token, DEVICE_MESSAGE)
             return
         problem = False
+        unused = feed  # not `feed` itself: the callback reads that name
         with self._lock:
             # Started under the lock: a `stop` in between would otherwise
             # close the stream this is about to start.
@@ -257,9 +290,10 @@ class Player:
                 try:
                     stream.start()
                     self._stream, stream = stream, None
+                    self._feed, unused = feed, None
                 except Exception:
                     log.exception("could not start playing a recording")
                     problem = True
-        _close(stream)  # one that was stopped before it started, or failed
+        _close(stream, unused)  # one that was stopped before it started, or failed
         if problem:
             self._fail(token, DEVICE_MESSAGE)

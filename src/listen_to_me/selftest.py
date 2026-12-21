@@ -15717,6 +15717,27 @@ def _history_page_joins_recordings_to_transcripts():
             assert store.exists(alone["id"]) and store.exists(pending["id"])
             assert store.exists(empty["id"])
 
+            # A re-render no Delete… asked for keeps the focus on its row and
+            # control, though a new transcript shifts the rows (WCAG 2.4.3).
+            shown = window.isVisible()
+            window.show()
+            row("boom")[1]["Delete…"].setFocus()
+            newest = time.time()
+            stub.history.add("Newest transcript.", timestamp=newest)
+            window.history_changed()
+            assert "Newest transcript." in page_text(), "the page was not re-rendered"
+            assert window.focusWidget() is row("boom")[1]["Delete…"], window.focusWidget()
+            row("Newest transcript.")[1]["Delete…"].setFocus()
+            stub.history.remove("Newest transcript.", newest)
+            window.history_changed()
+            assert window.focusWidget() is window.history_filter_edit, window.focusWidget()
+            if not shown:
+                window.hide()
+            # A retry that gives a recording its transcript keeps the row's key.
+            assert _settings_module._history_key(
+                {"recording_only": True, "id": "t1", "time": 5}
+            ) == _settings_module._history_key({"time": 5, "text": "x", "recording": {"id": "t1"}})
+
             # The two settings: a stepper of 1–7 days, off with the history…
             spin = window.recording_days_spin
             assert (spin.minimum(), spin.maximum(), spin.value()) == (1, 7, 1)
@@ -15853,34 +15874,48 @@ def _playback_plays_a_kept_recording():
         fake = _FakeSd()
         player = playback.Player(post, notes.append, sounddevice=fake)
         assert not player.playing
+        # The wav is read while it plays, and closed once it ends or stops.
+        readers: list = []
+        real_open = playback.wav.open_reader
 
-        # Plays, and reports its end through the app's queue.
-        token = player.play(path, lambda: done.append("first"))
-        assert player.playing
-        wait_for(lambda: fake.started, "the stream to start")
-        stream = fake.started[-1]
-        assert stream.rate == 16000
-        data = stream.run()
-        played = array("f")
-        played.frombytes(data)
-        # Three buffers: the recording, the last one padded with silence.
-        assert len(played) == 3000 + 1000 and not any(played[3000:]), len(played)
-        assert abs(played[0] - 0.5) < 1e-3 and abs(played[2999] + 0.25) < 1e-3
-        assert events == [(playback.EVENT, token)], events
-        assert done == [] and player.playing, "on_done ran off the main thread"
-        player.finished(token)
-        assert done == ["first"] and not player.playing and stream.closed
-        player.finished(token)  # a late duplicate changes nothing
-        assert done == ["first"]
+        def tracked_open(where):
+            readers.append(real_open(where))
+            return readers[-1]
 
-        # Stop ends it at once; its own late event is ignored.
-        token = player.play(path, lambda: done.append("stopped"))
-        wait_for(lambda: len(fake.started) == 2, "the second stream")
-        player.stop()
-        assert done[-1] == "stopped" and fake.started[-1].closed and not player.playing
-        fake.started[-1].run()
-        player.finished(token)
-        assert done.count("stopped") == 1
+        playback.wav.open_reader = tracked_open
+        try:
+            # Plays, and reports its end through the app's queue.
+            token = player.play(path, lambda: done.append("first"))
+            assert player.playing
+            wait_for(lambda: fake.started, "the stream to start")
+            stream = fake.started[-1]
+            assert stream.rate == 16000
+            data = stream.run()
+            played = array("f")
+            played.frombytes(data)
+            # Three buffers: the recording, the last one padded with silence.
+            assert len(played) == 3000 + 1000 and not any(played[3000:]), len(played)
+            assert abs(played[0] - 0.5) < 1e-3 and abs(played[2999] + 0.25) < 1e-3
+            assert events == [(playback.EVENT, token)], events
+            assert done == [] and player.playing, "on_done ran off the main thread"
+            assert readers[-1].getfp() is not None, "closed before its end was handled"
+            player.finished(token)
+            assert done == ["first"] and not player.playing and stream.closed
+            assert readers[-1].getfp() is None, "the played recording stayed open"
+            player.finished(token)  # a late duplicate changes nothing
+            assert done == ["first"]
+
+            # Stop ends it at once; its own late event is ignored.
+            token = player.play(path, lambda: done.append("stopped"))
+            wait_for(lambda: len(fake.started) == 2, "the second stream")
+            player.stop()
+            assert done[-1] == "stopped" and fake.started[-1].closed and not player.playing
+            assert readers[-1].getfp() is None, "the stopped recording stayed open"
+            assert fake.started[-1].run() == bytes(4000), "a closed recording plays nothing"
+            player.finished(token)
+            assert done.count("stopped") == 1
+        finally:
+            playback.wav.open_reader = real_open
 
         # A second play stops the first.
         player.play(path, lambda: done.append("a"))
@@ -22063,6 +22098,41 @@ def _engine_fallback_swaps_the_transcriber():
         )
         fallback.apply(True)
         assert app.transcriber is fallback.primary, "a late event finds nothing to switch to"
+
+        # A fallback engine whose model cannot load: back on the main engine,
+        # said once, and kept off until the fallback engine is changed.
+        cfg["vram_fallback"]["enabled"] = True
+        fallback.sync()
+        fallback.tick()
+        fallback.apply(True)
+        broken = fallback.fallback
+        assert app.transcriber is broken
+        del app.posted[:], app.notes[:]
+        broken.loaded = True
+        fallback.take_failed(RuntimeError("decoding failed"))
+        assert not app.posted and not app.notes, "a loaded model failing one take is not broken"
+        broken.loaded = False
+        fallback.take_failed(RuntimeError("no NPU was found"))
+        fallback.take_failed(RuntimeError("no NPU was found"))
+        assert app.posted == [(EVENT, False)] and len(app.notes) == 1, (app.posted, app.notes)
+        assert "no NPU was found" in app.notes[0] and "main engine" in app.notes[0]
+        fallback.apply(False)
+        assert app.transcriber is fallback.primary and len(app.notes) == 1
+        fallback.tick()
+        fallback.apply(True)
+        assert app.posted == [(EVENT, False)] and app.transcriber is fallback.primary
+        assert "could not load" in fallback.status_text(), fallback.status_text()
+        fallback.sync()
+        fallback.tick()
+        assert app.posted == [(EVENT, False)], "a save that changes nothing keeps it off"
+        cfg["vram_fallback"]["model"] = "base"
+        fallback.sync()
+        fallback.tick()
+        assert app.posted[-1] == (EVENT, True), "a changed fallback engine gets a new try"
+        fallback.take_failed(RuntimeError("on the main engine"))
+        assert len(app.notes) == 1 and app.transcriber is fallback.primary, "only the fallback's"
+        cfg["vram_fallback"]["enabled"] = False
+        fallback.sync()
     finally:
         engine_fallback.create_transcriber = real_create
 

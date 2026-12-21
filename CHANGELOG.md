@@ -22,7 +22,9 @@ changes at a glance.
   free again. A switch never interrupts a take and is announced in a
   notification. **Recommend a fallback for this PC** picks the NPU when
   OpenVINO lists one, else the CPU. Without an NVIDIA driver or card the main
-  engine stays active and the app says so once. Saved as `vram_fallback`.
+  engine stays active and the app says so once. A fallback engine whose model
+  cannot load (OpenVINO missing, no NPU) hands back to the main engine, says so
+  once and stays off until it is changed. Saved as `vram_fallback`.
 - **A cue when nothing was inserted.** With the start/stop sound on, a take
   that put nothing at the cursor — too short, no speech, held back as a
   recognition error, a failed transcription or insertion — ends with a low

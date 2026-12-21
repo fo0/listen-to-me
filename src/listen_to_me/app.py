@@ -983,6 +983,19 @@ def _stop_playback(app) -> None:
         log.exception("could not stop the playback")
 
 
+def _fallback_take_failed(app, exc: BaseException) -> None:
+    """Tell the VRAM fallback that a take failed — a fallback engine that
+    cannot load hands back to the main engine (`EngineFallback.take_failed`).
+    getattr: `App._process` runs on stubs that predate the fallback."""
+    fallback = getattr(app, "engine_fallback", None)
+    if fallback is None:
+        return
+    try:
+        fallback.take_failed(exc)
+    except Exception:
+        log.exception("could not hand the failed take to the engine fallback")
+
+
 def _retention_days(cfg):
     """How many days a take's recording is kept: "recording_retention_days"
     held to the range Settings offers — for the store at startup and again
@@ -2137,7 +2150,11 @@ class App:
             if len(audio) / SAMPLE_RATE >= MIN_TAKE_SECONDS:
                 # Once more by itself after a failure, for a fresh take
                 # ("transcription_auto_retry"); a manual retry runs once.
-                text = transcribe(self, audio, auto_retry=retry is None)
+                try:
+                    text = transcribe(self, audio, auto_retry=retry is None)
+                except Exception as exc:
+                    _fallback_take_failed(self, exc)
+                    raise
             full_text = f"{prefix} {text}" if prefix and text else (prefix or text)
             if not full_text:
                 no_speech(self, captured, source, _clip_verdict(captured), retry, take)
