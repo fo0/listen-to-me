@@ -380,13 +380,13 @@ class Hotkeys:
         """Whether the hotkey `combo`, registered in `mode`, goes off when the
         app itself sends the keys of `chord` (a mute keybind).
 
-        Containing the hotkey is not enough. A toggle combo is served by
-        pynput's GlobalHotKeys, which ignores synthesized keys — where they are
-        marked as such, which Windows and macOS do and X11 does not. This
-        class's own listener, serving hold mode and modifier-only combos, takes
-        them for typed ones everywhere; a modifier-only combo then goes off
-        only when no other key follows its own (see _tap_press), so
-        Ctrl+Shift+M does not set off Ctrl+Shift.
+        Containing the hotkey is not enough. A toggle combo ignores the keys
+        that are marked as synthesized: all of them on Windows and macOS, on
+        X11 only the characters, which pynput sends another way than named keys
+        (so Ctrl+M is safe there and Ctrl+Space is not). Hold mode and
+        modifier-only combos take them for typed ones everywhere; a
+        modifier-only combo then goes off only when no other key follows its
+        own (see _tap_press), so Ctrl+Shift+M does not set off Ctrl+Shift.
         """
         from pynput import keyboard
 
@@ -398,7 +398,8 @@ class Hotkeys:
         if own <= _modifier_keys(keyboard):
             keys = _chord_keys(chord)
             return own.issuperset(keys[min(map(keys.index, own)) :])
-        return platform not in ("win32", "darwin")
+        characters = any(getattr(key, "char", None) for key in own)
+        return platform not in ("win32", "darwin") and not characters
 
     @staticmethod
     def equal(combo_a: str, combo_b: str) -> bool:

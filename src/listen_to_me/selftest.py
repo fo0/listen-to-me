@@ -8806,7 +8806,7 @@ def _fake_pynput():
     "!" in front marks the event as synthesized, which `GlobalHotKeys` ignores
     and a plain `Listener` cannot tell apart, as in the real library.
     `send.started` is that list of listeners. A `Controller` reaches them too,
-    unmarked, the way X11 delivers its keys, and `send.sent` records them.
+    the way X11 delivers its keys, and `send.sent` records them.
     `send.settle()` lets the release debounce of the hold mode pass."""
     import enum
     import inspect
@@ -8894,14 +8894,24 @@ def _fake_pynput():
             key = _Key[name] if name in _Key.__members__ else _KeyCode(char=name)
             post(kind, key, event.startswith("!"))
 
+    special = {key.value.vk: key for key in _Key}
+
     class _Controller:
+        """A key with a virtual-key code reaches a listener like a typed one,
+        and once more marked, because the controller reports it as well. A
+        character takes another way and arrives marked only."""
+
         def press(self, key):
-            send.sent.append(("+", key))
-            post("+", key)
+            self.send("+", key)
 
         def release(self, key):
-            send.sent.append(("-", key))
-            post("-", key)
+            self.send("-", key)
+
+        def send(self, kind, key):
+            send.sent.append((kind, key))
+            vk = getattr(key, "value", key).vk
+            for injected in (True,) if vk is None else (True, False):
+                post(kind, special.get(vk, key), injected)
 
     class _Timer:
         """Run by hand: a pair of auto-repeat events must not depend on how
@@ -11857,6 +11867,8 @@ def _mute_keybind_spares_the_own_hotkeys():
     real_box = settings_ui.QMessageBox
     _ensure_qapp()
     with _fake_pynput() as send, tempfile.TemporaryDirectory() as tmp:
+        from pynput.keyboard import Controller, HotKey
+
         # (hotkey, its mode, keybind, its mode) → set off under X11 / Windows.
         # A toggle combo is safe on Windows and macOS, where pynput ignores
         # the keys the app sends; the app's own listener sees them everywhere.
@@ -11868,6 +11880,9 @@ def _mute_keybind_spares_the_own_hotkeys():
             (space, "toggle", space, "toggle", True, False),
             (space, "toggle", "<ctrl>+<shift>+m", "toggle", False, False),
             (slack, "toggle", space, "toggle", False, False),
+            # X11 marks the characters the app sends, and only those.
+            ("<ctrl>+m", "toggle", "<ctrl>+<shift>+m", "toggle", False, False),
+            ("<ctrl>+m", "hold", "<ctrl>+<shift>+m", "toggle", True, True),
             # Hold mode: the tap's release ends the take; a hold target is
             # pressed under a hotkey that is down already.
             ("<f9>", "hold", "<ctrl>+<f9>", "toggle", True, True),
@@ -11885,6 +11900,19 @@ def _mute_keybind_spares_the_own_hotkeys():
             for platform, expected in (("linux", x11), ("win32", elsewhere), ("darwin", elsewhere)):
                 fired = own_hotkey_fired({**own, "system_audio": off}, keybind, mode, platform)
                 assert fired == (("microphone", combo) if expected else None), (case, platform)
+            # The X11 answer is what a hotkey registered like this really does.
+            if Hotkeys.validate(combo) and mode == "toggle":
+                fires: list = []
+                hotkey = Hotkeys(lambda fires=fires: fires.append(1))
+                hotkey.register(combo, hotkey_mode)
+                keys, controller = HotKey.parse(keybind), Controller()
+                for key in keys:
+                    controller.press(key)
+                for key in reversed(keys):
+                    controller.release(key)
+                send.settle()
+                hotkey.stop()
+                assert bool(fires) == x11, (case, fires)
         # The second source's hotkey counts the same, and a hold target too:
         # that hotkey is not held during the microphone take that mutes.
         cfg = {"hotkey": "<f8>", "hotkey_mode": "hold"}
@@ -11948,6 +11976,12 @@ def _mute_keybind_spares_the_own_hotkeys():
             window._target_rows[0].hotkey_edit.setText(space)
             assert window._validate(window._collect()) is False
             assert "same keybind" in _FakeCriticalBox.shown[-1], _FakeCriticalBox.shown
+            # With the switch off nothing is sent: neither pair is in the way.
+            settings_ui.own_hotkey_fired = functools.partial(real_fired, platform="linux")
+            window.chk_mute_enabled.setChecked(False)
+            for keybind in (space, slack):
+                window._target_rows[0].hotkey_edit.setText(keybind)
+                assert window._validate(window._collect()) is True, _FakeCriticalBox.shown[-1]
         finally:
             settings_ui.QMessageBox, settings_ui.own_hotkey_fired = real_box, real_fired
             window.force_close()

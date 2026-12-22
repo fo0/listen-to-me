@@ -8412,6 +8412,8 @@ class SettingsWindow(QDialog):
                 )
                 row.hotkey_edit.setFocus()
                 return False
+            if not values["integrations"]["mute_while_recording"]:
+                continue  # nothing is sent, so nothing can clash
             # Against both recording hotkeys (#191), and the message names which
             # one it hit: "the recording hotkey" no longer identifies one of
             # them, and a keybind clashing with the system-audio combination
