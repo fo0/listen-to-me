@@ -25577,6 +25577,72 @@ def _elastic_hint_in_a_form_is_as_tall_as_its_text():
         top.deleteLater()
 
 
+def _selectable_hint_in_a_form_comes_to_rest():
+    """A selectable hint in a form is painted when something changed, not over
+    and over: measuring its height asks Qt for the next paint, so doing that in
+    every paint kept a core busy for as long as Settings → Engine or Assistant
+    was open (#534). The row still follows every change of the height."""
+    from PySide6.QtCore import QEvent, QObject, Qt
+    from PySide6.QtWidgets import QFormLayout, QLabel, QWidget
+
+    from listen_to_me.qtutil import elastic_label
+
+    app = _ensure_qapp()
+
+    class _Paints(QObject):
+        count = 0
+
+        def eventFilter(self, obj, event):  # noqa: N802 (Qt naming)
+            self.count += event.type() == QEvent.Type.Paint
+            return False
+
+    top, text = QWidget(), "Loaded from cache: tiny / cpu / int8, on 4 CPU threads. "
+    form = QFormLayout(top)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+    note = QLabel(text * 3)
+    note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    elastic_label(note)
+    form.addRow("Model:", note)
+    paints = _Paints()
+    note.installEventFilter(paints)
+
+    def larger_font():
+        font = note.font()
+        font.setPointSize(font.pointSize() * 2)
+        note.setFont(font)
+
+    changes = {
+        "first shown": top.show,
+        "longer text": lambda: note.setText(text * 9),
+        "narrower": lambda: top.resize(320, 3000),
+        "larger font": larger_font,
+        "style": lambda: note.setStyleSheet("padding: 9px;"),
+        "minimum height": lambda: note.setMinimumHeight(note.height() + 40),
+        "no word wrap": lambda: (note.setMinimumHeight(0), note.setWordWrap(False)),
+        "word wrap": lambda: note.setWordWrap(True),
+        "shorter text": lambda: note.setText("Ready."),
+        "hidden meanwhile": lambda: (top.hide(), note.setText(text * 5), top.show()),
+    }
+    top.resize(640, 3000)
+    try:
+        for change, make in changes.items():
+            before = note.maximumHeight()
+            make()
+            for _ in range(20):
+                app.processEvents()
+            need = max(note.heightForWidth(note.width()), note.minimumHeight())
+            assert note.maximumHeight() == need != before, (change, before, need)
+            assert note.height() == need, (change, note.height(), need)
+            app.processEvents()  # the repaint this very measurement asked for
+            paints.count = 0
+            for _ in range(20):
+                app.processEvents()
+            assert paints.count == 0, (change, f"{paints.count} paints at rest")
+    finally:
+        top.close()
+        top.deleteLater()
+
+
 def _settings_updates_lists_the_release_history():
     """The Updates page is a release history, not only a list of updates
     (#314): newer releases, then the running build — marked, its changelog on
@@ -27472,6 +27538,7 @@ _LIGHT_CHECKS = [
      _settings_updates_lists_the_release_history),
     ("elastic hint in a form is as tall as its text",
      _elastic_hint_in_a_form_is_as_tall_as_its_text),
+    ("selectable hint in a form comes to rest", _selectable_hint_in_a_form_comes_to_rest),
     ("home stat cards are buttons to a screen reader", _home_stat_cards_are_buttons),
     ("hero and light/dark icon contrast", _hero_and_icon_contrast),
     ("bundled changelog parser", _bundled_changelog_parser),
