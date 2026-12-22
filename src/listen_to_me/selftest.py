@@ -5990,9 +5990,8 @@ def _quit_asks_while_a_take_would_be_lost():
     """Quit from the tray or the floating icon asks first while a take is
     recording or transcribing, quits straight away when idle, re-reads the
     state after the question, ignores a second Quit while the question is
-    open, and both menus post the asking event — never the bare "quit", which
-    asks nothing. The box itself is stubbed (`_confirm_quit`): a modal question
-    would hang this run.
+    open, and both menus post the asking event. The box itself is stubbed
+    (`_confirm_quit`): a modal question would hang this run.
 
     While it is open the event queue drains: inside the poll timer's own slot
     Qt would not fire that timer again, and the hotkey press that stops the

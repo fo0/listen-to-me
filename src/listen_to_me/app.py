@@ -1902,8 +1902,6 @@ class App:
             # question inside this slot would keep the queue from draining, and
             # with it the hotkey press that ends the take it asks about.
             QTimer.singleShot(0, self._request_quit)
-        elif kind == "quit":
-            self._quit()
 
     # ---------------------------------------------------------- recording
 

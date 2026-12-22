@@ -6491,8 +6491,8 @@ class SettingsWindow(QDialog):
 
         The check, the swap and the quit are one step on the main thread:
         _app_busy drains the event queue first, so a hotkey press already made
-        counts as a take, and a posted "quit" would let one start behind the
-        check.
+        counts as a take, and a quit left to a later event would let one start
+        behind the check.
         """
         busy = self._app_busy()
         if self._ready_update is None:
