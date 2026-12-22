@@ -122,6 +122,13 @@ class Hotkeys:
 
     # ------------------------------------------------- hold-mode tracking
 
+    @property
+    def held(self) -> bool:
+        """Whether a hold-mode press is running: its release is still to come,
+        and only this listener can report it."""
+        with self._lock:
+            return self._hold and self._active and not self._yielded
+
     def _canonical(self, key):
         try:
             return self._listener.canonical(key)

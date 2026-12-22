@@ -3878,6 +3878,13 @@ class SettingsWindow(QDialog):
         if listener is not None:
             listener.stop()
 
+    @property
+    def hotkeys_borrowed(self) -> bool:
+        """Whether one of the three paths above has the app's listeners stopped
+        right now. `App._register_hotkey` leaves them alone meanwhile, whoever
+        asks; each path clears its flag before it registers them again."""
+        return self._hotkey_paused or self._capturing or self._hotkey_test is not None
+
     def _capture_hotkey(self) -> str | None:
         """Open the key picker with the live global hotkeys paused, otherwise
         pressing keys to pick a combo would trigger a real recording behind the

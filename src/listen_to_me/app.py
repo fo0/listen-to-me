@@ -481,6 +481,23 @@ def _stop_hotkeys(app) -> None:
         listener.stop()
 
 
+def _hotkey_held(app) -> bool:
+    """Whether a hold-mode hotkey is down right now, for either source.
+    getattr: the headless self-test registers through stub listeners."""
+    listeners = (app.hotkeys, getattr(app, "system_hotkeys", None))
+    return any(getattr(listener, "held", False) for listener in listeners)
+
+
+def _hotkeys_borrowed(app) -> bool:
+    """Whether the settings window has taken the listeners away for a test or
+    the key picker. False for a window Qt has already deleted."""
+    try:
+        window = getattr(app, "_settings_window", None)
+        return bool(getattr(window, "hotkeys_borrowed", False))
+    except RuntimeError:
+        return False
+
+
 def _register_system_hotkey(app, mic_combo: str) -> None:
     """(Re-)register the hotkey of the second recording source (#191).
 
@@ -1329,6 +1346,9 @@ class App:
         # Global hotkey suspended by the user (tray menu → Pause hotkey).
         # Deliberately not a config key — see _toggle_hotkey_pause.
         self.hotkey_paused = False
+        # Settings changed the hotkey while it was held; the listener for the
+        # new one starts once the app is idle — see _register_hotkey.
+        self._hotkey_waiting = False
         # (rewrite, recognized text) of the newest transcript when the
         # assistant changed it — memory only, for "Copy last transcript
         # without the assistant" (tray and floating icon menus). The rewrite
@@ -1719,7 +1739,9 @@ class App:
         elif kind == "hotkey_release":
             source = event_source(payload)
             if (
-                hotkey_mode(self.cfg, source) == "hold"
+                # A change saved during the take may have turned hold mode off;
+                # the listener that started it still ends it on the release.
+                (hotkey_mode(self.cfg, source) == "hold" or getattr(self, "_hotkey_waiting", False))
                 and self.state == STATE_RECORDING
                 # Only the source that started this take may stop it: releasing
                 # the *other* hotkey mid-take would insert a recorded meeting
@@ -3111,6 +3133,8 @@ class App:
                 self._settings_window.set_app_state(state)
             except RuntimeError:
                 self._settings_window = None
+        if state == STATE_IDLE and getattr(self, "_hotkey_waiting", False):
+            self._register_hotkey()
 
     def _beep(self, cue: str) -> None:
         """The recording cue — ``"start"``, ``"stop"`` or ``"fail"`` — in the
@@ -3145,10 +3169,14 @@ class App:
             self.notify(f"“Start with the system” is not active: {problem}.", force=True)
 
     def _register_hotkey(self) -> None:
+        """(Re-)register both global hotkeys from the config, or leave them
+        stopped or running while something else has a claim on them. Every
+        caller comes through here, so the guards below hold for all of them."""
         if getattr(self, "_quitting", False):  # getattr: stubs borrow this
             # A key picker or a test the shutdown closed hands the listener
             # back once its nested event loop unwinds — after _quit stopped it.
             return
+        self._hotkey_waiting = False
         if self.hotkey_paused:
             # Every path that hands the listener back (settings saved, hotkey
             # test finished, key picker closed) comes through here, so the
@@ -3156,6 +3184,17 @@ class App:
             # unrelated action.
             _stop_hotkeys(self)
             log.info("hotkey stays paused — not registering")
+            return
+        if _hotkeys_borrowed(self):
+            # Saving the settings during a test that records would arm the
+            # hotkey over it. The window re-registers when it is done.
+            log.info("hotkey in use by the settings window — not registering")
+            return
+        if self.state == STATE_RECORDING and _hotkey_held(self):
+            # A new listener never saw the key go down and would miss the
+            # release, so the take would run on to its length cap.
+            self._hotkey_waiting = True
+            log.info("hotkey is held for the running take — registering once it is over")
             return
         combo = self.cfg["hotkey"]
         try:
