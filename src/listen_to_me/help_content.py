@@ -303,7 +303,8 @@ improves both accuracy and speed on Whisper backends.</li>
 meetings, videos, or voice messages &mdash; and transcribes it locally with the
 same model. Configure it under <b>Settings → Audio → System audio</b> (empty
 hotkey = off, though <b>Record system audio</b> stays available in the tray and
-floating icon menus).</p>
+floating icon menus). If one of the two hotkeys contains the other, the larger
+combination wins.</p>
 <ul>
 <li><b>Windows (portable .exe):</b> works out of the box for every output device
 (including USB headsets) &mdash; the release ships PortAudio with WASAPI

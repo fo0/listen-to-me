@@ -179,7 +179,8 @@ DEFAULTS: dict = {
     # a video) instead of the microphone, through a loopback/monitor input
     # device the OS provides ("Monitor of …" on Linux, "Stereo Mix" or a
     # virtual cable on Windows). An empty hotkey means this second recording
-    # source is off entirely.
+    # source is off entirely. When it contains the microphone's hotkey, or the
+    # other way round, the larger combination wins (hotkeys.Hotkeys.register).
     "system_audio": {
         "hotkey": "",
         "hotkey_mode": "toggle",

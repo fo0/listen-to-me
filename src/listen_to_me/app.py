@@ -492,7 +492,9 @@ def _register_system_hotkey(app, mic_combo: str) -> None:
     "<alt>+<ctrl>+m" is caught against "<ctrl>+<alt>+m"): two listeners on one
     chord both fire, so one source would start the take and the other would
     immediately report that a recording of the other kind is already running.
-    Reported once per clashing combination — this runs on every save, every
+    A combo that merely contains the other one (or the reverse) is fine: each
+    listener is told about the other's combination, and the larger one wins
+    (Hotkeys.register). Reported once per clashing combination — this runs on every save, every
     finished hotkey test and every closed key picker, and the complaint belongs
     to the configuration, not to those events.
     """
@@ -528,7 +530,7 @@ def _register_system_hotkey(app, mic_combo: str) -> None:
         return
     app._hotkey_clash_notified = object()
     try:
-        listener.register(combo, mode=scfg["hotkey_mode"])
+        listener.register(combo, mode=scfg["hotkey_mode"], other=str(mic_combo or ""))
     except Exception:
         log.exception("failed to register the system-audio hotkey %r", combo)
         app.notify(
@@ -3157,7 +3159,11 @@ class App:
             return
         combo = self.cfg["hotkey"]
         try:
-            self.hotkeys.register(combo, mode=self.cfg["hotkey_mode"])
+            self.hotkeys.register(
+                combo,
+                mode=self.cfg["hotkey_mode"],
+                other=str(self.cfg["system_audio"]["hotkey"] or "").strip(),
+            )
         except Exception:
             log.exception("failed to register hotkey %r", combo)
             self.notify(

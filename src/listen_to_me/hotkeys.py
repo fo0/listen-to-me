@@ -7,6 +7,10 @@ Two modes:
             Ctrl+Alt+X shortcut would start or stop a take unnoticed.
 - "hold":   true push-to-talk — on_press fires when the full combo goes down,
             on_release fires as soon as any key of the combo comes back up.
+
+A combo is complete as soon as its own keys are down, whatever else is held.
+With two hotkeys that is ambiguous when one contains the other (Ctrl+Alt+Space
+and Ctrl+Alt+Shift+Space): the larger one wins, see Hotkeys.register.
 """
 
 from __future__ import annotations
@@ -38,6 +42,24 @@ def _modifier_keys(keyboard) -> set:
     }
 
 
+def _chord_keys(combo: str) -> list:
+    """The keys of a combination in the order they are pressed, named the way a
+    listener reports them: the left and right Ctrl/Alt/Shift/Win both arrive as
+    the plain modifier (pynput's canonical()). Raises like HotKey.parse."""
+    from pynput import keyboard
+
+    plain = {}
+    for name in ("ctrl", "alt", "shift", "cmd"):
+        for side in ("_l", "_r"):
+            key = getattr(keyboard.Key, name + side, None)
+            if key is not None:
+                plain[key.value.vk] = getattr(keyboard.Key, name)
+    return [
+        key if getattr(key, "vk", None) is None else plain.get(key.vk, key)
+        for key in keyboard.HotKey.parse(combo)
+    ]
+
+
 class Hotkeys:
     def __init__(self, on_press: Callable[[], None], on_release: Callable[[], None] | None = None):
         self._on_press = on_press
@@ -46,6 +68,13 @@ class Hotkeys:
         self._combo: set = set()
         self._pressed: set = set()
         self._active = False
+        # The keys the other source's larger hotkey adds to this one (empty:
+        # there is none), which of them are down, and whether the press now
+        # running was left to it (see register).
+        self._extra: set = set()
+        self._extra_down: set = set()
+        self._yielded = False
+        self._hold = False
         # Modifier-only toggle: armed while the combo is fully down, spoiled by
         # any other key pressed before every combo key is up again.
         self._armed = self._spoiled = False
@@ -54,22 +83,37 @@ class Hotkeys:
         # pynput listener thread, the debounce Timer thread and stop().
         self._lock = threading.Lock()
 
-    def register(self, combo: str, mode: str = "toggle") -> None:
-        """(Re-)register the global hotkey, e.g. "<ctrl>+<alt>+<space>"."""
+    def register(self, combo: str, mode: str = "toggle", other: str = "") -> None:
+        """(Re-)register the global hotkey, e.g. "<ctrl>+<alt>+<space>".
+
+        `other` is the app's second hotkey, served by its own instance. When it
+        contains this one, pressing it completes both and both sources would
+        answer, so the larger combination wins: this listener stays quiet while
+        the extra keys are down. It decides that from the keys it tracked
+        itself — the other listener runs on a thread of its own, and asking
+        what that one saw would be a race. A smaller combo completed *before*
+        the extra key goes down has fired already; nothing can tell it apart
+        from a press of its own.
+        """
         from pynput import keyboard
 
         self.stop()
         combo_keys = set(keyboard.HotKey.parse(combo))  # parse before locking
-        tap = mode != "hold" and combo_keys <= _modifier_keys(keyboard)
-        if mode == "hold" or tap:
+        extra = (self.extra_keys(other, combo) if other else None) or set()
+        hold = mode == "hold"
+        tap = not hold and combo_keys <= _modifier_keys(keyboard)
+        if hold or tap or extra:
             with self._lock:
-                self._combo = combo_keys
+                self._combo, self._extra, self._hold = combo_keys, extra, hold
                 self._pressed = set()
                 self._active = False
-            self._listener = keyboard.Listener(
-                on_press=self._tap_press if tap else self._handle_press,
-                on_release=self._tap_release if tap else self._handle_release,
-            )
+            if tap:
+                handlers = self._tap_press, self._tap_release
+            elif hold:
+                handlers = self._handle_press, self._handle_release
+            else:
+                handlers = self._chord_press, self._chord_release
+            self._listener = keyboard.Listener(on_press=handlers[0], on_release=handlers[1])
         else:
             self._listener = keyboard.GlobalHotKeys({combo: self._on_press})
         self._listener.start()
@@ -83,26 +127,38 @@ class Hotkeys:
         except Exception:
             return key
 
+    def _larger_down(self) -> bool:
+        """Whether every key the other source's larger hotkey adds is held.
+        Caller holds self._lock."""
+        return bool(self._extra) and self._extra_down == self._extra
+
     def _handle_press(self, key) -> None:
         key = self._canonical(key)
-        if key not in self._combo:
-            return
         fire = False
         with self._lock:
+            if key in self._extra:
+                self._extra_down.add(key)
+            if key not in self._combo:
+                return
             self._pressed.add(key)
             if self._active:
                 self._cancel_release_timer()  # auto-repeat pair — key is still held
             elif self._pressed == self._combo:
+                # A press left to the larger hotkey is still this combo's
+                # press, only a silent one: otherwise the repeats of a held key
+                # would fire it once the extra key is let go first.
                 self._active = True
-                fire = True
+                self._yielded = self._larger_down()
+                fire = not self._yielded
         if fire:
             self._on_press()
 
     def _handle_release(self, key) -> None:
         key = self._canonical(key)
-        if key not in self._combo:
-            return
         with self._lock:
+            self._extra_down.discard(key)
+            if key not in self._combo:
+                return
             self._pressed.discard(key)
             if self._active:
                 self._cancel_release_timer()
@@ -118,25 +174,42 @@ class Hotkeys:
             # past the debounce under load), this was not a genuine release.
             if self._active and self._pressed != self._combo:
                 self._active = False
-                fire = True
+                fire = self._hold and not self._yielded
             self._release_timer = None
         if fire:
             self._on_release()
 
+    # A toggle combo the other source's hotkey contains: tracked like a hold
+    # combo, but without a release event — and without the keys the app itself
+    # sends, which GlobalHotKeys, serving every other toggle combo, ignores too.
+
+    def _chord_press(self, key, injected: bool = False) -> None:
+        if not injected:
+            self._handle_press(key)
+
+    def _chord_release(self, key, injected: bool = False) -> None:
+        if not injected:
+            self._handle_release(key)
+
     def _tap_press(self, key) -> None:
         key = self._canonical(key)
         with self._lock:
+            if key in self._extra:
+                self._extra_down.add(key)
             if key in self._combo:
                 self._pressed.add(key)
+                if self._pressed == self._combo and self._larger_down():
+                    self._spoiled = True  # the larger hotkey's press, not ours
                 self._armed = self._pressed == self._combo and not self._spoiled
             elif self._pressed:  # Ctrl+Alt+X: a shortcut sharing the modifiers
                 self._armed, self._spoiled = False, True
 
     def _tap_release(self, key) -> None:
         key = self._canonical(key)
-        if key not in self._combo:
-            return
         with self._lock:
+            self._extra_down.discard(key)
+            if key not in self._combo:
+                return
             fire, self._armed = self._armed, False
             self._pressed.discard(key)
             if not self._pressed:
@@ -161,8 +234,8 @@ class Hotkeys:
             self._listener = None
         with self._lock:
             self._cancel_release_timer()
-            self._pressed = set()
-            self._active = self._armed = self._spoiled = False
+            self._pressed, self._extra, self._extra_down = set(), set(), set()
+            self._active = self._yielded = self._armed = self._spoiled = False
 
     @staticmethod
     def validate(combo: str) -> bool:
@@ -220,6 +293,18 @@ class Hotkeys:
 
         has_typable = any(typable(key) for key in keys)
         return has_modifier, has_typable
+
+    @staticmethod
+    def extra_keys(chord: str, combo: str) -> set | None:
+        """The keys `chord` adds to `combo`, or None when it does not contain
+        all of them (or either side does not parse). A listener only ever looks
+        for its own keys, so every chord that contains them completes the combo
+        — being equal is just the case with nothing to add."""
+        try:
+            keys, own = set(_chord_keys(chord)), set(_chord_keys(combo))
+        except (ValueError, KeyError):
+            return None
+        return keys - own if own <= keys else None
 
     @staticmethod
     def equal(combo_a: str, combo_b: str) -> bool:

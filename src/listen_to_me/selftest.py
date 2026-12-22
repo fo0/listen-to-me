@@ -8123,6 +8123,256 @@ def _hotkey_modifier_only_toggle():
     assert keys("+ctrl", "+alt", "-alt", "+alt", "-alt", "-ctrl") == 4  # Ctrl held, Alt twice
 
 
+@contextlib.contextmanager
+def _fake_pynput():
+    """pynput.keyboard as far as the hotkeys need it, without a display.
+
+    Yields `send(*events)`: "+shift" presses a key and "-shift" releases it, on
+    every listener started and not stopped, in the order they were started; an
+    "!" in front marks the event as synthesized, which `GlobalHotKeys` ignores
+    and a plain `Listener` cannot tell apart, as in the real library.
+    `send.started` is that list of listeners."""
+    import enum
+    import inspect
+    import types
+
+    class _KeyCode:
+        def __init__(self, vk=None, char=None):
+            self.vk, self.char = vk, char
+
+        @classmethod
+        def from_vk(cls, vk):
+            return cls(vk=vk)
+
+        def __eq__(self, other):
+            return isinstance(other, _KeyCode) and (self.vk, self.char) == (other.vk, other.char)
+
+        def __hash__(self):
+            return hash((self.vk, self.char))
+
+    class _Key(enum.Enum):
+        ctrl, ctrl_l, ctrl_r = _KeyCode(0x11), _KeyCode(0xA2), _KeyCode(0xA3)
+        alt, alt_l, alt_r = _KeyCode(0x12), _KeyCode(0xA4), _KeyCode(0xA5)
+        shift, shift_r = _KeyCode(0xA0), _KeyCode(0xA1)
+        space, f8, f9 = _KeyCode(0x20), _KeyCode(0x77), _KeyCode(0x78)
+
+    def parse(combo):
+        # Like pynput: a plain modifier stays a Key, every other named key is
+        # its virtual-key code, a character is a char-only KeyCode.
+        keys = []
+        for token in combo.split("+"):
+            if len(token) == 1:
+                keys.append(_KeyCode(char=token))
+            elif token[:1] == "<" and token[1:-1] in _Key.__members__:
+                key = _Key[token[1:-1]]
+                keys.append(key if key in (_Key.ctrl, _Key.alt, _Key.shift) else key.value)
+            else:
+                raise ValueError(token)
+        return keys
+
+    class _Listener:
+        def __init__(self, on_press, on_release):
+            self.callbacks = {"+": on_press, "-": on_release}
+
+        def start(self):
+            send.started.append(self)
+
+        def stop(self):
+            if self in send.started:
+                send.started.remove(self)
+
+        def canonical(self, key):
+            if not isinstance(key, _Key):
+                return key
+            plain = key.name.split("_")[0]
+            return _Key[plain] if plain in ("ctrl", "alt", "shift") else key.value
+
+        def deliver(self, kind, key, injected):
+            handler = self.callbacks[kind]
+            handler(*(key, injected)[: len(inspect.signature(handler).parameters)])
+
+    class _GlobalHotKeys(_Listener):
+        def __init__(self, hotkeys):
+            ((combo, self.fire),) = hotkeys.items()
+            self.keys, self.down = set(parse(combo)), set()
+
+        def deliver(self, kind, key, injected):
+            key = self.canonical(key)
+            if injected or key not in self.keys:
+                return
+            fresh = kind == "+" and key not in self.down
+            (self.down.add if kind == "+" else self.down.discard)(key)
+            if fresh and self.down == self.keys:
+                self.fire()
+
+    def send(*events):
+        for event in events:
+            injected = event.startswith("!")
+            kind, name = event.lstrip("!")[0], event.lstrip("!")[1:]
+            key = _Key[name] if name in _Key.__members__ else _KeyCode(char=name)
+            for listener in list(send.started):
+                listener.deliver(kind, key, injected)
+
+    send.started = []
+    keyboard = types.ModuleType("pynput.keyboard")
+    keyboard.Key, keyboard.KeyCode = _Key, _KeyCode
+    keyboard.HotKey = types.SimpleNamespace(parse=parse)
+    keyboard.Listener, keyboard.GlobalHotKeys = _Listener, _GlobalHotKeys
+    pynput = types.ModuleType("pynput")
+    pynput.keyboard = keyboard
+    saved = {name: sys.modules.get(name) for name in ("pynput", "pynput.keyboard")}
+    sys.modules["pynput"], sys.modules["pynput.keyboard"] = pynput, keyboard
+    try:
+        yield send
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+def _larger_hotkey_wins():
+    """Of two recording hotkeys, the one that contains the other gets the press
+    alone (B3). A combo counts as pressed as soon as its keys are down, so
+    Ctrl+Alt+Shift+Space for system audio, the example in the app's own
+    tooltip, also completed the default Ctrl+Alt+Space and both sources
+    answered. Each listener runs on its own thread and may see a key first, so
+    every case runs with either one served first."""
+    import threading
+    import types
+
+    from listen_to_me import hotkeys
+    from listen_to_me.app import SOURCE_MIC, SOURCE_SYSTEM, STATE_IDLE, App
+
+    class _Timer:
+        """The release debounce, run by hand: a pair of auto-repeat events must
+        not depend on how fast this machine is."""
+
+        pending: list = []
+
+        def __init__(self, _delay, work):
+            self.work = work
+
+        def start(self):
+            self.pending.append(self)
+
+        def cancel(self):
+            if self in self.pending:
+                self.pending.remove(self)
+
+    def settle():
+        while _Timer.pending:
+            _Timer.pending.pop(0).work()
+
+    class _App:
+        """Just the parts App._register_hotkey touches."""
+
+        hotkey_paused, state = False, STATE_IDLE
+        _hotkey_clash_notified = None
+        _register_hotkey = App._register_hotkey
+
+        def __init__(self, mic, system):
+            self.cfg = {
+                "hotkey": mic[0],
+                "hotkey_mode": mic[1],
+                "system_audio": {"hotkey": system[0], "hotkey_mode": system[1]},
+            }
+            self.fired: list = []
+            self.hotkeys, self.system_hotkeys = (
+                hotkeys.Hotkeys(
+                    lambda source=source: self.fired.append(source),
+                    lambda source=source: self.fired.append(f"{source} released"),
+                )
+                for source in (SOURCE_MIC, SOURCE_SYSTEM)
+            )
+
+        def notify(self, message, force=False):
+            raise AssertionError(message)
+
+    small, large = "<ctrl>+<alt>+<space>", "<ctrl>+<alt>+<shift>+<space>"
+    down, up = ("+ctrl_l", "+alt_l", "+shift_r", "+space"), ("-space", "-shift_r", "-alt_l", "-ctrl_l")
+    real = hotkeys.threading
+    hotkeys.threading = types.SimpleNamespace(Timer=_Timer, Lock=threading.Lock)
+    try:
+        with _fake_pynput() as send:
+            def run(app, *events):
+                """What fired for `events`, with a debounce passing after them."""
+                app.fired.clear()
+                send(*events)
+                settle()
+                return list(app.fired)
+
+            def pairs(one, other):
+                """An App for both owners of the two combos, the listeners
+                served in either order, with the names of their sources."""
+                for mic, system, names in (
+                    (one, other, (SOURCE_MIC, SOURCE_SYSTEM)),
+                    (other, one, (SOURCE_SYSTEM, SOURCE_MIC)),
+                ):
+                    for reverse in (False, True):
+                        app = _App(mic, system)
+                        app._register_hotkey()
+                        assert len(send.started) == 2, send.started
+                        if reverse:
+                            send.started.reverse()
+                        yield app, *names
+                        app.hotkeys.stop()
+                        app.system_hotkeys.stop()
+
+            for small_mode in ("toggle", "hold"):
+                for large_mode in ("toggle", "hold"):
+                    for app, less, more in pairs((small, small_mode), (large, large_mode)):
+                        case = small_mode, large_mode, less
+                        held = [f"{more} released"] if large_mode == "hold" else []
+                        assert run(app, *down) == [more], (case, app.fired)
+                        # Shift let go first while Space repeats, the way
+                        # Windows (presses only) and X11 (pairs) report it.
+                        repeats = "+space", "-space", "+space"
+                        assert run(app, "-shift_r", *repeats) == [], (case, app.fired)
+                        assert run(app, "-space", "-alt_l", "-ctrl_l") == held, (case, app.fired)
+                        # The smaller one on its own still works, the next time
+                        # and with the other modifiers still down.
+                        released = [f"{less} released"] if small_mode == "hold" else []
+                        assert run(app, "+ctrl_r", "+alt_l", "+space") == [less], (case, app.fired)
+                        assert run(app, "-space") == released, (case, app.fired)
+                        assert run(app, "+shift_r", "+space") == [more], (case, app.fired)
+                        assert run(app, "-space", "-shift_r") == held, (case, app.fired)
+                        assert run(app, "+space") == [less], (case, app.fired)
+                        assert run(app, "-space", "-alt_l", "-ctrl_r") == released
+                        # Completed before the extra key: it has fired already.
+                        assert run(app, *("+ctrl_l", "+alt_l", "+space", "+shift_r"))[0] == less
+                        run(app, *up)
+                        # The keys the app sends itself (a mute keybind) never
+                        # counted for a toggle combo and still do not.
+                        if small_mode == "toggle":
+                            sent = [f"!{event}" for event in ("+ctrl", "+alt", "+space")]
+                            assert less not in run(app, *sent), (case, app.fired)
+                            run(app, "!-space", "!-alt", "!-ctrl")
+
+            # One key and the same key with a modifier.
+            for app, less, more in pairs(("<f9>", "toggle"), ("<ctrl>+<f9>", "toggle")):
+                assert run(app, "+ctrl_l", "+f9") == [more], app.fired
+                assert run(app, "-ctrl_l", "-f9", "+f9") == [], "a repeat of the held F9 fired"
+                assert run(app, "-f9") == [] and run(app, "+f9", "-f9") == [less], app.fired
+
+            # Modifiers only: the smaller one fires on its release, whether the
+            # extra modifier went down first or last.
+            for large_mode in ("toggle", "hold"):
+                combos = ("<ctrl>+<alt>", "toggle"), ("<ctrl>+<alt>+<shift>", large_mode)
+                for app, less, more in pairs(*combos):
+                    for order in (("+shift", "+ctrl", "+alt"), ("+ctrl", "+alt", "+shift")):
+                        fired = run(app, *order, "-shift", "+alt", "-alt", "-ctrl")
+                        assert less not in fired and fired[0] == more, (large_mode, order, fired)
+                    assert run(app, "+ctrl", "+alt", "-alt", "-ctrl") == [less], app.fired
+
+            # Two hotkeys that only share keys do not affect each other.
+            for app, less, more in pairs((small, "toggle"), ("<ctrl>+<shift>+m", "toggle")):
+                assert run(app, *down, *up) == [less], app.fired
+    finally:
+        hotkeys.threading = real
+
+
 def _live_typing_logic():
     """The live-typing agreement policy commits only segments that two
     consecutive passes agree on (and that end before the tail guard), text is
@@ -12855,7 +13105,7 @@ class _StubHotkeys:
         self.running = True
         self.combo: str | None = None
 
-    def register(self, combo, mode="toggle"):
+    def register(self, combo, mode="toggle", other=""):
         self.combo, self.mode = combo, mode
         self.running = True
 
@@ -23833,6 +24083,7 @@ _LIGHT_CHECKS = [
     ("recorder events carry their take", _recorder_events_carry_their_take),
     ("a modifier-only toggle hotkey fires on a clean release",
      _hotkey_modifier_only_toggle),
+    ("the larger of two hotkeys wins", _larger_hotkey_wins),
     ("hotkeys route to their own source", _hotkeys_route_to_their_own_source),
     ("an unknown source is logged, not answered silently",
      _an_unknown_source_is_logged_not_answered_silently),

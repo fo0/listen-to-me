@@ -2352,7 +2352,7 @@ class SettingsWindow(QDialog):
             "Leave it EMPTY to switch this source off — nothing is registered then. "
             "pynput format, e.g. <ctrl>+<alt>+<shift>+<space>. Easiest: click “Change…” "
             "and press the keys. It must differ from the microphone hotkey on the "
-            "General page."
+            "General page; when one of the two contains the other, the larger one wins."
         )
         self.sys_hotkey_edit.setAccessibleName("System audio hotkey")
         # Empty is this feature's off switch and its shipped default, so the

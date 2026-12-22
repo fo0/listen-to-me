@@ -22,6 +22,12 @@ recording without giving up a key combination for it. Once a hotkey is set, the
 Home page shows a second row of key caps, and every message about a running
 take names which of the two sources it is about.
 
+The combination must differ from the dictation hotkey, but it may contain it:
+with `Ctrl+Alt+Space` for dictation and `Ctrl+Alt+Shift+Space` for system audio
+**the larger combination wins** and only system audio starts. Press the extra
+key (here `Shift`) before the last one: a combination that is already complete
+has started its own recording by the time another key joins it.
+
 ## The recording device — what it takes per platform
 
 The app records from an ordinary **input** device that carries the computer's
