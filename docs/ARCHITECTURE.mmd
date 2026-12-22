@@ -36,6 +36,7 @@ flowchart TD
         Recorder("Recorder — sounddevice (microphone or loopback input)"):::backend
         PortAudio("portaudio — which PortAudio answers: bundle dir onto PATH, then probe what loaded"):::infra
         SysAudio("system_audio — rank/resolve the loopback device, refuse the take when there is none"):::backend
+        Devices("device_picks / device_scan / winmm — which listed device a stored pick is, listing them anew"):::infra
         Resample("Resampler — native format → 16 kHz mono, in the capture callback"):::backend
         Transcriber("Transcriber — faster-whisper"):::backend
         TranscriberOV("OpenVinoTranscriber — OpenVINO GenAI (Intel GPU/NPU)"):::backend
@@ -102,6 +103,9 @@ flowchart TD
 
     App -->|"start/stop (microphone take)"| Recorder
     App -->|"system-audio take: which device?"| SysAudio
+    App -->|"before a take: devices changed? where is the picked one now?"| Devices
+    SysAudio -->|"the picked device, by name"| Devices
+    Settings -->|"Refresh: list the devices anew"| Devices
     SysAudio -->|"loopback input index"| Recorder
     SysAudio -->|"no candidate → refuse: (None, the platform fix)"| App
     App -->|"post notify (the refusal, forced)"| Events
@@ -212,6 +216,7 @@ flowchart TD
     click Help "src/listen_to_me/help_content.py"
     click Recorder "src/listen_to_me/audio.py"
     click SysAudio "src/listen_to_me/system_audio.py"
+    click Devices "src/listen_to_me/device_picks.py"
     click Resample "src/listen_to_me/resample.py"
     click PortAudio "src/listen_to_me/portaudio.py"
     click Fillers "src/listen_to_me/fillers.py"
