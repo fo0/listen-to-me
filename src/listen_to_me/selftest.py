@@ -273,11 +273,13 @@ def _model_folder_expands_the_home_directory():
     typed into Settings and stored by an older version alike; it became a
     folder named `~` where the app was started from. Every reader gets the
     expanded path: the config is what both engines are built from. A path that
-    is not a full one is refused, before anything is created."""
+    is not a full one is refused, before anything is created — by Save, and by
+    the two buttons that download with the unsaved value. The folder shown for
+    an empty field expands the hub's variables like the hub does."""
     import json
 
     from listen_to_me import settings_ui
-    from listen_to_me.config import Config
+    from listen_to_me.config import Config, default_model_dir
     from listen_to_me.engine_fallback import FallbackConfig
 
     class _FakeCriticalBox:
@@ -289,7 +291,8 @@ def _model_folder_expands_the_home_directory():
             cls.shown.append(args[-1])
 
     real_box, real_cwd = settings_ui.QMessageBox, os.getcwd()
-    real_home = {name: os.environ.get(name) for name in ("HOME", "USERPROFILE")}
+    hub_names = ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME")
+    real_home = {name: os.environ.get(name) for name in ("HOME", "USERPROFILE", *hub_names)}
     app = _ensure_qapp()
     with _fake_pynput(), tempfile.TemporaryDirectory() as tmp:
         home, start = Path(tmp) / "home", Path(tmp) / "start"
@@ -305,6 +308,15 @@ def _model_folder_expands_the_home_directory():
             cfg = Config(path=stored)
             assert Path(cfg["model_dir"]) == home / "old", cfg["model_dir"]
             assert FallbackConfig(cfg)["model_dir"] == cfg["model_dir"]
+
+            for name, below in zip(hub_names, ("", "", "hub")):
+                for unset in hub_names:
+                    os.environ.pop(unset, None)
+                for value in ("~/hf", "$HOME/hf"):
+                    os.environ[name] = value
+                    shown = default_model_dir()
+                    assert shown == home / "hf" / below, (name, value, shown)
+            os.environ.pop("HF_HOME")
 
             window = settings_ui.SettingsWindow(_StubApp(Path(tmp)))
             notes: list[str] = []
@@ -322,6 +334,12 @@ def _model_folder_expands_the_home_directory():
                 assert typed in said and "not a full path" in said, said
                 window._open_model_dir()
                 assert "not a full path" in notes[-1], notes
+                for start_job in (window._download_model, window._test_transcription):
+                    window._set_diag_status("")
+                    start_job()
+                    said = window.diag_status.text()
+                    assert not window._diag_busy, (typed, start_job.__name__)
+                    assert typed in said and "not a full path" in said, (start_job.__name__, said)
             assert not list(start.iterdir()), list(start.iterdir())
             window.model_dir_edit.setText("")
             assert window._collect()["model_dir"] is None

@@ -483,13 +483,18 @@ def open_path(path: str | os.PathLike[str]) -> bool:
 
 def default_model_dir() -> Path:
     """The Hugging Face hub cache faster-whisper downloads models into
-    when no custom model folder is configured (mirrors huggingface_hub)."""
+    when no custom model folder is configured (mirrors huggingface_hub, which
+    expands ``~`` and variables in both of its own)."""
+
+    def expanded(value: str) -> Path:
+        return Path(os.path.expandvars(os.path.expanduser(value)))
+
     hub_cache = os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE")
     if hub_cache:
-        return Path(hub_cache)
+        return expanded(hub_cache)
     hf_home = os.environ.get("HF_HOME")
     if hf_home:
-        return Path(hf_home) / "hub"
+        return expanded(hf_home) / "hub"
     return Path.home() / ".cache" / "huggingface" / "hub"
 
 

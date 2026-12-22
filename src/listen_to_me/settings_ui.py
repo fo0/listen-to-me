@@ -4103,6 +4103,18 @@ class SettingsWindow(QDialog):
             raise OSError("It is not a full path.")
         path.mkdir(parents=True, exist_ok=True)
 
+    def _model_folder_refused(self) -> bool:
+        """True, with the reason in the diagnostics status, when the typed
+        model folder is one Save refuses: a download must not fill it first."""
+        folder = self._model_folder()
+        try:
+            if folder:
+                self._create_model_folder(folder)
+        except OSError as exc:
+            self._set_diag_status(f"The model folder {folder} cannot be used: {exc}", error=True)
+            return True
+        return False
+
     def _open_model_dir(self) -> None:
         typed = self._model_folder()
         path = typed or default_model_dir()
@@ -4913,7 +4925,7 @@ class SettingsWindow(QDialog):
         self._set_diag_status(message)
 
     def _download_model(self) -> None:
-        if self._diag_busy:
+        if self._diag_busy or self._model_folder_refused():
             return
         snapshot = self._diag_snapshot()
         gen, _cancel = self._begin_diag("model")
@@ -5024,6 +5036,8 @@ class SettingsWindow(QDialog):
             return
         if self._app_busy():
             self._set_diag_status("Finish the current recording first, then run the test.")
+            return
+        if self._model_folder_refused():
             return
         device, reason = self._testable_microphone()
         if reason is not None:
