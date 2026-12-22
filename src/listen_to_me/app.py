@@ -510,6 +510,14 @@ def _hotkeys_borrowed(app) -> bool:
         return False
 
 
+def _guarded_hotkeys(app) -> tuple[str, str, str]:
+    """The combinations that must not operate the app's own windows: both saved
+    hotkeys, paused or not, and the one "Test hotkey" in the settings window
+    listens for, which may not be saved yet."""
+    tested = getattr(app._settings_window, "tested_hotkey", "")
+    return app.cfg["hotkey"], app.cfg["system_audio"]["hotkey"], tested
+
+
 def _register_system_hotkey(app, mic_combo: str) -> None:
     """(Re-)register the hotkey of the second recording source (#191).
 
@@ -1525,9 +1533,7 @@ class App:
         self._watch_focus()
         # Our own windows get the keys of a hotkey as well; no control may act
         # on them. Read per key press, so a changed combination needs no word.
-        self._hotkey_guard = HotkeyGuard(
-            self.qapp, lambda: (self.cfg["hotkey"], self.cfg["system_audio"]["hotkey"])
-        )
+        self._hotkey_guard = HotkeyGuard(self.qapp, lambda: _guarded_hotkeys(self))
         apply_theme(self.qapp)
 
         self.tray.start()

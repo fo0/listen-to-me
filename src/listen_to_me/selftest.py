@@ -26973,6 +26973,92 @@ def _own_hotkey_operates_no_control():
         _delete_now(app, guard)
 
 
+def _tested_hotkey_operates_no_control():
+    """"Test hotkey" listens for the combination in the field, saved or not,
+    and its keys do nothing else (#534): the Space of an unsaved
+    Ctrl+Shift+Space chose the option Qt had moved the focus to, or, when the
+    listener reported it first, pressed "Test hotkey" once more and the result
+    was gone."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+
+    from listen_to_me import settings_ui
+    from listen_to_me.app import _guarded_hotkeys
+    from listen_to_me.hotkey_guard import HotkeyGuard
+    from listen_to_me.theme import apply_theme
+
+    class _SilentHotkeys(settings_ui.Hotkeys):
+        # No pynput in the smoke job: validate and the listener are stubs.
+        validate = staticmethod(lambda combo: True)
+
+        def register(self, combo, mode="toggle"):
+            pass
+
+        def stop(self):
+            pass
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    chord = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+
+    def space(kind, modifiers=chord):
+        event = QKeyEvent(kind, Qt.Key.Key_Space, modifiers, 0, 0, 0, " ")
+        QApplication.sendEvent(window.windowHandle(), event)
+
+    def settle():
+        for _ in range(5):
+            app.processEvents()
+
+    real = settings_ui.Hotkeys, settings_ui._HOTKEY_TEST_LINGER_MS
+    settings_ui.Hotkeys = _SilentHotkeys
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub._settings_window = None
+        assert _guarded_hotkeys(stub) == ("<ctrl>+<alt>+<space>", "", "")
+        window = stub._settings_window = settings_ui.SettingsWindow(stub)
+        guard = HotkeyGuard(app, lambda: _guarded_hotkeys(stub))
+        try:
+            window._show_page("General")
+            window.hotkey_edit.setText("<ctrl>+<shift>+<space>")
+            window.rb_type.setChecked(True)
+            window.show()
+            window.activateWindow()
+            window.hotkey_test_button.setFocus()
+            settle()
+            space(QEvent.Type.KeyPress, Qt.KeyboardModifier.NoModifier)
+            space(QEvent.Type.KeyRelease, Qt.KeyboardModifier.NoModifier)
+            assert window._hotkey_test is not None, "Space alone does not start the test"
+
+            # The key arrives while the test runs, the focus on an option.
+            window.rb_paste.setFocus()
+            space(QEvent.Type.KeyPress)
+            space(QEvent.Type.KeyRelease)
+            assert window.rb_type.isChecked(), "the tested hotkey changed a setting"
+
+            # The listener was faster: the test is over, its button focused.
+            window._on_hotkey_detected()
+            window.hotkey_test_button.setFocus()
+            space(QEvent.Type.KeyPress)
+            space(QEvent.Type.KeyRelease)
+            assert window._hotkey_test is None, "the tested hotkey started the test again"
+            assert "works" in window.hotkey_test_status.text(), window.hotkey_test_status.text()
+
+            # Not for longer than that, unless another test has begun.
+            settings_ui._HOTKEY_TEST_LINGER_MS = 0
+            window._finish_hotkey_test("")
+            window._test_hotkey()
+            settle()
+            assert _guarded_hotkeys(stub)[2] == "<ctrl>+<shift>+<space>", "the new test's is gone"
+            window._finish_hotkey_test("")
+            settle()
+            assert _guarded_hotkeys(stub)[2] == "", "a former test still swallows its keys"
+        finally:
+            settings_ui.Hotkeys, settings_ui._HOTKEY_TEST_LINGER_MS = real
+            _delete_now(app, guard)
+            _delete_now(app, window)
+
+
 def _settings_search_popup_and_disambiguation():
     """SettingsSearch widens its completer popup to >= 400 px and disambiguates
     duplicate labels on the same page so neither Audio max-length setting is
@@ -28322,6 +28408,7 @@ _LIGHT_CHECKS = [
     ("bundled changelog parser", _bundled_changelog_parser),
     ("info button and hotkey capture dialog", _info_button_and_hotkey_dialog),
     ("own hotkey operates no control", _own_hotkey_operates_no_control),
+    ("tested hotkey operates no control", _tested_hotkey_operates_no_control),
     ("settings search popup and duplicate disambiguation",
      _settings_search_popup_and_disambiguation),
     ("home what's new and persistent update state",

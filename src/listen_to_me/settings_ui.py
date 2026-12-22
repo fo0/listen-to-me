@@ -253,6 +253,9 @@ class _DiagSignals(QObject):
 
 # How long the hotkey test waits for the combination before giving up.
 _HOTKEY_TEST_TIMEOUT_MS = 10_000
+# How long the tested combination stays off the window's controls once the test
+# is over: the listener may report it before Qt delivers its keys.
+_HOTKEY_TEST_LINGER_MS = 1000
 
 # Status line under the Engine page's model/transcription test buttons while
 # nothing runs — restored whenever a "please wait" note is cleared.
@@ -605,6 +608,9 @@ class SettingsWindow(QDialog):
         # explicit choice (see _refresh_runtime_status).
         self._diag_last_snapshot: dict | None = None
         self._hotkey_test: Hotkeys | None = None
+        # The combination it listens for, which need not be saved: App keeps
+        # its keys away from the controls here (hotkey_guard.HotkeyGuard).
+        self.tested_hotkey = ""
         # Bumped on every test start so a stale timeout timer from an earlier
         # (already finished) test can't cancel a later one.
         self._hotkey_test_gen = 0
@@ -5160,7 +5166,7 @@ class SettingsWindow(QDialog):
             self.app._register_hotkey()
             self._set_hotkey_test_status(f"Could not listen for the hotkey: {exc}", error=True)
             return
-        self._hotkey_test = test
+        self._hotkey_test, self.tested_hotkey = test, combo
         self._hotkey_test_gen += 1
         generation = self._hotkey_test_gen
         # No Cancel to take the focus: disabling the pressed button lets Qt
@@ -5202,6 +5208,10 @@ class SettingsWindow(QDialog):
                 test.stop()
             except Exception:
                 log.debug("error stopping the test hotkey listener", exc_info=True)
+        generation = self._hotkey_test_gen
+        QTimer.singleShot(
+            _HOTKEY_TEST_LINGER_MS, lambda: self._forget_tested_hotkey(generation)
+        )
         if not self._hotkey_paused:
             # Still paused = a recording diagnostic is running and owns the
             # listener; it re-registers when it ends.
@@ -5212,6 +5222,10 @@ class SettingsWindow(QDialog):
         if refocus is not None and self.window().focusWidget() is refocus[1]:
             refocus[0].setFocus(Qt.FocusReason.OtherFocusReason)
         self._set_hotkey_test_status(message, error=error, success=success)
+
+    def _forget_tested_hotkey(self, generation: int) -> None:
+        if generation == self._hotkey_test_gen:  # no other test since
+            self.tested_hotkey = ""
 
     def _set_hotkey_test_status(
         self, text: str, *, error: bool = False, success: bool = False
