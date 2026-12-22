@@ -4631,6 +4631,83 @@ def _echo_check_asks_the_engine_that_ran():
             assert take(cfg, "parakeet", "faster-whisper", retry=retry) == ["inserted"], retry
 
 
+def _take_keeps_its_engine_through_a_save():
+    """A take whose engine a save replaces while it runs (#534): it stays on
+    the one it started on while that has its model — transcription, the unload
+    before the second attempt, and the failure handed to the VRAM fallback.
+    Once the model is gone it moves to the new engine: the old one reads the
+    same live config and would load the new engine's model into itself."""
+    import types
+
+    from listen_to_me.app import App
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.config import Config
+
+    def run(cfg, *, swap_in, unload="unloaded", fails=True):
+        """One take on the engine "old", replaced by "new" in the step
+        `swap_in`; returns every call in order and what became of the text."""
+        calls: list[tuple] = []
+        stub = types.SimpleNamespace(cfg=cfg, post=lambda *a: None, progress=lambda *a: None)
+        stub.notify = lambda message, force=False: None
+        stub._beep = lambda cue: None
+        stub._insert_transcript = lambda text: calls.append(("inserted", text))
+
+        class _Engine:
+            backend, loaded = "faster-whisper", False
+
+            def __init__(self, name):
+                self.name = name
+
+            def step(self, what):
+                calls.append((self.name, what))
+                if self.name == "old" and what == swap_in:
+                    stub.transcriber = new
+
+            def ensure_loaded(self, notify=None, progress=None):
+                if not self.loaded:
+                    self.step("load")
+                    # As the real ones: what was loaded is the model of before
+                    # a save that came during the load.
+                    self.loaded = stub.transcriber is self
+
+            def transcribe(self, audio, notify=None, progress=None):
+                self.step("transcribe")
+                if fails:
+                    raise RuntimeError("a hiccup")
+                return f"from {self.name}"
+
+            def unload(self):
+                self.step("unload")
+                self.loaded = self.loaded and unload == "busy"
+                return unload
+
+        stub.transcriber, new = _Engine("old"), _Engine("new")
+        stub.engine_fallback = types.SimpleNamespace(
+            take_failed=lambda exc, transcriber: calls.append((transcriber.name, "blamed"))
+        )
+        App._process(stub, [0.0] * (2 * SAMPLE_RATE), None, SOURCE_MIC)
+        return calls
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Config(path=Path(tmp) / "config.json")
+        cfg["history_enabled"], cfg["transcription_auto_retry"] = False, True
+        # Between two failing attempts, the model still held: the old one.
+        assert run(cfg, swap_in="transcribe", unload="busy") == [
+            ("old", "load"), ("old", "transcribe"), ("old", "unload"),
+            ("old", "transcribe"), ("old", "blamed"),
+        ]
+        # The same with the model unloaded: the second attempt is the new one's.
+        assert run(cfg, swap_in="transcribe") == [
+            ("old", "load"), ("old", "transcribe"), ("old", "unload"),
+            ("new", "load"), ("new", "transcribe"), ("new", "blamed"),
+        ]
+        # During the first load, which took the model of before the save.
+        assert run(cfg, swap_in="load", fails=False) == [
+            ("old", "load"), ("new", "load"), ("new", "transcribe"), ("inserted", "from new"),
+        ]
+
+
 def _assistant_failure_is_actionable():
     """A failing assistant interrupts a real dictation, so its notification has
     to say what to do — not print the `requests` transport chain. The app's own
@@ -26082,6 +26159,7 @@ _LIGHT_CHECKS = [
     ("filler take inserts nothing", _filler_take_inserts_nothing),
     ("implausible take inserts nothing", _implausible_take_inserts_nothing),
     ("echo check asks the engine that ran", _echo_check_asks_the_engine_that_ran),
+    ("take keeps its engine through a save", _take_keeps_its_engine_through_a_save),
     ("withheld transcript is not inserted", _withheld_transcript_is_not_inserted),
     ("failed take is kept and retried", _failed_take_is_kept_and_retried),
     ("notifications lead to the place they name", _notifications_lead_to_the_place_they_name),

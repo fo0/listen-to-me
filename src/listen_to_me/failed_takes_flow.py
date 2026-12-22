@@ -172,11 +172,32 @@ def note_stored(app, take: KeptTake, stored: bool) -> None:
     app.unstored_since = time.time() if take.time is None else take.time
 
 
-def transcribe(app, transcriber, audio, *, auto_retry: bool) -> str:
+class TakeEngine:
+    """The transcriber of one take, whatever a save puts at `app.transcriber`
+    while it runs — so also the one a failure or an echo is blamed on.
+
+    Unless its model is not loaded any more for what the config says now: the
+    replaced transcriber reads the same live config, so loading it again would
+    fetch the *new* engine's model into the old engine (#534). The take has
+    nothing left to lose there and moves to the new one."""
+
+    def __init__(self, app):
+        self._app = app
+        self.transcriber = app.transcriber
+
+    def current(self):
+        """The transcriber to use for the next step."""
+        latest = self._app.transcriber
+        # getattr: `App._process` runs on stubs that load nothing.
+        if latest is not self.transcriber and not getattr(self.transcriber, "loaded", False):
+            self.transcriber = latest
+        return self.transcriber
+
+
+def transcribe(app, engine: TakeEngine, audio, *, auto_retry: bool) -> str:
     """Load the model and transcribe `audio` — and, with `auto_retry` and the
     "transcription_auto_retry" setting on, once more after a failure (#506).
-    `transcriber` is the engine the take started on: a save can replace
-    `app.transcriber` while it runs.
+    `engine` afterwards names the transcriber that produced the text or failed.
 
     Between the two attempts the model is unloaded, so the second one starts
     from a fresh load: a session that went bad is what one more attempt can
@@ -193,7 +214,12 @@ def transcribe(app, transcriber, audio, *, auto_retry: bool) -> str:
     """
 
     def attempt() -> str:
-        transcriber.ensure_loaded(notify=app.notify, progress=app.progress)
+        transcriber = None
+        # Asked again after each load: a first download takes minutes, time
+        # enough for a save that replaces the engine under it.
+        while engine.current() is not transcriber:
+            transcriber = engine.transcriber
+            transcriber.ensure_loaded(notify=app.notify, progress=app.progress)
         return transcriber.transcribe(audio, notify=app.notify, progress=app.progress)
 
     try:
@@ -207,7 +233,7 @@ def transcribe(app, transcriber, audio, *, auto_retry: bool) -> str:
             raise
         log.warning("transcription failed (%s) — trying once more", _error_of(exc), exc_info=True)
     try:
-        unload = getattr(transcriber, "unload", None)
+        unload = getattr(engine.transcriber, "unload", None)
         if unload is not None:
             log.info("model before the second attempt: %s", unload())
     except Exception:

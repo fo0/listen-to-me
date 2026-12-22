@@ -60,6 +60,7 @@ from .failed_takes_flow import (
     MIN_TAKE_SECONDS,
     PURGE_INTERVAL_S,
     KeptTake,
+    TakeEngine,
     add_to_history,
     emptied_by_rules,
     end_retry,
@@ -2329,9 +2330,7 @@ class App:
         # diagnosed from everything the microphone delivered, not from
         # whatever tail was left over — and it is what is kept for a retry.
         captured = audio
-        # The engine that transcribes this take, whatever a save swaps in
-        # while it runs — and so the one the checks below ask about.
-        transcriber = self.transcriber
+        engine = TakeEngine(self)  # the one the checks below ask about, too
         # This take's recording in the store, "pending" until one of the ways
         # out below settles it. Outside the try, so the failure path can
         # always read it; it never raises (and never costs the take).
@@ -2364,9 +2363,9 @@ class App:
                 # Once more by itself after a failure, for a fresh take
                 # ("transcription_auto_retry"); a manual retry runs once.
                 try:
-                    text = transcribe(self, transcriber, audio, auto_retry=retry is None)
+                    text = transcribe(self, engine, audio, auto_retry=retry is None)
                 except Exception as exc:
-                    _fallback_take_failed(self, exc, transcriber)
+                    _fallback_take_failed(self, exc, engine.transcriber)
                     raise
             full_text = f"{prefix} {text}" if prefix and text else (prefix or text)
             if not full_text:
@@ -2441,14 +2440,14 @@ class App:
                 # Asked of the engine that ran, not of the config, which names
                 # the main engine also while the VRAM fallback transcribes
                 # (#534). getattr: `_process` runs on stubs without the name.
-                backend = getattr(transcriber, "backend", self.cfg["backend"])
+                backend = getattr(engine.transcriber, "backend", self.cfg["backend"])
                 whisper = backend in ("faster-whisper", "openvino")
                 prompt = self.cfg["initial_prompt"] if whisper else ""
                 # What the decode actually read, where the backend says: the
                 # OpenVINO one gives a take under 3 s of (trimmed) audio no
                 # prompt at all, and a prompt nobody gave cannot be echoed —
                 # "Kubernetes, Docker, Helm." is then just those three words.
-                prompt = getattr(transcriber, "last_prompt", prompt)
+                prompt = getattr(engine.transcriber, "last_prompt", prompt)
                 # The length rule only for the microphone: nobody speaks 30
                 # characters a second, but a recording played at 2× does. The
                 # loop and echo rules hold for both sources.
