@@ -9140,7 +9140,9 @@ def _compute_type_resolution():
     """"auto" for device/compute type resolves against what CTranslate2
     reports — int8 on the CPU (never the float32 that "default" widened the
     float16 presets to), float16 on a GPU that supports it — and every probe
-    failure falls back to CTranslate2's own resolution instead of raising.
+    failure falls back to CTranslate2's own resolution instead of raising. A
+    GPU-only type on the CPU counts as "auto" (#534): CTranslate2 refuses it
+    there, which failed every take under "Device = CPU" or with no GPU found.
     Uses a fake ctranslate2 module so the check needs no GPU and no real
     install."""
     import sys
@@ -9162,6 +9164,9 @@ def _compute_type_resolution():
         assert resolve_runtime("cpu", "auto") == ("cpu", "int8")
         assert resolve_runtime("cpu", "float32") == ("cpu", "float32")  # explicit wins
         assert resolve_runtime("cuda", "float16") == ("cuda", "float16")  # not probed
+        for gpu_only in ("float16", "int8_float16"):
+            assert resolve_runtime("cpu", gpu_only) == ("cpu", "int8"), gpu_only
+            assert resolve_runtime("auto", gpu_only) == ("cpu", "int8"), gpu_only  # no GPU
         # A CPU without int8 support gets float32, never a type it lacks.
         sys.modules["ctranslate2"] = fake(0, cpu=["float32", "int16"])
         assert resolve_runtime("auto", "auto") == ("cpu", "float32")
@@ -9172,6 +9177,8 @@ def _compute_type_resolution():
         )
         assert resolve_runtime("auto", "auto") == ("cuda", "float16")
         assert resolve_runtime("cpu", "auto") == ("cpu", "int8")  # forced CPU keeps int8
+        assert resolve_runtime("cpu", "float16") == ("cpu", "int8")  # a GPU not in use
+        assert resolve_runtime("auto", "int8_float16") == ("cuda", "int8_float16")
         sys.modules["ctranslate2"] = fake(1, cuda=["float32", "int8"], **cpu_only)
         assert resolve_runtime("auto", "auto") == ("cuda", "int8")
 

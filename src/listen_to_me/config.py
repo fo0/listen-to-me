@@ -107,7 +107,8 @@ DEFAULTS: dict = {
     # "auto" = int8 on the CPU, float16 on a GPU that supports it — resolved
     # against the installed CTranslate2 (transcriber.resolve_runtime), never
     # CTranslate2's "default", which runs the float16 presets as float32 on
-    # a CPU.
+    # a CPU. The two float16 types exist only on a GPU: on the CPU they count
+    # as "auto".
     "compute_type": "auto",
     # OpenVINO device (openvino backend): auto / cpu / gpu / npu.
     # "auto" prefers the GPU, then the NPU, then the CPU.

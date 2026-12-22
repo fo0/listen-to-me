@@ -1660,8 +1660,9 @@ class SettingsWindow(QDialog):
         self.compute_combo.setToolTip(
             "faster-whisper's numeric precision (the CTranslate2 compute type). "
             "auto = int8 on the CPU (2–4× faster than float32, same accuracy in "
-            "practice) and float16 on a GPU. int8 is fastest on CPU; float16 needs "
-            "a GPU; float32 is the slow reference."
+            "practice) and float16 on a GPU. int8 is fastest on CPU; float16 and "
+            "int8_float16 need a GPU and count as auto on the CPU; float32 is the "
+            "slow reference."
         )
         # One "Precision:" label for all three backend-specific rows below —
         # only one of them is ever visible, and each tooltip says what its

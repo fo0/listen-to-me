@@ -43,8 +43,9 @@ _CUDA_ERROR_MARKERS = ("cublas", "cudnn", "cuda")
 # wrong, so these are excluded even though they mention CUDA.
 _CUDA_TRANSIENT_MARKERS = ("out of memory", "outofmemory")
 
-# Compute types that only exist on a GPU. When we fall back to the CPU we relax
-# these to "auto" so the reload doesn't fail again for a different reason.
+# Compute types that only exist on a GPU: CTranslate2 refuses to load a model
+# with them on any CPU. Wherever a load ends up on the CPU they are relaxed to
+# "auto" — by resolve_runtime(), and by the session fallback's reload key.
 _GPU_ONLY_COMPUTE = ("float16", "int8_float16")
 
 # What "auto" means for the compute type, best candidate first, per device.
@@ -71,7 +72,10 @@ def resolve_runtime(device: str, compute_type: str) -> tuple[str, str]:
     ``device="auto"`` becomes ``"cuda"`` when CTranslate2 sees a CUDA GPU,
     else ``"cpu"``; ``compute_type="auto"`` becomes the first entry of
     _AUTO_COMPUTE_PREFERENCE that device supports. Explicit choices pass
-    through untouched. Whenever CTranslate2 cannot be asked — not installed,
+    through untouched, except a GPU-only type on the CPU, which counts as
+    "auto": it is what "auto" finding no GPU, or the "Device = CPU" the help
+    recommends, leaves behind, and CTranslate2 would fail every take on it.
+    Whenever CTranslate2 cannot be asked — not installed,
     a CUDA runtime that throws on the probe — the pair is handed on as
     ``"auto"`` / ``"default"``, i.e. CTranslate2's own resolution (the old
     behaviour), so a failed probe can never prevent a load that would have
@@ -94,6 +98,9 @@ def resolve_runtime(device: str, compute_type: str) -> tuple[str, str]:
         except Exception:
             log.debug("CUDA device probe failed — leaving the device to CTranslate2", exc_info=True)
             return "auto", passthrough
+    if device == "cpu" and compute_type in _GPU_ONLY_COMPUTE:
+        log.info("compute type %s needs a GPU — the CPU runs its automatic choice", compute_type)
+        compute_type = "auto"
     if compute_type != "auto":
         return device, compute_type
     try:
