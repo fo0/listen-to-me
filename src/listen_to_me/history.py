@@ -463,18 +463,23 @@ class TranscriptHistory:
         return removed
 
     def add(self, text: str, timestamp: float | None = None, *, strict: bool = False) -> bool:
-        """Append a transcript; False when blank text or an exact consecutive
-        duplicate (e.g. the same take retried) was ignored, True otherwise —
-        which only with `strict` means the file was written: the lenient
-        default answers True after a write that failed and was logged.
+        """Append a transcript; False when blank text or the same take stored
+        twice was ignored, True otherwise — which only with `strict` means
+        the file was written: the lenient default answers True after a write
+        that failed and was logged.
+
+        The same take: the entry just before the new one holds the same text
+        at the same time — or, without a `timestamp` to tell two takes apart
+        by, just the same text. Two takes that say the same words are two
+        transcripts: each has a kept recording of its own, joined to its
+        transcript by the time, and dropping the second left that recording
+        listed as one whose transcript is not in the history (#534).
 
         An explicit `timestamp` older than the newest entry is inserted where
         it belongs in time instead: a failed take retried from Settings →
         History (#363) was recorded days ago, and appended it would sit on top
         of the list — and top every "recent transcripts" menu — with an old
-        stamp. The duplicate check then compares the entry just before that
-        position, which is the same one the default path compares. Such an
-        entry is never the one the `max_entries` cap trims away: the user
+        stamp. Such an entry is never the one the `max_entries` cap trims away: the user
         asked for exactly this transcript, so the oldest other one goes.
 
         Raises `HistoryUnavailable` — and writes nothing — when the stored
@@ -498,7 +503,8 @@ class TranscriptHistory:
                 while index and _later(entries[index - 1].get("time"), entry["time"]):
                     index -= 1
             if index and entries[index - 1].get("text") == text:
-                return False
+                if timestamp is None or _same_time(entries[index - 1].get("time"), timestamp):
+                    return False
             entries.insert(index, entry)
             cutoff = self._cutoff()
             if cutoff is not None:

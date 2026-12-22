@@ -834,6 +834,133 @@ def _history_inserts_a_retried_take_where_it_was_recorded():
         assert [e["text"] for e in swap.entries()] == ["wednesday", "monday", "sunday"]
 
 
+class _StoringApp:
+    """The part of App that stores what a take said, with a real history and
+    a real store of kept recordings in `tmp`: `App._process`, "Transcribe
+    again" and "Copy last transcript" run on it as the app runs them, so a
+    check reads what really reached the disk — not what a stub noted."""
+
+    def __init__(self, tmp: Path):
+        import threading
+
+        from listen_to_me.app import STATE_IDLE
+        from listen_to_me.config import Config
+        from listen_to_me.failed_takes import FailedTakes
+        from listen_to_me.history import TranscriptHistory
+
+        self.cfg, self.state = Config(path=tmp / "config.json"), STATE_IDLE
+        self.history = TranscriptHistory(tmp / "history.json")
+        self.failed_takes = FailedTakes(tmp / "failed-takes")
+        self.transcriber = self.injector = self
+        self.says = ""  # what the model answers
+        self.clipboard: list[str] = []
+        self.copied: list[str] = []  # what "Copy last transcript" handed over
+        self.inserted: list[str] = []
+        self.no_speech = 0
+        self.messages: list[tuple[str, bool]] = []
+        self._withhold, self._withhold_lock = None, threading.Lock()
+
+    def __getattr__(self, name):
+        # Only what is not set here: App's own methods, borrowed unbound.
+        from listen_to_me.app import App
+
+        method = vars(App).get(name)
+        if not callable(method):
+            raise AttributeError(name)
+        return method.__get__(self)
+
+    def take(self, says: str, live=None, withhold=None) -> None:
+        """Dictate `says` for two seconds."""
+        from listen_to_me.audio import SAMPLE_RATE
+        from listen_to_me.choices import SOURCE_MIC
+
+        self.says = says
+        self._process([0.1] * (2 * SAMPLE_RATE), live, SOURCE_MIC, withhold)
+
+    def again(self, says: str, take: dict) -> None:
+        """"Transcribe again" on `take`, whose recording now reads `says`."""
+        self.says = says
+        self._process(None, None, take["source"], retry=take)
+
+    def rows(self) -> tuple[list[str], list[tuple[str, str]]]:
+        """The History page's rows, newest first: the transcripts, and the
+        (status, error) of every recording listed without one."""
+        from listen_to_me.failed_takes_text import join_recordings
+
+        joined, alone = join_recordings(self.history.entries(), self.failed_takes.entries())
+        return [e["text"] for e in joined], [(t["status"], t["error"]) for t in alone]
+
+    # The transcriber, the injector and the event queue _process talks to.
+    def ensure_loaded(self, notify=None, progress=None):
+        pass
+
+    def transcribe(self, audio, notify=None, progress=None):
+        return self.says
+
+    def copy_to_clipboard(self, text):
+        self.clipboard.append(text)
+        return True
+
+    def notify(self, message, force=False):
+        self.messages.append((message, force))
+
+    def post(self, kind, payload=None):
+        pass
+
+    def progress(self, *args, **kwargs):
+        pass
+
+    def _beep(self, cue):
+        pass
+
+    def _insert_transcript(self, text):
+        self.inserted.append(text)
+
+    def _copy_transcript(self, text):
+        self.copied.append(text)
+
+    def _notify_no_speech(self, audio, source="mic", verdict=None):
+        self.no_speech += 1
+
+
+def _same_words_twice_are_two_transcripts():
+    """Two takes that say the same words are both in the history (#534).
+
+    `add` used to drop a transcript equal to its neighbour. Every take has
+    its own kept recording, joined to its transcript by the take's time, so
+    the second of two equal dictations was listed as a recording whose
+    transcript is not in the history — missing from search and export, and
+    still there after the first one was deleted. The two other ways into the
+    history, a held-back transcript and one that looks like a recognition
+    error, store through the same call. The same take delivered twice is
+    still one entry: same words at the same time."""
+    import threading
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.take("Good morning.")
+        app.take("Good morning.")
+        assert app.inserted == ["Good morning."] * 2
+        assert app.rows() == (["Good morning."] * 2, []), app.rows()
+        newest = app.history.entries()[0]
+        assert app.history.add("Good morning.", timestamp=newest["time"]) is False
+        assert app.history.remove("Good morning.", newest["time"]) is True
+        assert len(app.history.entries()) == 1
+
+        held = threading.Event()
+        held.set()
+        app.history.clear()
+        app.failed_takes.clear()
+        for _ in range(2):
+            app.take("Good night.", withhold=held)
+        for _ in range(2):
+            app.take("word " * 200)  # a repetition loop: stored, never inserted
+        loop = ("word " * 200).strip()
+        assert app.rows() == ([loop] * 2 + ["Good night."] * 2, []), app.rows()
+        assert len(app.inserted) == 2
+        assert not [m for m, _ in app.messages if "failed" in m], app.messages
+
+
 def _failed_takes_stay_on_this_machine():
     """`config.failed_takes_dir()`: the audio of failed takes is kept where it
     never roams and backups skip it — not beside the config, which on Windows
@@ -22291,6 +22418,7 @@ _LIGHT_CHECKS = [
     ("history clear names what it deletes", _history_clear_prompt),
     ("history inserts a retried take where it was recorded",
      _history_inserts_a_retried_take_where_it_was_recorded),
+    ("the same words twice are two transcripts", _same_words_twice_are_two_transcripts),
     ("failed takes are kept for a retry", _failed_takes_are_kept_for_a_retry),
     ("failed takes stay on this machine", _failed_takes_stay_on_this_machine),
     ("CLI flags", _cli_flags),
