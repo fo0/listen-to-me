@@ -389,7 +389,8 @@ def resolve_loopback_device(
     nothing to notice, the transcript stored as the computer's audio (ADR-0009
     rejects exactly that). A device whose name is neither the picked one nor
     carries a hint is therefore treated like a missing one. For a config that
-    stored no name yet it costs the take that a loopback device with an
+    stored no name yet, and for one of two equally named devices once the
+    other one is gone, it costs the take that a loopback device with an
     unheard-of name would have delivered — the note names it and says to pick
     it again, which stores the name — and that is the direction of the two
     errors this has to choose between.

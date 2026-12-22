@@ -203,6 +203,9 @@ DEFAULTS: dict = {
         # called — while a device of that name is listed; with "" only a device
         # whose name looks like a loopback capture is accepted at the index,
         # and only such a one is given its name without being picked again.
+        # Emptied again when one of several devices of this name is gone and
+        # nothing in the name says loopback: which one was picked can no longer
+        # be told, and it may be a microphone in the room.
         "device_name": "",
         # A longer cap than max_seconds above: a recorded meeting is not a
         # dictation.

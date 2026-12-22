@@ -19,14 +19,15 @@ A pick nothing stands for is **missing**, never replaced by what has its index
 now. It stays stored and is found again when it is back.
 
 For system audio one thing is stricter (ADR-0009): a device whose name does not
-say loopback may be a microphone in the room, so an index alone is not enough
-for it.
+say loopback may be a microphone in the room, so where it cannot be told apart
+from another one it is not used until it is picked again.
 
 Qt-free; PortAudio is reached through `device_scan` only.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
@@ -94,6 +95,8 @@ def lookup(pick: Pick, devices: Sequence[InputDevice], source: str) -> InputDevi
         return at_index if at_index is not None and _trusted(at_index.name, source) else None
     if at_index is not None and at_index.name == pick.name:
         return at_index
+    if not _trusted(pick.name, source) and _twins(pick.name, devices) > 1:
+        return None
     return find(Identity(pick.name), devices)
 
 
@@ -104,6 +107,13 @@ def follow(pick: Pick, scan: Scan, source: str) -> Pick:
     identity = pick.missing or _identity(pick, scan.before, source)
     if not identity.name and not scan.after:
         return pick  # no list to go by yet
+    if pick.name and not _trusted(pick.name, source):
+        twins = _twins(pick.name, scan.after)
+        if twins and twins != identity.count:
+            # Which of the equal devices was picked can no longer be told.
+            # Without its name the pick is one that has to be confirmed.
+            at = next(device for device in scan.after if device.name == pick.name)
+            return Pick(at.index)
     found = find(identity, scan.after)
     known = identity.name if pick.name or _trusted(identity.name, source) else ""
     if found is None:
@@ -126,6 +136,12 @@ def _trusted(name: str, source: str) -> bool:
     """Whether a device of this name may be used for `source` on the strength
     of an index: any microphone, and what says it is a loopback device."""
     return source != SOURCE_SYSTEM or is_loopback_name(name)
+
+
+def _twins(name: str, devices: Sequence[InputDevice]) -> int:
+    """How many devices of this name the host API with the most of them lists."""
+    per_hostapi = Counter(device.hostapi for device in devices if device.name == name)
+    return max(per_hostapi.values(), default=0)
 
 
 # ----------------------------------------------------------------- config

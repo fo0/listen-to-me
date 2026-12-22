@@ -352,6 +352,10 @@ _SYSTEM_AUDIO_AUTO = "Automatic — the best loopback device, or nothing"
 _SYS_GROUP_LOOPBACK = "Loopback devices — these record what the computer plays"
 _SYS_GROUP_OTHER = "Other input devices — microphones, not what the computer plays"
 _SYS_GROUP_ABSENT = "Selected earlier — not available right now"
+# The heading over a pick whose index is listed, but as a device that does not
+# say loopback — known by the index alone, or one of several of the same name:
+# it may be a microphone, so it takes a pick of its own to record from it.
+_SYS_GROUP_UNCONFIRMED = "Selected earlier — not used until you pick it again above"
 # Shown under the first heading when the scan found nothing: the honest answer
 # to "where are my outputs?", in the list itself. Without it the group would
 # be empty and the microphones below it would read as the answer.
@@ -471,7 +475,7 @@ class SettingsWindow(QDialog):
         # yet). Drives the System audio hint, which is the only place a machine
         # with no loopback device at all learns why the feature cannot work.
         self._sys_candidates: int | None = None
-        # The dropdown row of a stored device that is not listed (-1 = none) —
+        # The dropdown row of a stored device that is not to be used (-1 = none) —
         # the one selectable device row no take would record from.
         self._sys_absent_row = -1
         # The names of the output devices that scan found no loopback device
@@ -4329,9 +4333,8 @@ class SettingsWindow(QDialog):
             # The rule the take goes by, not the bare index: selecting whatever
             # sits at the index now would show a pick no take records from, and
             # the next Save would confirm a microphone nobody picked.
-            chosen = device_picks.lookup(
-                pick, device_picks.listed_inputs(profiles), SOURCE_SYSTEM
-            )
+            listed = device_picks.listed_inputs(profiles)
+            chosen = device_picks.lookup(pick, listed, SOURCE_SYSTEM)
             for row in range(combo.count()):
                 text = combo.itemText(row)
                 if chosen and text and input_device_from_label(text) == chosen.index:
@@ -4340,10 +4343,19 @@ class SettingsWindow(QDialog):
             else:
                 # Keeps the pick, so Save writes back the device the user chose
                 # rather than "Automatic" — under a heading of its own, because
-                # it is neither a loopback device nor an input device that
-                # exists right now.
-                self._sys_add_group(_SYS_GROUP_ABSENT)
-                current = f"{pick.index}: (not available right now)"
+                # it is neither a loopback device nor an input device that a
+                # take would record from right now.
+                unclear = [
+                    device.name
+                    for device in listed
+                    if (device.name == pick.name if pick.name else device.index == pick.index)
+                ]
+                if unclear and pick.missing is None:
+                    self._sys_add_group(_SYS_GROUP_UNCONFIRMED)
+                    current = f"{pick.index}: {unclear[0]} (pick it again above to confirm it)"
+                else:
+                    self._sys_add_group(_SYS_GROUP_ABSENT)
+                    current = f"{pick.index}: (not available right now)"
                 combo.addItem(current, pick)
                 self._sys_absent_row = combo.count() - 1
         # Only ever "Automatic" or a row carrying an index prefix:

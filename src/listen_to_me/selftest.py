@@ -5157,9 +5157,11 @@ def _take_makes_room_for_a_rescan():
 
 
 def _pick_is_a_device_not_an_index():
-    """What a stored index stands for once devices come and go (B2): the
+    """What a stored index stands for once devices come and go (B2, B27): the
     device that was picked, or none — never the one that has its place."""
-    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me import device_picks
+    from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
+    from listen_to_me.config import Config
 
     laptop = (None, "Laptop")
 
@@ -5171,6 +5173,7 @@ def _pick_is_a_device_not_an_index():
                 fake.plugged[:] = now
                 stream, said = app.take(source)
                 assert (stream, len(said)) == (expected, notes), (now, stream, said)
+            return app.cfg.data, said
 
     with _quiet("app", "system_audio"):
         # Not there at the start and known by its index alone: what is plugged
@@ -5196,6 +5199,38 @@ def _pick_is_a_device_not_an_index():
         check(twice, [(twice, (3, "Headset#jack"), 0), (["Laptop", "Laptop#jack"], laptop, 1),
                       (twice, (3, "Headset#jack"), 0), (twice[:3], (1, "Headset"), 0)],
               input_device=3)
+
+        # System audio: another output's monitor is not the one that was
+        # picked, also for a config that never knew its name.
+        monitors = ["Laptop", "Monitor of Speakers", "Monitor of HDMI"]
+        for name in ("Monitor of HDMI", ""):
+            check(monitors, [(monitors[:2], (1, "Monitor of Speakers"), 1),
+                             (monitors[:2], (1, "Monitor of Speakers"), 0),
+                             (monitors, (2, "Monitor of HDMI"), 0)],
+                  SOURCE_SYSTEM, system_audio={"device": 2, "device_name": name})
+        # A mixer picked by hand is recorded from, whatever its name says, but
+        # not its twin: that may be a microphone in the room (ADR-0009). Until
+        # it is picked again, also after a restart.
+        both, left = ["Laptop", "Mixer#line", "Mixer#room"], ["Laptop", "Mixer#room"]
+        saved, said = check(
+            both, [(both, (1, "Mixer#line"), 0), (left, None, 1), (left, None, 1)],
+            SOURCE_SYSTEM, system_audio={"device": 1, "device_name": "Mixer"},
+        )
+        assert "pick it again" in said[0], said
+        assert saved["system_audio"]["device_name"] == "", saved["system_audio"]
+        check(left, [(left, None, 1)], SOURCE_SYSTEM, system_audio=dict(saved["system_audio"]))
+        check(left, [(left, (1, "Mixer#room"), 0)], SOURCE_SYSTEM,
+              system_audio={"device": 1, "device_name": "Mixer"})
+
+    # A name is given only to what may be used without being picked again.
+    with tempfile.TemporaryDirectory() as tmp, _pluggable_devices("Laptop", "Mixer") as fake:
+        cfg = Config(path=Path(tmp) / "config.json")
+        cfg["input_device"], cfg["system_audio"]["device"] = 0, 1
+        fake.plugged.insert(0, "Dock")
+        device_picks.rescan(cfg)
+        assert (cfg["input_device"], cfg["input_device_name"]) == (1, "Laptop")
+        section = cfg["system_audio"]
+        assert (section["device"], section["device_name"]) == (2, ""), section
 
 
 def _windows_device_change_is_noticed_before_the_take():
@@ -21770,6 +21805,8 @@ def _picked_system_device_is_honoured_by_name():
         try:
             old = load([mic, "Webcam"])
             assert (old["device"], old["device_name"]) == (1, ""), old
+            # It is listed, so "not available" would send the user nowhere.
+            assert "pick it again" in window.sys_device_combo.currentText()
             assert resolved(old["device"], old["device_name"], [mic, "Webcam"]).refuse
             pick("1: Webcam")
             assert window._collect()["system_audio"]["device_name"] == "Webcam"
