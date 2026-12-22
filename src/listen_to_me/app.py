@@ -494,7 +494,8 @@ def _hotkey_held(app) -> bool:
     """Whether a hold-mode hotkey is down right now, for either source.
     getattr: the headless self-test registers through stub listeners."""
     listeners = (app.hotkeys, getattr(app, "system_hotkeys", None))
-    return any(getattr(listener, "held", False) for listener in listeners)
+    idle = app.state == STATE_IDLE
+    return any(hasattr(listener, "held") and listener.held(idle) for listener in listeners)
 
 
 def _hotkeys_borrowed(app) -> bool:
@@ -1555,6 +1556,14 @@ class App:
             pass
         if getattr(self, "_quitting", False):
             return
+        if (
+            # A combination saved while the old one was down (_register_hotkey).
+            # Asked for here and not on the release, which may never come.
+            getattr(self, "_hotkey_waiting", False)
+            and self.state == STATE_IDLE
+            and not _hotkey_held(self)
+        ):
+            self._register_hotkey()
         self._check_length_warning()
         self._check_silent_microphone()
         self._check_silence_auto_stop()
@@ -1815,8 +1824,6 @@ class App:
                 and _take_source(self) == source
             ):
                 self._finish_recording()
-            elif self.state == STATE_IDLE and getattr(self, "_hotkey_waiting", False):
-                self._register_hotkey()
         elif kind == "preview_text":
             if self.overlay is not None and self.state == STATE_RECORDING:
                 self.overlay.show_live(str(payload))
@@ -3273,8 +3280,6 @@ class App:
                 self._settings_window.set_app_state(state)
             except RuntimeError:
                 self._settings_window = None
-        if state == STATE_IDLE and getattr(self, "_hotkey_waiting", False):
-            self._register_hotkey()
 
     def _beep(self, cue: str) -> None:
         """The recording cue — ``"start"``, ``"stop"`` or ``"fail"`` — in the
@@ -3327,7 +3332,7 @@ class App:
             # A new listener never saw the key go down: it would miss the
             # release, so the take would run on to its length cap, and once a
             # take has ended otherwise (cap, Cancel, a click) it would read the
-            # next repeat of the held key as a press.
+            # next repeat of the held key as a press. _poll asks again.
             self._hotkey_waiting = True
             log.info("hotkey is held — registering once it is released")
             return

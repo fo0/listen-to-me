@@ -34,6 +34,10 @@ _RELEASE_DEBOUNCE_S = 0.05
 # down (see Hotkeys._forget_released). A listener runs a moment behind the
 # keyboard, so a key of the combination just tapped may be up already.
 _RECHECK_AFTER_S = 1.0
+# Where nobody can be asked, a held key shows that it is down by repeating. The
+# wait before its first repeat is the long one: a fraction of a second unless
+# the user slowed it down (see Hotkeys.held).
+_REPEATS_WITHIN_S = 2.0
 
 
 def _modifier_keys(keyboard) -> set:
@@ -140,14 +144,27 @@ class Hotkeys:
 
     # ------------------------------------------------- hold-mode tracking
 
-    @property
-    def held(self) -> bool:
+    def held(self, idle: bool = False) -> bool:
         """Whether a hold-mode press is running: its release is still to come,
-        and only this listener can report it."""
+        and only this listener can report it.
+
+        That release can get lost, and only Windows tells that the key is up.
+        Elsewhere a press without a sign of life counts as over once no take
+        depends on it (`idle`), so that nobody waits for it forever. During a
+        take it does not: a modifier never repeats, nor does any key with the
+        auto-repeat switched off, and without its release the take would run on.
+        """
         with self._lock:
             self._forget_released()
-            coming = self._pressed.keys() == self._combo or self._release_timer is not None
-            return self._hold and self._active and not self._yielded and coming
+            if not (self._hold and self._active and not self._yielded):
+                return False
+            if self._release_timer is not None:
+                return True  # between the two halves of an X11 repeat
+            if self._pressed.keys() != self._combo:
+                return False
+            latest = max(since for _vk, since, _injected in self._pressed.values())
+            silent = time.monotonic() - latest > _REPEATS_WITHIN_S
+            return not (idle and silent and sys.platform != "win32")
 
     def _canonical(self, key):
         try:

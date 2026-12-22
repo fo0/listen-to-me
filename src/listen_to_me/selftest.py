@@ -9782,8 +9782,10 @@ def _hotkey_change_waits_for_the_release():
     """Settings saved while a hold-mode hotkey is down leave its listener alone
     until the key is up and the take is over (B24): a new one never saw the key
     go down, missed the release, and the take ran on to its length cap — or it
-    took the next repeat of the key for a press. And saved during a Settings
-    test that records, they do not arm the hotkey the test paused."""
+    took the next repeat of the key for a press. A release that never arrives
+    must not keep the new hotkey dead. And saved during a Settings test that
+    records, they do not arm the hotkey the test paused."""
+    import queue
     import types
 
     from listen_to_me import hotkeys
@@ -9795,14 +9797,17 @@ def _hotkey_change_waits_for_the_release():
     apply_theme(_ensure_qapp())
 
     class _App(_StubApp):
-        _register_hotkey, _handle, _set_state = (
-            App._register_hotkey, App._handle, App._set_state
+        _register_hotkey, _handle, _set_state, _poll = (
+            App._register_hotkey, App._handle, App._set_state, App._poll
         )
+        _check_length_warning = _check_silent_microphone = lambda self: None
+        _check_silence_auto_stop = _tick_recording_clock = lambda self: None
 
         def __init__(self, tmp, mode):
             super().__init__(tmp)
             self.cfg["hotkey"], self.cfg["hotkey_mode"] = "<f9>", mode
             self.hotkey_paused, self._settings_window, self.overlay = False, None, None
+            self.events: queue.Queue = queue.Queue()
             self.tray = types.SimpleNamespace(set_state=lambda state: None)
             self.integrations = types.SimpleNamespace(
                 on_recording_start=lambda: None, on_recording_stop=lambda: None
@@ -9832,6 +9837,12 @@ def _hotkey_change_waits_for_the_release():
             self.takes.append("stop")
             self._set_state(STATE_PROCESSING)
 
+        def end_take(self):
+            """Not by the hotkey: the length cap, Cancel, a click on the icon."""
+            self._finish_recording()
+            self._set_state(STATE_IDLE)
+            self._poll()
+
         def save(self, combo, mode):
             """App.apply_settings, as far as the hotkey is concerned."""
             self.cfg["hotkey"], self.cfg["hotkey_mode"] = combo, mode
@@ -9841,6 +9852,7 @@ def _hotkey_change_waits_for_the_release():
         def press(*events):
             send(*events)
             send.settle()
+            app._poll()  # the timer that runs every 100 ms
 
         # The new combination in either mode, saved during the held take.
         for mode in ("hold", "toggle"):
@@ -9852,6 +9864,7 @@ def _hotkey_change_waits_for_the_release():
             assert app.takes == ["start", "stop"], (mode, app.takes)
             assert app.state == STATE_PROCESSING, app.state
             app._set_state(STATE_IDLE)
+            app._poll()
             press("+f9", "-f9")
             assert app.takes == ["start", "stop"], "the old hotkey is still registered"
             press("+f8")
@@ -9867,8 +9880,7 @@ def _hotkey_change_waits_for_the_release():
             app = _App(Path(tmp), "hold")
             press("+f9")
             app.save(combo, "hold")
-            app._finish_recording()
-            app._set_state(STATE_IDLE)
+            app.end_take()
             press("+f9", "-f9", "+f9")  # X11 repeats in pairs, Windows in presses
             press("+f9")
             assert app.takes == ["start", "stop"], (combo, "a ghost take", app.takes)
@@ -9886,14 +9898,74 @@ def _hotkey_change_waits_for_the_release():
         real = hotkeys.held_keys, hotkeys._RECHECK_AFTER_S
         hotkeys.held_keys, hotkeys._RECHECK_AFTER_S = lambda vks: set(), 0.0
         try:
-            app._finish_recording()
-            app._set_state(STATE_IDLE)
+            app.end_take()
             app.save("<f8>", "toggle")
             press("+f8", "-f8")
             assert app.takes == ["start", "stop", "start"], app.takes
         finally:
             hotkeys.held_keys, hotkeys._RECHECK_AFTER_S = real
             app.hotkeys.stop()
+
+        # The release got lost, the user ends the take with a click and saves.
+        # Windows is asked about a key after a second; elsewhere nobody can be,
+        # but a held key repeats, and one that fell silent is taken to be up.
+        clock = [0.0]
+        real = hotkeys.time, hotkeys.sys, hotkeys.held_keys
+        hotkeys.time = types.SimpleNamespace(monotonic=lambda: clock[0])
+        down: set = set()  # what Windows says
+        try:
+            for platform in ("win32", "darwin", "linux"):
+                hotkeys.sys = types.SimpleNamespace(platform=platform)
+                windows = platform == "win32"
+                hotkeys.held_keys = lambda vks, windows=windows: vks & down if windows else None
+                for combo, mode in (("<f8>", "toggle"), ("<f8>", "hold"), ("<f9>", "toggle")):
+                    case, key = (platform, combo, mode), combo[1:-1]
+                    app = _App(Path(tmp), "hold")
+                    press("+f9")
+                    app.end_take()
+                    app.save(combo, mode)
+                    clock[0] += 3
+                    app._poll()
+                    press(f"+{key}", f"-{key}")
+                    assert app.takes[2:3] == ["start"], (case, "a dead hotkey", app.takes)
+                    app.hotkeys.stop()
+
+                # Really held: for as long as the key repeats nothing registers,
+                # not even between the two halves of a repeat on X11, where the
+                # Ctrl went down long ago.
+                app = _App(Path(tmp), "toggle")
+                app.save("<ctrl>+<f9>", "hold")
+                down |= {0xA2, 0x78}
+                press("+ctrl_l", "+f9")
+                app.end_take()
+                app.save("<f9>", "hold")
+                for _ in range(20):
+                    clock[0] += 0.5
+                    if platform == "linux":
+                        send("-f9")
+                        app._poll()
+                    press("+f9")
+                    assert app.takes == ["start", "stop"], (platform, "a ghost take", app.takes)
+                down.clear()
+                press("-f9", "-ctrl_l")
+                press("+f9")
+                assert app.takes[2:] == ["start"], (platform, app.takes)
+                app.hotkeys.stop()
+
+                # During the take a silent key is no lost release: a modifier
+                # never repeats, and its release still has to end the take.
+                app = _App(Path(tmp), "hold")
+                down.add(0x78)
+                press("+f9")
+                clock[0] += 10
+                app.save("<f8>", "hold")
+                app._poll()
+                down.clear()
+                press("-f9")
+                assert app.takes == ["start", "stop"], (platform, "the take runs on", app.takes)
+                app.hotkeys.stop()
+        finally:
+            hotkeys.time, hotkeys.sys, hotkeys.held_keys = real
 
         # A toggle take needs no release: the new combination is live at once,
         # which is what the status lines name.
