@@ -5221,6 +5221,13 @@ def _pick_is_a_device_not_an_index():
         check(left, [(left, None, 1)], SOURCE_SYSTEM, system_audio=dict(saved["system_audio"]))
         check(left, [(left, (1, "Mixer#room"), 0)], SOURCE_SYSTEM,
               system_audio={"device": 1, "device_name": "Mixer"})
+        # Nor is one of two taken for the pick when neither has its index:
+        # both still there, or gone before anything was re-scanned — one, or
+        # both and only one of them back.
+        shifted = ["Dock", *both]
+        for now in (shifted, ["Dock", *left], left, ["Dock", "Laptop"]):
+            check(shifted, [(now, None, 1), (["Dock", *left], None, 1)], SOURCE_SYSTEM,
+                  system_audio={"device": 1, "device_name": "Mixer"})
 
     # A name is given only to what may be used without being picked again.
     with tempfile.TemporaryDirectory() as tmp, _pluggable_devices("Laptop", "Mixer") as fake:
@@ -5230,6 +5237,19 @@ def _pick_is_a_device_not_an_index():
         device_picks.rescan(cfg)
         assert (cfg["input_device"], cfg["input_device_name"]) == (1, "Laptop")
         section = cfg["system_audio"]
+        assert (section["device"], section["device_name"]) == (2, ""), section
+
+        # Equal names count within a host API: another one that lists the name
+        # twice makes no twins of a device its own lists once — until only the
+        # other one is left to go by.
+        fake.plugged[:] = ["Laptop", "Mixer", "Mixer#jack", "Mixer#jack"]
+        device_picks.rescan(cfg)
+        section.update(device=1, device_name="Mixer")
+        fake.plugged.insert(0, "Dock")
+        device_picks.rescan(cfg)
+        assert (section["device"], section["device_name"]) == (2, "Mixer"), section
+        fake.plugged.remove("Mixer")
+        device_picks.rescan(cfg)
         assert (section["device"], section["device_name"]) == (2, ""), section
 
 
@@ -21407,14 +21427,14 @@ def _settings_window_edits_the_new_options():
         # opened the *config* has to answer for the dropdown.
         assert window._sys_devices_loaded is False
         window.cfg["system_audio"]["device"] = 7
-        assert window._selected_system_device() == 7
+        assert window._selected_system_pick().index == 7
         assert window._collect()["system_audio"]["device"] == 7
         # A stored value that is not an index reads as "Automatic": the null
         # default carries no type, so config.py hands a hand-edit back
         # untouched (bool is an int subclass and is not a device).
         for junk in ("Stereo Mix", True, None, 1.5):
             window.cfg["system_audio"]["device"] = junk
-            assert window._selected_system_device() is None, repr(junk)
+            assert window._selected_system_pick().index is None, repr(junk)
         # …and it survives the visit that fills the dropdown, even when the
         # device is not there right now: PortAudio indices are positional, so
         # falling back to "Automatic" would drop the choice on the next Save.
@@ -21422,7 +21442,7 @@ def _settings_window_edits_the_new_options():
         window._show_page("Audio")
         app.processEvents()
         assert window._sys_devices_loaded is True
-        assert window._selected_system_device() == 7
+        assert window._selected_system_pick().index == 7
         assert window._collect()["system_audio"]["device"] == 7
         # With no loopback device found the card says so — every take would be
         # refused with nothing captured, and nothing else on the page would
@@ -21772,7 +21792,7 @@ def _system_audio_picker_reads_as_an_output_picker():
             # deliberately: it is the row the Linux shape below has no index
             # for, which is what the absent-device rule is about.
             window.sys_device_combo.setCurrentText(loopbacks[2])
-            assert window._selected_system_device() == 3
+            assert window._selected_system_pick().index == 3
             rows = rows_after(
                 window,
                 [
@@ -21784,7 +21804,7 @@ def _system_audio_picker_reads_as_an_output_picker():
                 ["Speakers (Realtek(R) Audio)", "Jabra SPEAK 410 USB"],
                 "win32",
             )
-            assert window._selected_system_device() == 3
+            assert window._selected_system_pick().index == 3
             assert window._collect()["system_audio"]["device"] == 3
 
             # --- shape 3: Linux, PulseAudio/PipeWire monitor sources --------
@@ -21814,7 +21834,7 @@ def _system_audio_picker_reads_as_an_output_picker():
             # parseable row of its own under its own heading, because PortAudio
             # indices are positional and falling back to "Automatic" would drop
             # the choice on the next Save.
-            assert window._selected_system_device() == 3, texts(rows)
+            assert window._selected_system_pick().index == 3, texts(rows)
             assert "3: (not available right now)" in texts(rows), texts(rows)
             absent = texts(rows).index(_SYS_GROUP_ABSENT)
             assert texts(rows)[absent + 1] == "3: (not available right now)"

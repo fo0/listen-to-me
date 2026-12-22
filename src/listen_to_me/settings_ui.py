@@ -467,7 +467,7 @@ class SettingsWindow(QDialog):
         self._devices_loaded = False
         # The same pair for the system-audio dropdown. Its own flag, not the
         # one above: the two Refresh buttons re-scan one list each, and a flag
-        # set by the other one would let _selected_system_device answer from a
+        # set by the other one would let _selected_system_pick answer from a
         # combo that still holds nothing but the "Automatic" placeholder — and
         # Save would then drop the configured loopback device.
         self._sys_devices_loaded = False
@@ -2496,7 +2496,7 @@ class SettingsWindow(QDialog):
         # Not enumerated here, for the reason the microphone list above spells
         # out: PortAudio can stall for hundreds of ms and nothing is on screen
         # yet. Until the Audio page is first opened the dropdown holds only
-        # this placeholder and _selected_system_device() answers from the
+        # this placeholder and _selected_system_pick() answers from the
         # config, so saving without ever visiting this page writes back the
         # device that is stored instead of "Automatic".
         self.sys_device_combo.addItem(_SYSTEM_AUDIO_AUTO)
@@ -8218,9 +8218,6 @@ class SettingsWindow(QDialog):
         if not self._sys_devices_loaded:
             return device_picks.stored(self.cfg, SOURCE_SYSTEM)
         return self.sys_device_combo.currentData() or Pick()
-
-    def _selected_system_device(self) -> int | None:
-        return self._selected_system_pick().index
 
     def _system_device_values(self, pick: Pick | None = None) -> dict:
         """The keys of `pick` in the config's system_audio section, left out:

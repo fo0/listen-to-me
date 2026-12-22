@@ -11,7 +11,9 @@ dropdowns, the tray menu, a re-scan (`device_scan.rescan`):
   device of that name wherever it is listed (:func:`lookup`);
 * across a re-scan, where both lists are known, the host API and the number of
   equal names count too (:func:`find`): one of two equal devices gone means the
-  pick is gone, because nothing tells which of them is left;
+  pick is gone, because nothing tells which of them is left. Only then: of what
+  was unplugged while the app was closed nothing is known, and the one left
+  passes for the pick;
 * an index alone — a config from before names were stored — counts as far as it
   did then, and is given its name as soon as a list resolves it.
 
@@ -45,7 +47,7 @@ class Identity:
     name: str  # "" = never listed: nothing can be recognized as it
     hostapi: str = ""  # "" = not known, only the name was stored
     nth: int = 0  # which of the `count` devices that share both
-    count: int = 1
+    count: int = 1  # 0 = several, and which of them it is cannot be told
 
 
 @dataclass(frozen=True)
@@ -80,7 +82,7 @@ def find(identity: Identity, devices: Sequence[InputDevice]) -> InputDevice | No
     named = [device for device in devices if device.name == identity.name]
     for hostapi in dict.fromkeys([identity.hostapi, *(device.hostapi for device in named)]):
         twins = [device for device in named if device.hostapi == hostapi]
-        if len(twins) >= identity.count:
+        if twins and len(twins) >= identity.count:
             return twins[identity.nth]
     return None
 
@@ -108,7 +110,7 @@ def follow(pick: Pick, scan: Scan, source: str) -> Pick:
     if not identity.name and not scan.after:
         return pick  # no list to go by yet
     if pick.name and not _trusted(pick.name, source):
-        twins = _twins(pick.name, scan.after)
+        twins = _twins(pick.name, scan.after, identity.hostapi)
         if twins and twins != identity.count:
             # Which of the equal devices was picked can no longer be told.
             # Without its name the pick is one that has to be confirmed.
@@ -127,7 +129,7 @@ def _identity(pick: Pick, devices: Sequence[InputDevice], source: str) -> Identi
     else:
         device = next((device for device in devices if device.index == pick.index), None)
     if device is None:
-        return Identity(pick.name)
+        return Identity(pick.name, count=0 if _twins(pick.name, devices) else 1)
     twins = [other for other in devices if other[1:] == device[1:]]
     return Identity(device.name, device.hostapi, twins.index(device), len(twins))
 
@@ -138,10 +140,11 @@ def _trusted(name: str, source: str) -> bool:
     return source != SOURCE_SYSTEM or is_loopback_name(name)
 
 
-def _twins(name: str, devices: Sequence[InputDevice]) -> int:
-    """How many devices of this name the host API with the most of them lists."""
+def _twins(name: str, devices: Sequence[InputDevice], hostapi: str = "") -> int:
+    """How many devices of this name `hostapi` lists — where it lists none or is
+    not known, the host API with the most of them."""
     per_hostapi = Counter(device.hostapi for device in devices if device.name == name)
-    return max(per_hostapi.values(), default=0)
+    return per_hostapi[hostapi] or max(per_hostapi.values(), default=0)
 
 
 # ----------------------------------------------------------------- config
