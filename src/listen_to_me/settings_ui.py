@@ -7779,8 +7779,12 @@ class SettingsWindow(QDialog):
             self.app.history.clear(then=clear_recordings)
         except Exception:
             # Logged by the store. The list keeps every transcript, which
-            # without a word reads as a click that never registered.
-            cleared = False
+            # without a word reads as a click that never registered. With none
+            # stored there is nothing a recording has to be kept for — on a
+            # full disk they are what makes room.
+            cleared = count == 0
+            if cleared:
+                clear_recordings()
         self._refresh_history()
         if not cleared:
             QMessageBox.warning(

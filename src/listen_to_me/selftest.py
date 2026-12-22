@@ -19290,6 +19290,13 @@ def _history_delete_takes_the_recording_only_with_the_transcript():
             window._clear_history()
             _YesBox.meanwhile = lambda: None
             assert store.entries() == [] and stub.history.entries() == [], stub.history.entries()
+            # No transcript stored, so none keeps a recording from going when
+            # the history cannot be written: a full disk needs the room.
+            store.keep(audio, SOURCE_MIC, "boom")
+            history_module.atomic_write_json = _full_disk
+            window._clear_history()
+            history_module.atomic_write_json = real_write
+            assert store.entries() == [] and len(_YesBox.warned) == 3, _YesBox.warned
             # A transcript already gone (trimmed meanwhile): its recording
             # goes as announced, and the message says so.
             again = store.keep(audio, SOURCE_MIC, status="ok")
