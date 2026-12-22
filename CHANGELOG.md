@@ -663,9 +663,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 - **A device picked under "Other input devices" is really used** for system
   audio, as long as its name still matches. (#534)
 - **The setup wizard keeps the microphone you picked** when you press
-  **Refresh**, also one that is unplugged at the moment, closes when you quit the app from the tray, and stays in front
-  when the app is started a second time — Settings opened behind it could
-  overwrite its choices. (#534)
+  **Refresh**, also one that is unplugged at the moment, closes when you quit
+  the app from the tray, and stays in front when the app is started a second
+  time — Settings opened behind it could overwrite its choices. (#534)
 - **Two hotkeys where one contains the other no longer fire both.** With
   Ctrl+Alt+Space and Ctrl+Alt+Shift+Space only the larger one counts. (#534)
 - **A mute keybind that contains the recording hotkey no longer starts and
@@ -727,6 +727,31 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   Settings window ask about unsaved changes. (#534)
 - **The release history says "latest 100"** also when the page is reopened.
   (#534)
+- **The recording hotkey no longer presses the focused button of the app's own
+  window.** Ending a dictation with Ctrl+Alt+Space could also hit **Don't
+  insert** and lose the text. (#534)
+- **In hold mode the recording ends as soon as any key of the hotkey is
+  released**, also when Ctrl or Alt comes up before the last key. (#534)
+- **Quitting while a model downloads really ends the app.** It could not be
+  started again, and an update could not finish, until the download was
+  complete. A model download that was cut off no longer leaves its partial file
+  on the disk, and the next one shows the right percentage. (#534)
+- **Settings → Engine and Settings → Assistant no longer keep a processor core
+  busy** while they are open. (#534)
+- **Windows: a recording started or stopped in the tray menu puts its text into
+  the window you came from.** It used to vanish without a word; with the
+  taskbar or the desktop in front the text now goes to the clipboard with a
+  message. (#534)
+- **Windows: "Simulate typing" and live typing write what was recognized.**
+  With Caps Lock on everything came out in capitals, and on layouts where
+  accents such as ^ or ' wait for the next key they swallowed a space or merged
+  with the next letter. (#534)
+- **Windows: starting the app a second time brings its window to the front**,
+  and a minimized Settings window is restored whichever way you open it. (#534)
+- **Windows: system audio on "Automatic" records the output Windows plays
+  through**, also after you switch it while the app runs. (#534)
+- **Windows: "Start with the system" also works in a Windows profile** in which
+  no program has registered itself for autostart yet. (#534)
 - **Deleting a History entry keeps your place.** After **Delete…** on a
   transcript or a kept recording, the keyboard focus moves to the entry that
   took its place instead of jumping back above the list.
