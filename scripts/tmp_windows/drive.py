@@ -1,5 +1,5 @@
 """TEMPORARY (#534): python drive.py <lane> [head|base]"""
-import importlib, os, sys
+import importlib, json, os, sys
 from pathlib import Path
 
 HERE = Path(__file__).parent.resolve(); sys.path.insert(0, str(HERE))
@@ -15,6 +15,10 @@ rig.OUT.mkdir(parents=True, exist_ok=True)
 importlib.import_module("lane_" + lane)
 # The cases of another lane come along with its helpers.
 rig.CASES[:] = [c for c in rig.CASES if c[1].__module__ == "lane_" + lane]
+if label == "base":  # only what did not pass with the fixes
+    done = rig.OUT / f"results-{lane}-head.json"
+    passed = {x[2] for x in json.loads(done.read_text(encoding="utf-8")) if x[0] == "PASS"} if done.exists() else set()
+    rig.CASES[:] = [c for c in rig.CASES if c[0] not in passed]
 import ctypes  # noqa: E402
 import struct  # noqa: E402
 

@@ -1,3 +1,2 @@
-jobs: lanes
-lanes: ["dictation"]
-only: A14
+jobs: selftest lanes update exe smoke
+lanes: ["dictation", "front", "known", "devices", "keys", "start", "misc"]

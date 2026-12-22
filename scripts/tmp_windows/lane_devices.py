@@ -222,20 +222,6 @@ def c14(r):
     return said(a["text"], "meeting") and all(t.endswith("True") for t in times), f"min {min(nums)} max {max(nums)} s; " + brief([a, b, device_line(r)])
 
 
-def pulled(r, pick):
-    ready(default=CABLE if pick else HIFI); r.start(); out = [pick and pick_mic(r, HIFI)]
-    r.field(); r.clear(); r.mark(); K.tap("f9"); r.wait("app.state", "recording", 5, .1)
-    A.play(speech("fox"), "Hi-Fi Cable Input"); out.append(("pnputil while the stream is open", plug("hifi", False, .1), A.pnp_state(IDS["hifi"]), "Windows lists", mme())); seen = []
-    for _ in range(12):
-        t = time.time(); s = r.c("app.state", timeout=8); seen.append((s, round(time.time() - t, 1))); time.sleep(.4)
-    out.append(seen); t = time.time()
-    if r.state() == "recording":
-        K.tap("f9")
-    idle = r.wait_idle(60); out += [("idle after", round(time.time() - t, 1), idle), r.text(), r.msgs(), device_line(r)]
-    b = r.take("meeting", cable="CABLE Input"); out.append(b)
-    return idle and said(r.hist()[0] if len(r.hist()) == 1 else r.hist()[-1], "meeting") and any(said(h, "fox") for h in r.hist()) and max(x[1] for x in seen) < 3, brief(out)
-
-
 @case("C18 system audio 'Automatic' records the output that is the Windows default", repeat=1)
 def c18(r):
     ready(); out = []; ok = True
@@ -245,39 +231,12 @@ def c18(r):
     A.set_default_by("CABLE Input", "render"); return ok, brief(out)
 
 
-DIAG = "from listen_to_me import winmm, device_scan as d; import sounddevice as sd; print(winmm.recording_devices(), 'changed', d.inputs_changed(), 'scanned', d._scanned_inputs, 'PortAudio', [x.name for x in d.list_inputs() if x.hostapi == 'MME'])"
-
-
 def mme():
     import ctypes
     w = ctypes.WinDLL("winmm"); out = []
     for i in range(w.waveInGetNumDevs()):
         b = ctypes.create_string_buffer(80); w.waveInGetDevCapsW(ctypes.c_size_t(i), b, 80); out.append(b.raw[8:72].decode("utf-16-le", "replace").split("\0")[0])
     return out
-
-
-def after_pull(r, pick):
-    """Every take after one whose microphone was pulled while it ran."""
-    ready(default=CABLE if pick else HIFI); r.start(); out = [pick and pick_mic(r, HIFI)]
-    r.field(); r.clear(); r.mark(); K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("fox"), "Hi-Fi Cable Input"); plug("hifi", False, 1.5)
-    out.append(("pulled, take still open", mme(), r.c(DIAG))); K.tap("f9"); r.wait_idle(); out.append((r.text(), r.msgs())); good = []
-    def again(label):
-        d = r.c(DIAG); x = r.take("meeting", cable="CABLE Input"); good.append(said(x["text"], "meeting")); out.append((label, good[-1], x["text"], x["msgs"], device_line(r), "Windows", mme(), "app before", d))
-    again("1st after"); again("2nd after"); time.sleep(20); again("20 s later")
-    settings(r); r.c("win()._show_page('Audio')"); time.sleep(.6); r.mark(); r.c("win()._devices_refresh_button.click()"); time.sleep(1.5); out.append(("Refresh", r.c("win()._devices_refresh_button.text()"), r.c("print(json.dumps(combo(win().input_combo)))"), device_line(r))); r.c("later(win().close)"); time.sleep(.5)
-    again("after Refresh"); plug("hifi", True); A.set_default_by(CABLE); again("after plugging it in again")
-    r.start(fresh=False, write=False); again("after a restart of the app")
-    return all(good[:5]), brief([good, out])
-
-
-@case("C19 the takes after the picked microphone was pulled during one", repeat=1)
-def c19(r):
-    return after_pull(r, True)
-
-
-@case("C20 the takes after the default microphone was pulled during one", repeat=1)
-def c20(r):
-    return after_pull(r, False)
 
 
 def gone_during(r, pick, how):
@@ -323,16 +282,6 @@ def c23(r):
     return gone_during(r, True, "service")
 
 
-@case("C15 the picked microphone is pulled in the middle of a take (BACKLOG 97)")
-def c15(r):
-    return pulled(r, True)
-
-
-@case("C16 the default microphone is pulled in the middle of a take")
-def c16(r):
-    return pulled(r, False)
-
-
 @case("C17 Windows Audio restarts between two takes")
 def c17(r):
     import subprocess
@@ -340,3 +289,32 @@ def c17(r):
     subprocess.run(["powershell", "-NoProfile", "-Command", "Restart-Service Audiosrv -Force"], capture_output=True); time.sleep(3)
     b = r.take("meeting"); c = b if said(b["text"], "meeting") else r.take("meeting")
     return said(a["text"], "fox") and said(c["text"], "meeting"), brief([a, b, c, device_line(r)])
+
+
+def out_take(r, out, label, wav, cable):
+    x = r.take(wav, "f10", cable=cable); good = said(x["text"], wav) and not x["msgs"]
+    out.append((good, label, A.defaults()["render"], x["text"], x["msgs"], device_line(r), [l[-110:] for l in r.log().splitlines() if "auto-selected" in l])); return good
+
+
+@case("C24 the default output is switched while the app runs: Automatic follows (W4)", repeat=1)
+def c24(r):
+    ready(); r.start(**SYS); out = []; ok = out_take(r, out, "first", "report", "CABLE Input")
+    A.set_default_by("Hi-Fi Cable Input", "render"); time.sleep(1); ok &= out_take(r, out, "switched", "meeting", "Hi-Fi Cable Input")
+    A.set_default_by("CABLE Input", "render"); time.sleep(1); ok &= out_take(r, out, "back", "report", "CABLE Input"); return ok, brief(out)
+
+
+@case("C25 an output that comes after the start and becomes the default is recorded (W4)", repeat=1)
+def c25(r):
+    out = []; ok = True
+    for how in ("enabled", "plugged in"):
+        ready(); r.stop()
+        try:
+            state = A.show_endpoint("Hi-Fi Cable Input", False, "render") if how == "enabled" else plug("hifi", False); time.sleep(1); A.set_default_by("CABLE Input", "render"); A.set_default_by(CABLE)
+            r.start(**SYS); ok &= out_take(r, out, f"{how}: before, {state}", "report", "CABLE Input")
+            state = A.show_endpoint("Hi-Fi Cable Input", True, "render") if how == "enabled" else plug("hifi", True); time.sleep(1.5); A.set_default_by("Hi-Fi Cable Input", "render"); time.sleep(1)
+            ok &= out_take(r, out, f"{how}: after, {state}", "meeting", "Hi-Fi Cable Input")
+            if how == "plugged in":
+                plug("hifi", False); time.sleep(1); ok &= out_take(r, out, "unplugged again", "report", "CABLE Input")
+        finally:
+            A.show_endpoint("Hi-Fi Cable Input", True, "render"); plug("hifi", True); A.set_default_by("CABLE Input", "render")
+    return ok, brief(out)

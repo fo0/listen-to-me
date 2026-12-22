@@ -179,7 +179,7 @@ def g7(r):
 def g8(r):
     r.start(); r.field(); r.env_extra = {"LTM_DBG_PORT": "53112"}; p = r.spawn(); code = p.wait(30); r.env_extra = {}; time.sleep(1.5); r.shot("g8")
     fg = K.foreground(); vis = r.c("print(win() is not None and win().isVisible())")
-    return code == 0 and vis == "True" and r.alive(), brief([code, vis, "in front" if fg[2] == r.proc.pid else "NOT in front", fg, r.msgs()])
+    return code == 0 and vis == "True" and r.alive() and fg[2] == r.proc.pid, brief([code, vis, "in front" if fg[2] == r.proc.pid else "NOT in front", fg, r.msgs()])
 
 
 @case("G9 Quit during a take and during its transcription")
@@ -200,7 +200,8 @@ def g11(r):
     winreg.DeleteKey(winreg.HKEY_CURRENT_USER, RUN)
     try:
         r.start(autostart=True); time.sleep(1); m = json.loads(r.c("print(json.dumps([m for t, m in MSGS]))")); got = run_entries()
-        return bool(got), brief([got, m, [x for x in r.logfile.read_text(encoding="utf-8", errors="replace").splitlines() if "utostart" in x or "Error" in x]])
+        m = [x for x in m if "bare interpreter" not in x]  # true of this source run, not of the exe (F10)
+        return bool(got) and not m, brief([got, m, [x for x in r.logfile.read_text(encoding="utf-8", errors="replace").splitlines() if "utostart" in x or "Error" in x]])
     finally:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
             for n, (v, kind) in before.items():

@@ -78,6 +78,8 @@ def rect(w):
 def tray(text):
     app.tray._menu.aboutToShow.emit()
     a = next(a for a in app.tray._menu.actions() if text.lower() in a.text().lower()); later(a.trigger); return a.text(), a.isEnabled()
+def go(e):
+    k = next(i for i in range(win().stack.count()) if win().stack.widget(i).isAncestorOf(e)); win().stack.setCurrentIndex(k); e.setFocus()
 def combo(c): return [c.currentText(), [c.itemText(i) for i in range(c.count())]]
 def pick(c, text):
     k = next(i for i in range(c.count()) if text in c.itemText(i)); c.setCurrentIndex(k); c.activated.emit(k); return c.currentText()

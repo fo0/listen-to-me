@@ -146,3 +146,47 @@ def f6(r):
     import tempfile
     d = install(r, "quit"); mei = r.c("sys._MEIPASS"); r.take("fox"); t = time.time(); r.c("tray('Quit')", timeout=5); g = r.gone(20); took = round(time.time() - t, 1); left = Path(mei).exists(); end(r)
     return g and not left, brief([mei, g, took, "left behind" if left else "removed"])
+
+
+@case("F7 the exe: Quit while a dictation's model downloads, _MEI folder, next start (BACKLOG 103)", repeat=1)
+def f7(r):
+    from lane_known import quit_in_download
+    install(r, "quit-dictation"); r.stop()
+    try:
+        return quit_in_download(r, "dictation", exe=True)
+    finally:
+        end(r)
+
+
+@case("F8 the exe: Quit while a model download started in Settings runs (BACKLOG 103)", repeat=1)
+def f8(r):
+    from lane_known import quit_in_download
+    install(r, "quit-settings"); r.stop()
+    try:
+        return quit_in_download(r, "settings", exe=True)
+    finally:
+        end(r)
+
+
+@case("F9 the real swap while a dictation's model still downloads (BACKLOG 103)", repeat=1)
+def f9(r):
+    from lane_known import partials
+    from slowproxy import Slow
+    out = []; hf = OUT / "hf-swap"; shutil.rmtree(hf, ignore_errors=True); px = Slow(); d = install(r, "swap in download"); r.stop(); r.env_extra = {**r.env_extra, **px.env(hf)}
+    try:
+        SRV["rate"] = 200e6; r.start(wait=180, model="large-v3"); r.field(); K.tap("f9"); st = r.wait("app.state", "recording", 6, .1); time.sleep(5); r.c("app.post('cancel')"); r.wait("app.state", "idle", 10); part = partials(hf); out += [st, part]
+        out += begin(r); t = time.time(); g = r.gone(120); out.append(("old gone after", g, round(time.time() - t, 1), partials(hf))); t = time.time(); a = arrived(r, d, 90); out.append(("new after", round(time.time() - t, 1), a, partials(hf), px.bytes >> 20)); r.shot("f9")
+        return st and bool(part) and g and a[0].startswith(TAG2) and a[1] and a[2] == ["ListenToMe.exe"] and sum(partials(hf).values()) < 2500, brief(out)
+    finally:
+        end(r); px.close(); shutil.rmtree(hf, ignore_errors=True)
+
+
+@case("F10 the exe: autostart in a profile without the Run key, no message (W5)", repeat=1)
+def f10(r):
+    import winreg
+    from lane_start import RUN, run_entries
+    d = install(r, "autostart"); r.stop(); run_entries(); winreg.DeleteKey(winreg.HKEY_CURRENT_USER, RUN)
+    try:
+        r.start(wait=180, autostart=True); time.sleep(1); got = run_entries(); m = json.loads(r.c("print(json.dumps([m for t, m in MSGS]))")); return str(d) in str(got).replace("\\\\", "\\") and not m, brief([got, m])
+    finally:
+        r.c("from listen_to_me import autostart; autostart.disable()"); end(r)

@@ -101,14 +101,9 @@ def lay(h):
     return hex((K.u32.GetKeyboardLayout(K.u32.GetWindowThreadProcessId(h, None)) or 0) & 0xffffffff)
 
 
-FIX = "import pynput.keyboard._win32 as w; w.VkKeyScan = lambda c: 0x100"  # every character as KEYEVENTF_UNICODE
-
-
-def exact(r, text, before=None, fix=False):
+def exact(r, text, before=None):
     """`text` typed by the app; compared character by character."""
     r.start(injection_mode="type", replacements=f"fox => {text}"); text = f"The quick brown {text} jumps over the lazy dog."; extra = before(r) if before else None
-    if fix:
-        r.c(FIX)
     x = r.take("fox"); got = x["text"]
     return got == text, brief({"want": text, "got": got, "app layout": r.c("import ctypes; print(hex(ctypes.windll.user32.GetKeyboardLayout(0) & 0xffffffff))"), "field layout": lay(K.foreground()[0]), "note": extra, "msgs": x["msgs"]})
 
@@ -153,31 +148,48 @@ def a13(r):
         back()
 
 
-@case("A15 A6, A10 and A11 again with every character sent as Unicode input (is that the fix?)", repeat=1)
-def a15(r):
+@case("A16 live typing with Caps Lock on, and on a German layout")
+def a16(r):
     out = []
-    def caps(r):
-        r.field(); K.key("caps", True); K.key("caps", False); time.sleep(.2); return K.u32.GetKeyState(0x14) & 1
     try:
-        swap_layout("de-DE", "0407:00000407", "00000407"); out.append(exact(r, "Größe ^ ` ´ é @ [ ] { } € \\\\ | ~ 'so' „x“ 😀", fix=True))
-        swap_layout("en-US", "0409:00020409", "00020409"); out.append(exact(r, "The dogs' owner said 'em all, dell'amico, 'a' and \"and\" ~ ^ done.", fix=True))
-        back(); out.append(exact(r, "Please call me at 9, thank you.", caps, fix=True))
-        return all(ok for ok, _ in out), brief(out)
+        for how in ("caps", "german"):
+            if how == "german":
+                swap_layout("de-DE", "0407:00000407", "00000407")
+            r.start(live_typing=True, injection_mode="type"); r.field()
+            if how == "caps":
+                K.key("caps", True); K.key("caps", False); time.sleep(.2)
+            on = K.u32.GetKeyState(0x14) & 1; x = r.take("long", pause=.6); out.append((x["text"].strip() == r.hist()[0].strip() and said(x["text"], "train", "dinner") and x["text"] != x["text"].upper(), how, on, x["text"], x["msgs"]))
+            if how == "caps":
+                K.key("caps", True); K.key("caps", False)
+        return all(o[0] for o in out), brief(out)
     finally:
-        if K.u32.GetKeyState(0x14) & 1 or r.c("import ctypes; print(ctypes.windll.user32.GetKeyState(0x14) & 1)") == "1":
-            K.key("caps", True); K.key("caps", False)
         back()
+
+
+@case("A17 type mode into a console window: PowerShell's Read-Host")
+def a17(r):
+    text = "Größe „Äpfel“ € ^ ` ' @ [ ] { } \\ ñ – 5"; out = []
+    r.start(injection_mode="type", replacements=f"fox => {text}")
+    for name, cmd, flags in (("conhost", ["conhost.exe", "powershell"], 0), ("default terminal", ["powershell"], 0x10)):
+        file = r.dir / f"console-{name[:3]}.txt"; file.unlink(missing_ok=True); title = "LTMCON" + name[:3]
+        c = subprocess.Popen([*cmd, "-NoProfile", "-Command", f"$host.UI.RawUI.WindowTitle = '{title}'; $x = Read-Host; [IO.File]::WriteAllText('{file}', $x)"], creationflags=flags, cwd=str(r.dir)); time.sleep(4)
+        try:
+            h = K.find(title); ok = K.focus(h) if h else False; x = r.take("fox", focus=False, clear=False); r.shot("console-" + name[:3]); front = K.fronts(1); K.tap("enter"); time.sleep(1.5)
+            got = file.read_text(encoding="utf-8") if file.exists() else None; out.append((got == r.hist()[0] and text in got, name, bool(h), ok, front, got, r.hist()[0], x["msgs"]))
+        finally:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(c.pid)], capture_output=True)
+    return all(o[0] for o in out), brief(out)
 
 
 @case("A14 another program holds the clipboard open during the insertion")
 def a14(r):
     r.start(); r.field(); r.clear(); r.mark(); K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("fox")); out = []
-    holder = subprocess.Popen([sys.executable, "-c", "import ctypes, time, tkinter; w = tkinter.Tk(); w.withdraw(); w.update(); u = ctypes.windll.user32; u.OpenClipboard.argtypes = [ctypes.c_void_p]; print(u.OpenClipboard(w.winfo_id()), flush=True); time.sleep(9); u.CloseClipboard()"], stdout=subprocess.PIPE, text=True)
+    holder = subprocess.Popen([sys.executable, "-c", "import ctypes, time, tkinter; w = tkinter.Tk(); w.withdraw(); w.update(); u = ctypes.windll.user32; u.OpenClipboard.argtypes = [ctypes.c_void_p]; print(u.OpenClipboard(w.winfo_id()), flush=True); time.sleep(40); u.CloseClipboard()"], stdout=subprocess.PIPE, text=True)
     held = holder.stdout.readline().strip(); time.sleep(.3); mine = K.u32.OpenClipboard(None)
     if mine:
         K.u32.CloseClipboard()
     was = K.fronts(1); K.focus(K.find("FIELD", r.fieldproc.pid)); time.sleep(.3); out += ["in front with the holder running", was, "then", K.fronts(1)]
-    K.tap("f9"); r.wait_idle(); time.sleep(1); out += ["after", K.fronts(1), f"held {held}, free for others: {mine}, still held: {holder.poll() is None}", r.text(), r.msgs(), [x[-160:] for x in r.log().splitlines() if "lipboard" in x or "inserted" in x]]; holder.wait(20)
+    K.tap("f9"); r.wait_idle(); time.sleep(1); out += ["after", K.fronts(1), f"held {held}, free for others: {mine}, still held: {holder.poll() is None}", r.text(), r.msgs(), [x[-160:] for x in r.log().splitlines() if "lipboard" in x or "inserted" in x]]; holder.kill(); holder.wait()
     y = r.take("meeting"); return bool(out[-3] or out[-2]) and said(y["text"], "meeting"), brief([out, y])
 
 
@@ -280,38 +292,44 @@ def promote(r):
     return ps("Get-ChildItem 'HKCU:\\Control Panel\\NotifyIconSettings' -EA SilentlyContinue | % { Set-ItemProperty $_.PSPath IsPromoted 1 -Type DWord; (Get-ItemProperty $_.PSPath).ExecutablePath }")
 
 
-def tray_choose(r, word, shot="tray"):
-    """Right click on the tray icon, then an entry of its menu, with the mouse.
-    The icon moves: Windows adds a microphone while one is in use."""
-    g = json.loads(r.c("g = app.tray._icon.geometry(); print(json.dumps([g.x(), g.y(), g.width(), g.height()]))"))
-    K.click(g[0] + g[2] / 2, g[1] + g[3] / 2, "right"); time.sleep(.8); r.shot(shot)
-    got = r.c(f"m = app.tray._menu; a = next(a for a in m.actions() if {word!r} in a.text() and a.isVisible()); g = m.actionGeometry(a).center(); p = m.mapToGlobal(g); print(json.dumps([m.isVisible(), p.x(), p.y()]))")
-    vis, ax, ay = json.loads(got); K.click(ax, ay); return vis
+def tray_open(r, shot="tray", at=None):
+    """Right click on the tray icon with the mouse. The icon moves: Windows
+    adds a microphone while one is in use."""
+    if at is None:
+        g = json.loads(r.c("g = app.tray._icon.geometry(); print(json.dumps([g.x(), g.y(), g.width(), g.height()]))")); at = (g[0] + g[2] / 2, g[1] + g[3] / 2)
+    K.click(*at, "right"); time.sleep(.8); r.shot(shot); return r.c("app.tray._menu.isVisible()")
+
+
+def tray_entry(r, word, menu="app.tray._menu"):
+    """A click on an entry of the open menu, with the mouse."""
+    got = r.c(f"m = {menu}; a = next(a for a in m.actions() if {word!r} in a.text() and a.isVisible()); g = m.actionGeometry(a).center(); p = m.mapToGlobal(g); print(json.dumps([p.x(), p.y()]))")
+    K.click(*json.loads(got))
+
+
+def tray_choose(r, word, shot="tray", at=None):
+    vis = tray_open(r, shot, at); tray_entry(r, word); return vis == "True"
+
+
+def tray_take(r, click_field=False, at=None):
+    """Start and Stop in the tray menu; the text, the clipboard, who is in front."""
+    r.field(); r.clear(); r.mark(); pyperclip.copy("OLD CLIP")
+    v1 = tray_choose(r, "Start recording", "tray-start", at and at()); f0 = K.fronts(3, .1); st = r.wait("app.state", "recording", 5, .1)
+    if click_field:
+        K.click(200, 150); time.sleep(.4)
+    f1 = K.fronts(3); A.play(speech("fox")); time.sleep(.3)
+    v2 = tray_choose(r, "Stop", "tray-stop", at and at()); f2 = K.fronts(12); r.wait_idle(); t, m, clip = r.text(), r.msgs(), pyperclip.paste(); r.shot("tray-after")
+    good = {"menu": v1 and v2, "started": st, "text in FIELD": said(t, "fox") and t == r.hist()[-1], "no message": not m, "FIELD in front after Start": f0[-1][1] == "FIELD", "after Stop": f2[-1][1] == "FIELD", "clipboard restored": clip == "OLD CLIP"}
+    return all(good.values()), brief([good, f0, f1, f2, t, m, clip])
 
 
 @case("E6 tray icon: right click, Start and Stop from its menu")
 def e6(r):
-    r.start(); time.sleep(2); note = promote(r); time.sleep(3)
-    r.field(); r.clear(); r.mark()
-    geo = json.loads(r.c("g = app.tray._icon.geometry(); print(json.dumps([g.x(), g.y(), g.width(), g.height()]))")); r.shot("e6-tray")
-    if geo[2] <= 0:
-        return None, f"tray icon has no place on screen: {geo} {note}"
-    choose = lambda word: tray_choose(r, word, "e6-" + word.replace(" ", "-"))
-    v1 = choose("Start recording"); st = r.wait("app.state", "recording", 5, .1); fg1 = K.fronts(); A.play(speech("fox")); time.sleep(.3)
-    v2 = choose("Stop"); fg2 = K.fronts(20); r.wait_idle(); m = r.msgs()
-    ok = st and (said(r.text(), "fox") or (r.text() == "" and any("clipboard" in x for x in m)))
-    return ok, brief([geo, v1, v2, st, fg1, fg2, r.text(), m, r.hist(), "clip " + pyperclip.paste()])
+    r.start(); time.sleep(2); promote(r); time.sleep(3); return tray_take(r)
 
 
 @case("E8 tray icon menu: Start, click into the field, speak, Stop from the menu")
 def e8(r):
-    r.start(); time.sleep(2); promote(r); time.sleep(3); r.field(); r.clear(); r.mark(); h = K.find("FIELD", r.fieldproc.pid)
-    v1 = tray_choose(r, "Start recording", "e8-start"); st = r.wait("app.state", "recording", 5, .1); K.click(200, 150); time.sleep(.5); fg1 = K.fronts(3); A.play(speech("fox")); time.sleep(.3)
-    v2 = tray_choose(r, "Stop", "e8-stop"); fg2 = K.fronts(20); r.wait_idle(); r.shot("e8-after"); m = r.msgs(); t = r.text()
-    y = None
-    v3 = tray_choose(r, "Start recording", "e8-start2"); r.wait("app.state", "recording", 5, .1); K.click(200, 150); time.sleep(.5); A.play(speech("meeting")); time.sleep(.3); K.tap("f9"); r.wait_idle(); y = r.text()
-    ok = st and (said(t, "fox") or any("clipboard" in x for x in m))
-    return ok, brief(["in front after the click", fg1, "after Stop", fg2, "field", t, m, r.hist(), "Start in the menu, click, F9:", y, [v1, v2, v3], [x[-120:] for x in r.log().splitlines() if "inserted" in x]])
+    r.start(); time.sleep(2); promote(r); time.sleep(3); return tray_take(r, True)
 
 
 @case("E7 dictation into a field of the app itself")

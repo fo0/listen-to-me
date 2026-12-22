@@ -289,6 +289,7 @@ def run(lane, src_label, make):
             word = {True: "PASS", False: "FAIL", None: "ERROR"}[ok]
             print(f"### {word} | {src_label} | {name} | run {attempt} | {time.time() - t:.0f}s | {str(why)[:1800]}", flush=True)
             results.append([word, src_label, name, attempt, str(why)])
+            (OUT / f"results-{lane}-{src_label}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
             summary(f"- {word} | {src_label} | {name} | run {attempt}")
             if r is not None:
                 if ok is not True:
@@ -307,7 +308,6 @@ def run(lane, src_label, make):
                     i = K.IN(1); i.u.ki = K.KI(int(v, 16), 0, 2, 0, K.MARK); K._send(i)
             if ok is True:
                 break
-    (OUT / f"results-{lane}-{src_label}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     print("\n==== SUMMARY", lane, src_label)
     for word, _s, name, attempt, why in results:
         print(f"{word:5} {name} (run {attempt}): {why.splitlines()[-1][:300] if why else ''}")

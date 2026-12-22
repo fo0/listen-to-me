@@ -12,13 +12,15 @@ from lane_start import wizard
 from rig import HERE, OUT, SPEECH, Hold, case, speech
 
 
-def user_start(r, allow=False):
-    """Win+R, a program, Enter: Explorer starts it, as from the Start menu.
-    `allow`: what a second start could do for the first, to see if it helps."""
-    p = OUT / "second.pyw"
-    env = {k: v for k, v in r.environ().items() if k.startswith("LTM_") or k in ("APPDATA", "LOCALAPPDATA", "HF_HOME", "PATH")} | {"LTM_DBG_PORT": "53112"}
-    p.write_text(f"import ctypes, os, runpy, sys\nos.environ.update({env!r})\nos.chdir({str(r.dir)!r})\n" + ("ctypes.windll.user32.AllowSetForegroundWindow(-1)\n" if allow else "") + f"sys.argv = ['launcher.py']\nrunpy.run_path({str(HERE / 'launcher.py')!r}, run_name='__main__')\n", encoding="utf-8")
-    K.tap("win+r"); time.sleep(1.2); K.type_text(f'"{sys.executable.replace("python.exe", "pythonw.exe")}" "{p}"'); time.sleep(.3); r.shot("run-box"); K.tap("enter")
+def user_start(r, exe=None):
+    """Win+R, a program, Enter: Explorer starts it, as from the Start menu."""
+    if exe is None:
+        exe = sys.executable.replace("python.exe", "pythonw.exe"); p = OUT / "second.pyw"
+        env = {k: v for k, v in r.environ().items() if k.startswith("LTM_") or k in ("APPDATA", "LOCALAPPDATA", "HF_HOME", "PATH")} | {"LTM_DBG_PORT": "53112"}
+        p.write_text(f"import os, runpy, sys\nos.environ.update({env!r})\nos.chdir({str(r.dir)!r})\nsys.argv = ['launcher.py']\nrunpy.run_path({str(HERE / 'launcher.py')!r}, run_name='__main__')\n", encoding="utf-8"); line = f'"{exe}" "{p}"'
+    else:
+        line = f'"{exe}"'
+    K.tap("win+r"); time.sleep(1.2); K.type_text(line); time.sleep(.3); K.tap("enter")
 
 
 def seen(r, which):
@@ -32,29 +34,30 @@ def covered(r):
 
 
 def visible(x):
-    return x["on top"] and x["minimized"] == "False"
+    return x["on top"] and x["keyboard"] and x["minimized"] == "False"
 
 
-@case("G10 the user starts the app a second time: does its window come up (B10)", repeat=1)
+@case("G10 the user starts the app a second time: its window comes up with the keyboard (B10, W3)", repeat=1)
 def g10(r):
     out = {}
-    def second(label, which, allow=False):
-        covered(r); r.mark(); before = r.c(f"{which} is not None and {which}.isVisible()"); user_start(r, allow); time.sleep(4.5); out[label] = [before, seen(r, which), r.msgs()]; r.shot("g10-" + label.replace(" ", "-")); K.maximize(K.find("FIELD", r.fieldproc.pid), False)
-    wizard(r); second("wizard behind", "wiz()"); second("wizard behind, allowed", "wiz()", True)
-    r.c("wiz().showMinimized()"); time.sleep(.6); second("wizard minimized", "wiz()")
-    r.start(); second("no window open", "win()"); second("settings behind", "win()"); second("settings behind, allowed", "win()", True)
-    r.c("win().showMinimized()"); time.sleep(.6); second("settings minimized", "win()"); second("settings minimized, allowed", "win()", True)
-    return all(visible(v[1]) for k, v in out.items() if "allowed" not in k), brief(out)
+    def second(label, which):
+        covered(r); r.mark(); before = r.c(f"{which} is not None and {which}.isVisible()"); user_start(r); time.sleep(5); out[label] = [before, seen(r, which), r.msgs(), r.c(f"{which}.isMaximized()")]; r.shot("g10-" + label.replace(" ", "-")); K.maximize(K.find("FIELD", r.fieldproc.pid), False)
+    wizard(r); second("wizard behind", "wiz()"); r.c("wiz().showMinimized()"); time.sleep(.6); second("wizard minimized", "wiz()")
+    r.start(); second("no window open", "win()"); second("settings behind", "win()"); r.c("win().showMinimized()"); time.sleep(.6); second("settings minimized", "win()")
+    r.c("win().showMaximized()"); time.sleep(.6); r.c("win().showMinimized()"); time.sleep(.6); second("maximized then minimized", "win()")
+    return all(visible(v[1]) for v in out.values()) and out["maximized then minimized"][3] == "True", brief(out)
 
 
-@case("G12 Settings minimized or behind: 'Settings…' in the tray menu, floating icon menu", repeat=1)
+@case("G12 Settings minimized, maximized or behind: 'Settings…' in the tray menu (W3)", repeat=1)
 def g12(r):
     out = {}; r.start(); time.sleep(2); promote(r); time.sleep(3); settings(r)
-    covered(r); vis = tray_choose(r, "Settings"); time.sleep(1); out["behind, tray"] = [vis, seen(r, "win()")]; r.shot("g12-behind")
-    r.c("win().showMinimized()"); time.sleep(.6); covered(r); vis = tray_choose(r, "Settings"); time.sleep(1); out["minimized, tray"] = [vis, seen(r, "win()")]; r.shot("g12-minimized")
-    r.c("win().showMinimized()"); time.sleep(.6); r.c("app.post('open_history')"); time.sleep(1); out["minimized, open History"] = seen(r, "win()"); r.c("win().showNormal()"); r.c("later(win().close)"); time.sleep(.6)
-    covered(r); vis = tray_choose(r, "Settings"); time.sleep(1.5); out["closed, tray"] = [vis, seen(r, "win()")]
-    return all(visible(v[1] if isinstance(v, list) else v) for v in out.values()), brief(out)
+    def tray(label):
+        covered(r); vis = tray_choose(r, "Settings"); time.sleep(1.2); out[label] = [seen(r, "win()"), vis, r.c("win().isMaximized()")]; r.shot("g12-" + label.replace(" ", "-"))
+    tray("behind"); r.c("win().showMinimized()"); time.sleep(.6); tray("minimized")
+    r.c("win().showMaximized()"); time.sleep(.6); r.c("win().showMinimized()"); time.sleep(.6); tray("maximized then minimized"); r.c("win().showNormal()"); time.sleep(.5)
+    r.c("win().showMinimized()"); time.sleep(.6); r.c("app.post('open_history')"); time.sleep(1); out["minimized, open History"] = [{**seen(r, "win()"), "keyboard": True}]
+    r.c("later(win().close)"); time.sleep(.8); tray("closed")
+    return all(visible(v[0]) for v in out.values()) and out["maximized then minimized"][2] == "True" and out["minimized"][2] == "False", brief(out)
 
 
 @case("M14 user name with umlauts and spaces: config, history, model, temp", repeat=1)

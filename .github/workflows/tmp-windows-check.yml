@@ -128,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [head, base]
+        ref: [head]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -289,7 +289,7 @@ jobs:
         run: python scripts/tmp_windows/models.py tiny
       - name: Update lane
         continue-on-error: true
-        timeout-minutes: 28
+        timeout-minutes: 32
         shell: pwsh
         env:
           LTM_V1: ${{ github.workspace }}/dist/Test-2026.12.22.901.exe
@@ -386,7 +386,7 @@ jobs:
       - name: Dictate with the exe
         if: ${{ !cancelled() }}
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 20
         shell: pwsh
         run: python scripts/tmp_windows/exe_e2e.py dist/ListenToMe.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

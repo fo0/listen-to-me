@@ -10,9 +10,9 @@ from ctypes import wintypes
 MARK, LOST = 0x4C544D01, 0x4C544D02
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-VK = {"ctrl": 0xA2, "rctrl": 0xA3, "alt": 0xA4, "shift": 0xA0, "rshift": 0xA1, "win": 0x5B, "space": 0x20, "enter": 0x0D, "esc": 0x1B,
+VK = {"ctrl": 0xA2, "rctrl": 0xA3, "alt": 0xA4, "altgr": 0xA5, "shift": 0xA0, "rshift": 0xA1, "win": 0x5B, "space": 0x20, "enter": 0x0D, "esc": 0x1B,
       "tab": 0x09, "caps": 0x14, "back": 0x08, "del": 0x2E, "end": 0x23, "home": 0x24, **{f"f{i}": 0x6F + i for i in range(1, 25)}}
-EXT = {0xA3, 0x5B, 0x2E, 0x23, 0x24}
+EXT = {0xA3, 0xA5, 0x5B, 0x2E, 0x23, 0x24}
 
 
 class KI(ctypes.Structure):
@@ -163,3 +163,48 @@ def fronts(n=10, wait=.2):
             out.append(x)
         time.sleep(wait)
     return out
+
+
+def image(pid):
+    """The file name of a process."""
+    import psutil
+    try:
+        return psutil.Process(pid).name()
+    except Exception as exc:
+        return repr(exc)[:60]
+
+
+_UIA = r"""
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$any = [Windows.Automation.Condition]::TrueCondition
+foreach ($w in [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $any)) {
+  if (-not ($w.Current.ClassName -match '%s' -or $w.Current.ProcessId -in @(%s))) { continue }
+  foreach ($e in $w.FindAll('Subtree', $any)) {
+    if ($e.Current.Name -match '%s') { $r = $e.Current.BoundingRectangle; [Console]::WriteLine("$([int]$r.X)|$([int]$r.Y)|$([int]$r.Width)|$([int]$r.Height)|$($e.Current.ControlType.ProgrammaticName)|$($e.Current.Name)") }
+  }
+}
+"""
+
+
+def uia(name, cls="^$", pids=()):
+    """[x, y, name, type] (the middle) of what is on the screen in the top
+    windows of a class or a process, found by its name."""
+    import subprocess
+    q = subprocess.run(["powershell", "-NoProfile", "-Command", _UIA % (cls, ",".join(map(str, pids)) or "-1", name)], capture_output=True, text=True, creationflags=0x08000000, timeout=90)
+    out = []
+    for line in q.stdout.splitlines():
+        x, y, w, h, kind, label = line.split("|", 5)
+        if int(w) > 0 and int(h) > 0:
+            out.append([int(x) + int(w) // 2, int(y) + int(h) // 2, label, kind.split(".")[-1]])
+    if q.stderr.strip():
+        print("   uia:", q.stderr.strip()[:400])
+    return out
+
+
+def minimize_all(but=()):
+    """Every titled window out of the way; the desktop is in front then."""
+    done = []
+    for h, t, pid in windows():
+        if h not in but and cls(h) not in ("Progman", "WorkerW", "Shell_TrayWnd") and not u32.IsIconic(h):
+            u32.ShowWindow(h, 6); done.append(t[:40])
+    return done
