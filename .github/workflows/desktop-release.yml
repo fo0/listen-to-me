@@ -614,13 +614,22 @@ jobs:
         id: changelog
         shell: bash
         run: |
-          LAST_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+          # Without this run's own tag: a re-run of this job finds it on HEAD
+          # when the first attempt got as far as creating the release.
+          LAST_TAG="$(git describe --tags --abbrev=0 --exclude "$TAG" 2>/dev/null || true)"
           if [ -n "$LAST_TAG" ]; then
             RANGE="$LAST_TAG..HEAD"
             echo "Changelog since $LAST_TAG"
           else
             RANGE=""
             echo "No previous tag — full history changelog"
+          fi
+          LOG="$(git log $RANGE --no-merges --pretty=format:"- %s (%h)")"
+          # A second dispatch from a released commit has an empty range, so
+          # v2026.12.11.20 went out with nothing under "Changes". Say so
+          # instead, as a bullet like every other entry the app reads.
+          if [ -z "$LOG" ]; then
+            LOG="- No changes recorded since $LAST_TAG (built again)"
           fi
           # Random heredoc delimiter: the body embeds commit subjects, and a
           # subject that happens to be the delimiter would close the block early
@@ -636,11 +645,11 @@ jobs:
             echo "> choose *More info → Run anyway*."
             echo ""
             echo "## Changes"
-            git log $RANGE --no-merges --pretty=format:"- %s (%h)"
-            echo ""
+            echo "$LOG"
             echo "$DELIM"
           } >> "$GITHUB_OUTPUT"
         env:
+          TAG: ${{ needs.build-windows.outputs.tag }}
           ASSET: ${{ needs.build-windows.outputs.asset }}
 
       - name: Create release
