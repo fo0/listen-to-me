@@ -60,10 +60,17 @@ def _download_watcher(model: ParakeetModel, quantization: str | None, model_dir,
     backend's own directory under a custom model folder, the Hugging Face
     cache otherwise. The total is read at the revision that is downloaded:
     a pinned commit's files are not necessarily the ones on main."""
-    from .progress import DownloadWatcher, directory_size, hub_cache_dir, hub_repo_size
+    from .progress import (
+        DownloadWatcher,
+        directory_size,
+        drop_cut_off_downloads,
+        hub_cache_dir,
+        hub_repo_size,
+    )
 
     path = model_path(model, model_dir)
     folder = path or hub_cache_dir(model.repo)
+    drop_cut_off_downloads(folder)
     total = hub_repo_size(
         model.repo, keep=download_filter(model, quantization), revision=model.revision
     )

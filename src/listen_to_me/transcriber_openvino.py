@@ -203,7 +203,12 @@ class OpenVinoTranscriber:
         else:
             from huggingface_hub import snapshot_download
 
-            from .progress import DownloadWatcher, hub_cache_dir, hub_repo_size
+            from .progress import (
+                DownloadWatcher,
+                drop_cut_off_downloads,
+                hub_cache_dir,
+                hub_repo_size,
+            )
 
             def download():
                 # Already cached → resolve straight from disk, skipping the
@@ -219,8 +224,10 @@ class OpenVinoTranscriber:
             else:
                 # snapshot_download fetches the whole repo, so its full size is
                 # exactly what the percentage is of — no file filter needed.
+                folder = hub_cache_dir(repo, model_dir)
+                drop_cut_off_downloads(folder)
                 watcher = DownloadWatcher(
-                    hub_cache_dir(repo, model_dir),
+                    folder,
                     hub_repo_size(repo),
                     progress,
                     label=f"Downloading {repo}",

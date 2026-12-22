@@ -14083,6 +14083,89 @@ def _parakeet_progress_counts_the_missing_files():
                 sys.modules["huggingface_hub"] = saved_hub
 
 
+def _cut_off_download_leaves_nothing_behind():
+    """What a download that ended with its process left is deleted when the next
+    one of that model starts (BACKLOG 103), for every engine: huggingface_hub
+    never reads it again, so each Quit during a download kept up to 3 GB, and
+    the percentage was of the bytes beyond them. A partial file written to
+    since the app started stays, someone may still be writing it; so does the
+    one an older huggingface_hub continues. No network."""
+    import types
+
+    from listen_to_me import netutil, progress, transcriber, transcriber_openvino
+    from listen_to_me import transcriber_parakeet
+    from listen_to_me.parakeet_models import DEFAULT_MODEL, MODELS
+
+    etag, mb = "0123456789abcdef" * 4, 1024 * 1024
+    old, running, resumed = (f"{etag}{name}.incomplete" for name in (".0a1b2c3d", ".4e5f6a7b", ""))
+    seen: dict = {}
+
+    def snapshot_download(_repo, *, local_files_only=False, **_kwargs):
+        if local_files_only:
+            raise FileNotFoundError("not cached")
+        seen["OpenVINO"] = sorted(path.name for path in blobs.iterdir())
+        return str(folder)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / "models--org--name"
+        blobs = folder / "blobs"
+
+        def whisper():
+            seen["total"] = transcriber._download_watcher("org/name", None, report)._total
+
+        def openvino():
+            cfg = dict(model="tiny", openvino_precision="int8", openvino_device="CPU", model_dir="")
+            transcriber_openvino.OpenVinoTranscriber(cfg).ensure_loaded(progress=report)
+
+        def parakeet():
+            transcriber_parakeet._download_watcher(MODELS[DEFAULT_MODEL], "int8", tmp, report)
+
+        def report(*_args):
+            pass
+
+        hub = types.ModuleType("huggingface_hub")
+        hub.snapshot_download = snapshot_download
+        hub.try_to_load_from_cache = lambda *_args, **_kwargs: None
+        genai = types.ModuleType("openvino_genai")
+        genai.WhisperPipeline = lambda *_args, **_kwargs: object()
+        fakes = {"huggingface_hub": hub, "openvino_genai": genai}
+        saved = {name: sys.modules.get(name) for name in fakes}
+        patched = [
+            (progress, "hub_cache_dir", lambda _repo, _cache_dir=None: folder),
+            (progress, "hub_repo_size", lambda *_args, **_kwargs: 8 * mb),
+            (transcriber_parakeet, "model_path", lambda *_args: str(folder)),
+            (netutil, "bound_hub_requests", lambda: None),
+        ]
+        originals = [(owner, name, getattr(owner, name)) for owner, name, _fake in patched]
+        try:
+            sys.modules.update(fakes)
+            for owner, name, fake in patched:
+                setattr(owner, name, fake)
+            for engine in (whisper, openvino, parakeet):
+                blobs.mkdir(parents=True, exist_ok=True)
+                for name in (old, running, resumed, etag):
+                    (blobs / name).write_bytes(bytes(3 * mb if name == old else mb))
+                before = progress._LOADED_AT - 5
+                for name in (old, resumed, etag):
+                    os.utime(blobs / name, (before, before))
+                engine()
+                left = sorted(path.name for path in blobs.iterdir())
+                assert left == sorted((running, resumed, etag)), (engine.__name__, left)
+        finally:
+            for owner, name, original in originals:
+                setattr(owner, name, original)
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+    # Gone before the download and before the percentage is worked out.
+    assert old not in seen["OpenVINO"], seen
+    assert seen["total"] == 5 * mb, seen
+    progress.drop_cut_off_downloads(None)  # a model whose folder is unknown
+    progress.drop_cut_off_downloads(folder)  # one that was never downloaded
+
+
 def _cpu_threads_resolution():
     """`cpu_threads` (#286): 0 means the performance cores, held to 1–8, an
     explicit count is used as given (within the CPUs there are), and anything
@@ -27252,6 +27335,7 @@ _LIGHT_CHECKS = [
     ("parakeet model registry", _parakeet_model_registry),
     ("Parakeet completes a partial model folder", _parakeet_completes_a_partial_folder),
     ("Parakeet progress counts the missing files", _parakeet_progress_counts_the_missing_files),
+    ("cut-off download leaves nothing behind", _cut_off_download_leaves_nothing_behind),
     ("CPU threads resolution", _cpu_threads_resolution),
     ("diagnostics engine", _diagnostics_engine),
     ("hardware/status probes", _hardware_probes),

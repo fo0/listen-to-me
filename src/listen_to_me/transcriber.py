@@ -183,10 +183,16 @@ def _download_watcher(model_name: str, model_dir, progress):
     repo cannot be resolved — a model download must never fail because its
     progress display could not be set up.
     """
-    from .progress import DownloadWatcher, hub_cache_dir, hub_repo_size
+    from .progress import (
+        DownloadWatcher,
+        drop_cut_off_downloads,
+        hub_cache_dir,
+        hub_repo_size,
+    )
 
     repo = hub_repo_id(model_name)
     folder = hub_cache_dir(repo, model_dir) if repo else None
+    drop_cut_off_downloads(folder)
     total = hub_repo_size(repo) if repo else None
     return DownloadWatcher(folder, total, progress, label=f"Downloading {model_name}")
 
