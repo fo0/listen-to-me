@@ -7487,7 +7487,9 @@ class SettingsWindow(QDialog):
             # the refresh below, and "no longer in the history" would be false.
             log.exception("could not delete the transcript")
             failed = True
+        view = self._history_view()
         self._refresh_history()
+        self._restore_history_view(*view)
         self._focus_history_row(place)
         if unreadable:
             QMessageBox.warning(
@@ -7530,7 +7532,9 @@ class SettingsWindow(QDialog):
         """After a Delete… re-rendered the list, put the focus on the row that
         took the deleted one's place (or the new last one). Qt drops it on
         Refresh above the list once the focused button is gone, and a keyboard
-        user would Tab through every row again to get back (WCAG 2.4.3)."""
+        user would Tab through every row again to get back (WCAG 2.4.3). Only
+        after `_restore_history_view`: rows not laid out yet all claim the top
+        of the list, and making one visible scrolled there (#534)."""
         if place is None:
             return
         rows = self._history_rows()
@@ -7627,7 +7631,9 @@ class SettingsWindow(QDialog):
         except Exception:
             log.exception("could not delete the kept recording")
             failed = True
+        view = self._history_view()
         self._refresh_history()
+        self._restore_history_view(*view)
         self._focus_history_row(place)
         if failed:
             QMessageBox.warning(

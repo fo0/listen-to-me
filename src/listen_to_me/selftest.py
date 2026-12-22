@@ -18044,6 +18044,7 @@ def _history_page_joins_recordings_to_transcripts():
     app = _ensure_qapp()
     apply_theme(app)
 
+    from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QGroupBox, QLabel, QMessageBox, QPushButton
 
     class _YesBox:
@@ -18250,6 +18251,22 @@ def _history_page_joins_recordings_to_transcripts():
             focused = window.focusWidget()
             assert isinstance(focused, QLabel) and focused is not body, focused
             assert focused.selectedText() == "transcript", focused.selectedText()
+            # A Delete… further down leaves the list where it is, too, with the
+            # focus on the row that moved up — it used to jump near the top.
+            view = window._history_view()
+            rows = window._history_rows()
+            place = 1 + [r.property("historyKey") for r in rows].index(view[1])
+            moving_up = rows[place + 1].property("historyKey")
+            _settings_module.QMessageBox = _YesBox
+            next(b for b in rows[place].findChildren(QPushButton) if b.text() == "Delete…").click()
+            _settings_module.QMessageBox = real_box
+            assert window._history_view() == view, (view, window._history_view())
+            target = window._history_rows()[place]
+            assert target.property("historyKey") == moving_up
+            focused = window.focusWidget()
+            assert target.isAncestorOf(focused), focused
+            top = focused.mapTo(window._history_scroll.viewport(), QPoint(0, 0)).y()
+            assert 0 <= top < window._history_scroll.viewport().height(), top
             # At the very top the new row comes into view instead.
             bar.setValue(0)
             stub.history.remove("Newest transcript.", newest)
