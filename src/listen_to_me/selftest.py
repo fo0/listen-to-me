@@ -26222,7 +26222,9 @@ def _selectable_hint_in_a_form_comes_to_rest():
 
     changes = {
         "first shown": top.show,
-        "longer text": lambda: note.setText(text * 9),
+        # Not much longer: Windows cuts a window to the height of the screen, and
+        # the largest of these has to fit into 768 pixels.
+        "longer text": lambda: note.setText(text * 4),
         "narrower": lambda: top.resize(320, 3000),
         "larger font": larger_font,
         "style": lambda: note.setStyleSheet("padding: 9px;"),
@@ -28116,12 +28118,23 @@ def _engine_fallback_card():
         card.box.deleteLater()
 
 
+# The checks about the window in front itself. All others run as if another
+# program's window were there: with the taskbar or the desktop in front of the
+# Windows machine a self-test runs on, no take inserts its text.
+_FRONT_CHECKS = {"tray menu gives the front back", "Windows names its front and its default output"}
+
+
 def _run_checks(checks, imports=()) -> int:
+    from listen_to_me import foreground
+
     lines: list[str] = []
     ok = True
+    shell_in_front = foreground._shell_in_front
 
     def check(name, fn):
         nonlocal ok
+        if name not in _FRONT_CHECKS:
+            foreground._shell_in_front = lambda: ""
         try:
             # A check may return a string to have it land in the report: that
             # is how a check that could not mean anything here (no
@@ -28135,6 +28148,8 @@ def _run_checks(checks, imports=()) -> int:
         except Exception:
             ok = False
             lines.append(f"FAIL {name}\n{traceback.format_exc()}")
+        finally:
+            foreground._shell_in_front = shell_in_front
 
     for name, fn in checks:
         check(name, fn)
