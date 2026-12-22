@@ -42,9 +42,21 @@ from urllib.parse import unquote
 log = logging.getLogger(__name__)
 
 # Seconds a Hugging Face server (or the proxy in front of it) may stay silent
-# before a request is given up: the hub's own limit for its file requests
-# (HF_HUB_DOWNLOAD_TIMEOUT), which its metadata requests lack.
-_HUB_TIMEOUT_S = 10.0
+# before a request is given up — see _hub_timeout(). Twice what the hub allows
+# its file requests, for a proxy that is slow but works; no more, because the
+# hub asks some of these questions six times before it reports the failure.
+_HUB_TIMEOUT_S = 20.0
+
+# The same limit for hf-xet, which moves the files of most repos over its own
+# HTTP stack and reads its settings from the environment. Its defaults — 300 s
+# of silence, 60 s to connect, 5 retries — hold a download from a blocked
+# storage host for about half an hour. Both timeouts are per step: a slow
+# transfer that keeps flowing is not cut.
+_XET_ENVIRONMENT = {
+    "HF_XET_CLIENT_READ_TIMEOUT": f"{_HUB_TIMEOUT_S:.0f}s",
+    "HF_XET_CLIENT_CONNECT_TIMEOUT": f"{_HUB_TIMEOUT_S:.0f}s",
+    "HF_XET_CLIENT_RETRY_MAX_ATTEMPTS": "2",
+}
 
 _insecure = False
 # Whether the huggingface_hub client factory currently matches _insecure. A
@@ -320,11 +332,14 @@ def bound_hub_requests() -> None:
     the running take, and every later one — forever. The limit is on silence
     (connect, each read, each write), never on how long a download takes.
 
-    Out of reach: the file transfers hf-xet does in its own Rust HTTP stack.
+    The file transfers of hf-xet get theirs through _XET_ENVIRONMENT, which it
+    reads when the hub opens its first session; a value the user set wins.
 
     Not done at startup, because it imports huggingface_hub. Never raises: a
     client that cannot be built costs the timeout, not the download.
     """
+    for name, value in _XET_ENVIRONMENT.items():
+        os.environ.setdefault(name, value)
     try:
         with _hub_lock:
             if not _hub_bounded:
@@ -422,8 +437,23 @@ def _build_hub_client(verify: bool):
     )
 
 
+def _hub_timeout() -> float:
+    """The limit for a request the hub sent without one: _HUB_TIMEOUT_S, or
+    more where the user raised the hub's own limits (HF_HUB_ETAG_TIMEOUT,
+    HF_HUB_DOWNLOAD_TIMEOUT) for a slow connection."""
+    try:
+        from huggingface_hub import constants
+    except ImportError:
+        return _HUB_TIMEOUT_S
+    own = (
+        getattr(constants, name, None) or 0
+        for name in ("HF_HUB_ETAG_TIMEOUT", "HF_HUB_DOWNLOAD_TIMEOUT")
+    )
+    return max(_HUB_TIMEOUT_S, *own)
+
+
 def _bound_hub_request(request) -> None:
-    """httpx request hook: _HUB_TIMEOUT_S wherever `request` has no timeout.
+    """httpx request hook: _hub_timeout() wherever `request` has no timeout.
 
     A hook, because the client's own ``timeout=`` cannot do it: the hub's
     metadata calls pass an explicit ``timeout=None``, which overrides it. A
@@ -431,7 +461,7 @@ def _bound_hub_request(request) -> None:
     timeout = dict(request.extensions.get("timeout") or {})
     for phase in ("connect", "read", "write"):
         if timeout.get(phase) is None:
-            timeout[phase] = _HUB_TIMEOUT_S
+            timeout[phase] = _hub_timeout()
     request.extensions = {**request.extensions, "timeout": timeout}
 
 
@@ -462,13 +492,13 @@ def _default_session():
 
 
 def _bounded_session(session):
-    """`session` with _HUB_TIMEOUT_S on every request sent without a timeout —
+    """`session` with _hub_timeout() on every request sent without a timeout —
     what _bound_hub_request does for the httpx-based hub."""
     send = session.send
 
     def bounded(request, **kwargs):
         if kwargs.get("timeout") is None:
-            kwargs["timeout"] = _HUB_TIMEOUT_S  # connect and each read
+            kwargs["timeout"] = _hub_timeout()  # connect and each read
         return send(request, **kwargs)
 
     session.send = bounded

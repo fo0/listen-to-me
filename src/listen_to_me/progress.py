@@ -47,8 +47,9 @@ _MIN_TOTAL_BYTES = 1024 * 1024
 
 # Cap on the metadata request in hub_repo_size, in seconds. HfApi.model_info
 # defaults to no timeout at all, and the size is read before the download
-# starts: a stalled connection would hold the model load forever. The same 10 s
-# netutil.bound_hub_requests gives the metadata requests of the download itself.
+# starts: a stalled connection would hold the model load forever. Shorter than
+# what netutil.bound_hub_requests gives the download's own metadata requests,
+# because a miss here costs only the percentage.
 _METADATA_TIMEOUT_S = 10.0
 
 

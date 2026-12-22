@@ -11312,6 +11312,8 @@ def _insecure_ssl_hub_httpx():
         class Client:
             def __init__(self, **kwargs):
                 built.append((name, kwargs["verify"]))
+                # The only place the timeouts come from (#534).
+                assert netutil._bound_hub_request in kwargs["event_hooks"]["request"], kwargs
 
             def close(self):
                 pass
@@ -11363,7 +11365,9 @@ def _hub_requests_time_out():
     not hold the app in "processing" (#534): the hub's metadata request passes
     an explicit ``timeout=None``, so the limit is filled in per request — by
     the httpx hook, or around ``send`` on the requests-based hub — and only
-    where the hub set none itself. Every backend asks for it before the first
+    where the hub set none itself. A larger limit the user gave the hub counts
+    for it too, and hf-xet, which moves the files on its own HTTP stack, gets
+    its limits through the environment. Every backend asks for it before the first
     network call of a load that is not cached, and never for a cached one."""
     from types import ModuleType, SimpleNamespace
 
@@ -11375,8 +11379,38 @@ def _hub_requests_time_out():
     )
     from listen_to_me.config import DEFAULTS
 
-    limit = netutil._HUB_TIMEOUT_S
-    assert 0 < limit <= 30
+    saved_hub = sys.modules.get("huggingface_hub")
+    try:
+        for etag, download, expected in ((10, 10, 0), (10, 45, 45), (60, None, 60)):
+            hub = ModuleType("huggingface_hub")
+            hub.constants = SimpleNamespace(
+                HF_HUB_ETAG_TIMEOUT=etag, HF_HUB_DOWNLOAD_TIMEOUT=download
+            )
+            sys.modules["huggingface_hub"] = hub
+            assert netutil._hub_timeout() == max(netutil._HUB_TIMEOUT_S, expected), (etag, download)
+        saved_env = {name: os.environ.pop(name, None) for name in netutil._XET_ENVIRONMENT}
+        try:
+            os.environ["HF_XET_CLIENT_READ_TIMEOUT"] = "7m"  # the user's own value wins
+            netutil.bound_hub_requests()
+            seen = {name: os.environ.get(name) for name in netutil._XET_ENVIRONMENT}
+            assert seen == {
+                "HF_XET_CLIENT_READ_TIMEOUT": "7m",
+                "HF_XET_CLIENT_CONNECT_TIMEOUT": "20s",
+                "HF_XET_CLIENT_RETRY_MAX_ATTEMPTS": "2",
+            }, seen
+        finally:
+            for name, value in saved_env.items():
+                os.environ.pop(name, None)
+                if value is not None:
+                    os.environ[name] = value
+    finally:
+        if saved_hub is None:
+            sys.modules.pop("huggingface_hub", None)
+        else:
+            sys.modules["huggingface_hub"] = saved_hub
+
+    limit = netutil._hub_timeout()
+    assert 10 < limit
     request = SimpleNamespace(
         extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool")), "sni": "x"}
     )
@@ -27149,7 +27183,7 @@ def _insecure_hub_client_builds():
     from listen_to_me import netutil
 
     reference = default_client_factory()
-    limit = netutil._HUB_TIMEOUT_S
+    limit = netutil._hub_timeout
     silent = socket.create_server(("127.0.0.1", 0))  # accepts, never answers
     # Without the timeout the request ends here — as a reset, not a timeout.
     watchdog = threading.Timer(10.0, silent.close)
@@ -27157,7 +27191,7 @@ def _insecure_hub_client_builds():
     port = silent.getsockname()[1]
     try:
         watchdog.start()
-        netutil._HUB_TIMEOUT_S = 0.3
+        netutil._hub_timeout = lambda: 0.3
         for verify in (False, True):
             client = netutil._build_hub_client(verify=verify)
             try:
@@ -27174,7 +27208,7 @@ def _insecure_hub_client_builds():
             finally:
                 client.close()
     finally:
-        netutil._HUB_TIMEOUT_S = limit
+        netutil._hub_timeout = limit
         watchdog.cancel()
         silent.close()
         reference.close()
