@@ -92,7 +92,8 @@ DEFAULTS: dict = {
     # model id from Hugging Face. Downloaded automatically on first use.
     "model": "small",
     # Where downloaded models are stored. null = the Hugging Face default
-    # cache (~/.cache/huggingface/hub).
+    # cache (~/.cache/huggingface/hub). A full path, or one below the home
+    # folder as "~/…" (see expand_model_dir).
     "model_dir": None,
     # Transcription backend: "faster-whisper" (NVIDIA CUDA / CPU, default),
     # "openvino" (Intel CPU / GPU / NPU — needs the optional openvino-genai
@@ -483,6 +484,16 @@ def default_model_dir() -> Path:
     if hf_home:
         return Path(hf_home) / "hub"
     return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def expand_model_dir(value):
+    """The model folder as stored or typed, a leading ``~`` replaced by the
+    home folder. The libraries take the path literally: ``~/models`` became a
+    folder named ``~`` in whatever directory the app was started from (#534).
+    Applied where the value enters — `Config.load` and the Settings field — so
+    every engine gets the same folder. Anything but text passes unchanged,
+    like in `_coerce`."""
+    return os.path.expanduser(value) if isinstance(value, str) else value
 
 
 def config_dir() -> Path:
@@ -911,6 +922,7 @@ class Config:
                 with open(self.path, encoding="utf-8-sig") as fh:
                     stored = json.load(fh)
                 self.data = _merge(copy.deepcopy(DEFAULTS), stored)
+                self.data["model_dir"] = expand_model_dir(self.data["model_dir"])
             else:
                 self.save()
             self.load_failed = False

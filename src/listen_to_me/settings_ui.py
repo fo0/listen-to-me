@@ -120,6 +120,7 @@ from .config import (
     DEFAULTS,
     beep_cue,
     default_model_dir,
+    expand_model_dir,
     open_path,
 )
 from .diagnostics import DiagnosticsEngine, model_cache_status
@@ -1901,7 +1902,8 @@ class SettingsWindow(QDialog):
         self.model_dir_edit.setPlaceholderText(str(default_model_dir()))
         self.model_dir_edit.setToolTip(
             "Where speech models are downloaded to and loaded from. Empty = the "
-            "Hugging Face cache, whose path is shown greyed out in the field."
+            "Hugging Face cache, whose path is shown greyed out in the field. Type a "
+            "full path; ~ stands for your home folder."
         )
         # Only a group-box title above it — that is not an accessible name.
         self.model_dir_edit.setAccessibleName("Model download folder")
@@ -4069,17 +4071,36 @@ class SettingsWindow(QDialog):
         self._general_form.setRowVisible(self._hotkey_error, bool(reason))
 
     def _browse_model_dir(self) -> None:
-        initial = self.model_dir_edit.text().strip() or str(default_model_dir())
+        initial = self._model_folder() or str(default_model_dir())
         chosen = QFileDialog.getExistingDirectory(self, "Choose model download folder", initial)
         if chosen:
             self.model_dir_edit.setText(chosen)
 
-    def _open_model_dir(self) -> None:
+    def _model_folder(self) -> str | None:
+        """The model folder field's path, None while it is empty (= the
+        Hugging Face cache)."""
+        return expand_model_dir(self.model_dir_edit.text().strip()) or None
+
+    @staticmethod
+    def _create_model_folder(folder: str) -> None:
+        """Create the typed model folder; OSError when it cannot be used. A
+        relative path is refused, not resolved: it would name another folder
+        on every start from another directory, the login one included."""
         from pathlib import Path
 
-        path = Path(self.model_dir_edit.text().strip() or default_model_dir())
+        path = Path(folder)
+        if not path.is_absolute():
+            raise OSError("It is not a full path.")
+        path.mkdir(parents=True, exist_ok=True)
+
+    def _open_model_dir(self) -> None:
+        typed = self._model_folder()
+        path = typed or default_model_dir()
         try:
-            path.mkdir(parents=True, exist_ok=True)
+            if typed:
+                self._create_model_folder(typed)
+            else:
+                path.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             # A hand-typed path can be invalid (no such drive) or unwritable —
             # a slot that raises leaves a button that looks alive and does
@@ -4672,7 +4693,7 @@ class SettingsWindow(QDialog):
             "compute_type": self.compute_combo.currentText(),
             "beam_size": int(self.beam_spin.value()),
             "cpu_threads": int(self.cpu_threads_spin.value()),
-            "model_dir": self.model_dir_edit.text().strip() or None,
+            "model_dir": self._model_folder(),
             "language": self._selected_language(),
             "initial_prompt": self.initial_prompt_edit.toPlainText().strip(),
             "vad_filter": self.chk_vad.isChecked(),
@@ -5457,7 +5478,7 @@ class SettingsWindow(QDialog):
         if not changed:
             self._set_autoconfig_status(already_set_up_text(rec))
             return rec
-        model_dir = self.model_dir_edit.text().strip() or None
+        model_dir = self._model_folder()
         text, details = confirm_message(rec, changed, model_downloaded(rec, status, model_dir))
         if not self._confirm_autoconfig(text, details):
             self._set_autoconfig_status("")
@@ -8137,7 +8158,7 @@ class SettingsWindow(QDialog):
             "hotkey_mode": "hold" if self.rb_hold.isChecked() else "toggle",
             "language": self._selected_language(),
             "model": self._selected_model(),
-            "model_dir": self.model_dir_edit.text().strip() or None,
+            "model_dir": self._model_folder(),
             "injection_mode": "type" if self.rb_type.isChecked() else "paste",
             "append_space": self.chk_append_space.isChecked(),
             "drop_final_period": self.chk_drop_period.isChecked(),
@@ -8432,13 +8453,11 @@ class SettingsWindow(QDialog):
 
         # Last, because it is the only check that writes. An unusable model
         # folder used to fail at "Open folder" or at the first download on a
-        # worker thread; mkdir catches a typo, a missing drive letter and a
-        # read-only parent alike. Empty = the Hugging Face cache, nothing to do.
+        # worker thread; creating it catches a typo, a missing drive letter and
+        # a read-only parent alike. Empty = the Hugging Face cache, nothing to do.
         if values["model_dir"]:
-            from pathlib import Path
-
             try:
-                Path(values["model_dir"]).mkdir(parents=True, exist_ok=True)
+                self._create_model_folder(values["model_dir"])
             except OSError as exc:
                 self._show_page("Engine")
                 QMessageBox.critical(

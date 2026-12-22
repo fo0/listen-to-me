@@ -280,7 +280,8 @@ load model</b> to fetch the selected model before your first dictation. Progress
 is shown inline (with a <b>Cancel</b> button) and mirrored on the floating icon
 and tray tooltip.</li>
 <li><b>Model storage folder:</b> view or change the location under
-<b>Settings → Engine → Model download folder</b>. When left empty, {APP_NAME}
+<b>Settings → Engine → Model download folder</b> (a full path, or
+<code>~/…</code> for one in your home folder). When left empty, {APP_NAME}
 uses the standard Hugging Face cache (honouring <code>HF_HOME</code> and
 <code>HF_HUB_CACHE</code> if set in your environment).</li>
 <li><b>Custom models:</b> choose <b>Custom model id…</b> in the Whisper model

@@ -268,6 +268,75 @@ def _config_guards_scalar_types():
         assert cfg.load_failed is False
 
 
+def _model_folder_expands_the_home_directory():
+    """`~/models` as the model folder is the one in the home directory (#534),
+    typed into Settings and stored by an older version alike; it became a
+    folder named `~` where the app was started from. Every reader gets the
+    expanded path: the config is what both engines are built from. A path that
+    is not a full one is refused, before anything is created."""
+    import json
+
+    from listen_to_me import settings_ui
+    from listen_to_me.config import Config
+    from listen_to_me.engine_fallback import FallbackConfig
+
+    class _FakeCriticalBox:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        shown: list = []
+
+        @classmethod
+        def critical(cls, *args, **_kwargs):
+            cls.shown.append(args[-1])
+
+    real_box, real_cwd = settings_ui.QMessageBox, os.getcwd()
+    real_home = {name: os.environ.get(name) for name in ("HOME", "USERPROFILE")}
+    app = _ensure_qapp()
+    with _fake_pynput(), tempfile.TemporaryDirectory() as tmp:
+        home, start = Path(tmp) / "home", Path(tmp) / "start"
+        home.mkdir()
+        start.mkdir()
+        os.environ.update(HOME=str(home), USERPROFILE=str(home))
+        os.chdir(start)
+        settings_ui.QMessageBox = _FakeCriticalBox
+        window = None
+        try:
+            stored = Path(tmp) / "old.json"
+            stored.write_text(json.dumps({"model_dir": "~/old"}), encoding="utf-8")
+            cfg = Config(path=stored)
+            assert Path(cfg["model_dir"]) == home / "old", cfg["model_dir"]
+            assert FallbackConfig(cfg)["model_dir"] == cfg["model_dir"]
+
+            window = settings_ui.SettingsWindow(_StubApp(Path(tmp)))
+            notes: list[str] = []
+            window.app.notify = lambda message, force=False: notes.append(message)
+            window.model_dir_edit.setText(" ~/models ")
+            values = window._collect()
+            assert Path(values["model_dir"]) == home / "models", values["model_dir"]
+            assert window._diag_snapshot()["model_dir"] == values["model_dir"]
+            assert window._validate(values) is True, _FakeCriticalBox.shown
+            assert (home / "models").is_dir()
+            for typed in ("models", "%USERPROFILE%/models"):
+                window.model_dir_edit.setText(typed)
+                assert window._validate(window._collect()) is False, typed
+                said = _FakeCriticalBox.shown[-1]
+                assert typed in said and "not a full path" in said, said
+                window._open_model_dir()
+                assert "not a full path" in notes[-1], notes
+            assert not list(start.iterdir()), list(start.iterdir())
+            window.model_dir_edit.setText("")
+            assert window._collect()["model_dir"] is None
+        finally:
+            settings_ui.QMessageBox = real_box
+            os.chdir(real_cwd)
+            for name, value in real_home.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            if window is not None:
+                _delete_now(app, window)
+
+
 def _config_beep_cue_is_held_to_known_values():
     """`beep_sound` / `beep_volume` (#469): `_coerce` fixes their types at
     load, `beep_cue` the choice and the range at the point of use — a
@@ -25216,6 +25285,7 @@ _LIGHT_CHECKS = [
     ("config survives corrupt sections", _config_survives_corrupt_sections),
     ("config survives a scalar source section", _config_survives_a_scalar_source_section),
     ("config guards scalar types", _config_guards_scalar_types),
+    ("model folder expands the home directory", _model_folder_expands_the_home_directory),
     ("config beep cue is held to known values", _config_beep_cue_is_held_to_known_values),
     ("sounds render valid scaled cached WAVs", _sounds_render_valid_scaled_cached_wavs),
     ("config read failure never costs the file", _config_read_failure_never_costs_the_file),
