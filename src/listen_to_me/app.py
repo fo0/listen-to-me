@@ -1486,6 +1486,7 @@ class App:
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication
 
+        from .hotkey_guard import HotkeyGuard
         from .overlay import Overlay
         from .theme import apply_theme
 
@@ -1497,6 +1498,11 @@ class App:
         # settings window would quit it.
         self.qapp.setQuitOnLastWindowClosed(False)
         self._watch_focus()
+        # Our own windows get the keys of a hotkey as well; no control may act
+        # on them. Read per key press, so a changed combination needs no word.
+        self._hotkey_guard = HotkeyGuard(
+            self.qapp, lambda: (self.cfg["hotkey"], self.cfg["system_audio"]["hotkey"])
+        )
         apply_theme(self.qapp)
 
         self.tray.start()

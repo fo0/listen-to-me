@@ -26201,6 +26201,163 @@ def _info_button_and_hotkey_dialog():
         _delete_now(app, dlg)
 
 
+def _own_hotkey_operates_no_control():
+    """A recording hotkey does nothing to the control that has the focus in one
+    of the app's own windows (#534): Qt's buttons take a Space whatever
+    modifiers are held, so the default Ctrl+Alt+Space that ended a dictation
+    also pressed "Don't insert", and the text was gone. Space alone still
+    presses, fields still take what is typed, AltGr included, and the hotkey
+    dialog still gets the combination it is there to capture."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import (
+        QApplication,
+        QLineEdit,
+        QPlainTextEdit,
+        QPushButton,
+        QSpinBox,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    from listen_to_me.hotkey_guard import HotkeyGuard
+    from listen_to_me.keymap import combo_tokens
+    from listen_to_me.widgets import HotkeyCaptureDialog
+
+    for combo, expected in {
+        "<ctrl>+<alt>+<space>": ({"<ctrl>", "<alt>"}, {"<space>"}),
+        "<ctrl_l>+<Alt_Gr>+<page_up>": ({"<ctrl>", "<alt>"}, {"<page_up>"}),
+        "<cmd>++": ({"<cmd>"}, {"+"}),
+        "<ctrl>+<alt>": ({"<ctrl>", "<alt>"}, set()),
+        "": (set(), set()),
+    }.items():
+        assert combo_tokens(combo) == expected, (combo, combo_tokens(combo))
+
+    app = _ensure_qapp()
+    combos = ["<ctrl>+<alt>+<space>", ""]
+    guard = HotkeyGuard(app, lambda: combos)
+    plain, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
+    ctrl_alt = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+    space, clock = (Qt.Key.Key_Space, " "), [0]
+
+    def send(window, kind, key, modifiers, repeat=False):
+        """The way the platform delivers it: to the window, which looks for
+        the control. False = the guard let it through."""
+        code, text = key
+        event = QKeyEvent(kind, code, modifiers, int(code), 0, 0, text, repeat)
+        event.setTimestamp(clock[0])
+        event.ignore()
+        return QApplication.sendEvent(window.windowHandle(), event) and event.isAccepted()
+
+    def press(window, key, modifiers=plain, **kwargs):
+        clock[0] += 5
+        shortcut = send(window, QEvent.Type.ShortcutOverride, key, modifiers, **kwargs)
+        send(window, QEvent.Type.KeyPress, key, modifiers, **kwargs)
+        return shortcut
+
+    def release(window, key, modifiers=plain, **kwargs):
+        clock[0] += 5
+        send(window, QEvent.Type.KeyRelease, key, modifiers, **kwargs)
+
+    def tap(window, key, modifiers=plain):
+        shortcut = press(window, key, modifiers)
+        release(window, key, modifiers)
+        return shortcut
+
+    top, clicks = QWidget(), []
+    button, line, plain_text, number = QPushButton("Cancel"), QLineEdit(), QPlainTextEdit(), QSpinBox()
+    button.clicked.connect(lambda: clicks.append(1))
+    layout = QVBoxLayout(top)
+    for widget in (button, line, plain_text, number):
+        layout.addWidget(widget)
+    dialog = HotkeyCaptureDialog()
+
+    def show(window, focus):
+        window.show()
+        window.activateWindow()
+        focus.setFocus()
+        for _ in range(5):
+            app.processEvents()
+        assert QApplication.focusWidget() is focus, (focus, QApplication.focusWidget())
+
+    try:
+        show(top, button)
+        assert tap(top, space, ctrl_alt), "the hotkey would still set off a shortcut"
+        tap(top, space, ctrl_alt | shift)  # completes the combination as well
+        assert clicks == [], "the hotkey pressed the focused button"
+        assert not tap(top, space) and clicks == [1], "Space alone no longer presses"
+        # The modifiers come up first: the repeats of Space are still the
+        # hotkey's, also the X11 pair that Qt does not mark as one.
+        press(top, space, ctrl_alt)
+        press(top, space, repeat=True)
+        release(top, space)
+        clock[0] -= 5
+        press(top, space)
+        release(top, space)
+        assert clicks == [1], "a repeat of the hotkey pressed the focused button"
+        tap(top, space)
+        assert clicks == [1, 1], "the next Space alone was swallowed"
+        # A button pressed by Space alone must not stay down.
+        press(top, space)
+        release(top, space, ctrl_alt)
+        assert clicks == [1, 1, 1] and not button.isDown(), clicks
+
+        # Asked on every press: the settings change the combination.
+        combos[:] = "<f9>", "<ctrl>+<shift>+<space>"
+        tap(top, space, ctrl_alt)
+        assert clicks == [1] * 4, "a former hotkey is still swallowed"
+        tap(top, space, Qt.KeyboardModifier.ControlModifier | shift)
+        assert clicks == [1] * 4, "the system-audio hotkey pressed the focused button"
+        assert tap(top, (Qt.Key.Key_F9, "")) and not tap(top, (Qt.Key.Key_F8, ""))
+
+        # What is typed arrives, also where it is a hotkey: AltGr is Ctrl+Alt.
+        combos[:] = "<ctrl>+<alt>+<space>", "<ctrl>+<alt>+e"
+        letter, euro = (Qt.Key.Key_A, "a"), (Qt.Key.Key_E, "€")
+        for field in (line, plain_text):
+            show(top, field)
+            read = field.text if field is line else field.toPlainText
+            for key, modifiers in ((letter, plain), (space, plain), (euro, ctrl_alt)):
+                tap(top, key, modifiers)
+            assert read() == "a €", (type(field).__name__, read())
+            field.selectAll()
+            tap(top, space, ctrl_alt)
+            assert read() == "a €", (type(field).__name__, "the hotkey typed a blank", read())
+        for combo, key, modifiers in (
+            ("a", letter, plain),
+            ("<shift>+a", (Qt.Key.Key_A, "A"), shift),
+            ("<space>", space, plain),
+        ):
+            combos[:] = (combo,)
+            show(top, line)
+            line.clear()
+            tap(top, key, modifiers)
+            assert line.text() == key[1], (combo, line.text())
+        combos[:] = ("5",)
+        show(top, number)
+        number.selectAll()
+        tap(top, (Qt.Key.Key_5, "5"))
+        assert number.value() == 5, number.value()
+        # A read-only field takes no typing, so there it is only the hotkey.
+        combos[:] = ("a",)
+        line.setReadOnly(True)
+        show(top, line)
+        assert tap(top, letter), "the hotkey reached a read-only field"
+
+        combos[:] = ("<ctrl>+<alt>+<space>",)
+        with _fake_pynput():
+            show(dialog, dialog)
+            for key, modifiers in (
+                (Qt.Key.Key_Control, plain), (Qt.Key.Key_Alt, Qt.KeyboardModifier.ControlModifier)
+            ):
+                press(dialog, (key, ""), modifiers)
+            press(dialog, space, ctrl_alt)
+        assert dialog.result_combo == "<ctrl>+<alt>+<space>", dialog.result_combo
+    finally:
+        _delete_now(app, dialog)
+        _delete_now(app, top)
+        _delete_now(app, guard)
+
+
 def _settings_search_popup_and_disambiguation():
     """SettingsSearch widens its completer popup to >= 400 px and disambiguates
     duplicate labels on the same page so neither Audio max-length setting is
@@ -27543,6 +27700,7 @@ _LIGHT_CHECKS = [
     ("hero and light/dark icon contrast", _hero_and_icon_contrast),
     ("bundled changelog parser", _bundled_changelog_parser),
     ("info button and hotkey capture dialog", _info_button_and_hotkey_dialog),
+    ("own hotkey operates no control", _own_hotkey_operates_no_control),
     ("settings search popup and duplicate disambiguation",
      _settings_search_popup_and_disambiguation),
     ("home what's new and persistent update state",
