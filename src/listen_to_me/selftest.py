@@ -350,9 +350,13 @@ def _config_read_failure_never_costs_the_file():
     """A config that cannot be READ must not be overwritten by the next save:
     the in-memory data is only the defaults then, and the file on disk may be
     intact (a transient AV lock) or recoverable. save() moves it aside once
-    (config.json.bad) so the original stays available."""
+    (config.json.bad) so the original stays available. A write that fails
+    after that move (disk full) has saved nothing: the file goes back to its
+    place — a missing config.json makes the next start a first run — and still
+    counts as unreadable."""
     import json
 
+    from listen_to_me import config as config_module
     from listen_to_me.config import DEFAULTS, Config
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -363,8 +367,21 @@ def _config_read_failure_never_costs_the_file():
         assert cfg.load_failed is True
         assert cfg["language"] == DEFAULTS["language"]  # defaults, not a crash
         assert path.read_text(encoding="utf-8") == broken  # load alone touches nothing
-        assert cfg.save() is True
         bad = path.with_name(path.name + ".bad")
+
+        def disk_full(*_args):
+            raise OSError(28, "No space left on device")
+
+        real_write, config_module.atomic_write_json = config_module.atomic_write_json, disk_full
+        try:
+            assert cfg.save() is False
+        finally:
+            config_module.atomic_write_json = real_write
+        assert cfg.load_failed is True, "a failed write counted as saved"
+        assert path.exists(), "the next start would be a first run"
+        assert path.read_text(encoding="utf-8") == broken and not bad.exists()
+
+        assert cfg.save() is True
         assert bad.read_text(encoding="utf-8") == broken  # original preserved
         assert json.loads(path.read_text(encoding="utf-8"))  # fresh valid config
         assert cfg.load_failed is False
@@ -9156,6 +9173,12 @@ def _auto_update_cycle():
             # --- frozen Windows build: check, download, wait for idle, swap ----
             updater.can_self_update = lambda: True
             assert autoupdate.checks_enabled(cfg)  # despite update_check_on_start off
+            # An unreadable config.json: "on" is the default, not the user's.
+            unreadable = Path(tmp) / "unreadable" / "config.json"
+            unreadable.parent.mkdir()
+            unreadable.write_text('{"auto_update": false, "langu', encoding="utf-8")
+            lost = Config(unreadable)
+            assert lost["auto_update"] is True and not autoupdate.checks_enabled(lost)
             app.state = "recording"
             tick(u)
             assert calls["fetch"] == 1 and app.drain() == [autoupdate.EVENT]

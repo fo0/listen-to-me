@@ -933,10 +933,12 @@ class Config:
         file is moved aside once (config.json.bad, replacing any older .bad —
         the newest casualty is the one worth keeping) so later saves work and
         the original stays recoverable; if even that fails, the save is
-        refused.
+        refused. A write that fails after the move puts the file back: without
+        a config.json the next start would be a first run.
         """
+        bad = self.path.with_name(self.path.name + ".bad")
+        moved = False
         if self.load_failed:
-            bad = self.path.with_name(self.path.name + ".bad")
             try:
                 os.replace(self.path, bad)
             except FileNotFoundError:
@@ -949,13 +951,21 @@ class Config:
                 )
                 return False
             else:
+                moved = True
                 log.warning("moved the unreadable config aside to %s", bad)
-            self.load_failed = False
         try:
             atomic_write_json(self.path, self.data)
         except Exception:
             log.exception("could not save %s", self.path)
+            if moved:
+                try:
+                    os.replace(bad, self.path)
+                except OSError:
+                    log.warning("could not move %s back", bad, exc_info=True)
             return False
+        # Only now: until the values are on disk, the file there is still the
+        # one that could not be read.
+        self.load_failed = False
         return True
 
     def reset(self) -> bool:
