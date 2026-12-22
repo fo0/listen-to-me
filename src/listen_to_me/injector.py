@@ -82,6 +82,21 @@ def _clip_text_equal(stored: str | None, text: str) -> bool:
     return (stored or "").replace("\r\n", "\n") == text.replace("\r\n", "\n")
 
 
+def held_keys(vks) -> set[int] | None:
+    """Those of the Windows virtual keys `vks` that are down right now, or None
+    where the keyboard cannot be polled (off Windows, or the call failed)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        return {vk for vk in vks if user32.GetAsyncKeyState(vk) & 0x8000}
+    except Exception:
+        log.debug("key state poll failed", exc_info=True)
+        return None
+
+
 def modifiers_down() -> bool:
     """Best-effort check whether a modifier key is physically held right now.
 
@@ -91,16 +106,7 @@ def modifiers_down() -> bool:
     poll (GetAsyncKeyState); elsewhere this returns False and the hold-mode
     gate in app._live_typing_gate() is the protection instead.
     """
-    if sys.platform != "win32":
-        return False
-    try:
-        import ctypes
-
-        user32 = ctypes.windll.user32
-        return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in _WIN32_MODIFIER_VKS)
-    except Exception:
-        log.debug("modifier state poll failed", exc_info=True)
-        return False
+    return bool(held_keys(_WIN32_MODIFIER_VKS))
 
 
 def wait_for_quiet_modifiers(timeout: float, poll: float = _SETTLE_POLL_S) -> bool:

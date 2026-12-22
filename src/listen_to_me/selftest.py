@@ -9059,6 +9059,72 @@ def _larger_hotkey_wins():
         for app, less, more in pairs((small, "toggle"), ("<ctrl>+<shift>+m", "toggle")):
             assert run(app, *down, *up) == [less], app.fired
 
+        # The keys a push-to-mute keybind holds down for the take are not the
+        # user's: they must not hand the press that ends it to the larger one.
+        # Windows reports them marked as synthesized, X11 marked and unmarked.
+        tap = "+ctrl", "+alt", "-alt", "-ctrl"
+        for one, other, muted, press, press_larger in (
+            ("<ctrl>+<alt>", "<ctrl>+<alt>+<shift>", ("shift", "f8"), tap, ("+shift", *tap)),
+            ("<f9>", "<ctrl>+<f9>", ("ctrl", "shift", "f8"), ("+f9", "-f9"), ("+ctrl", "+f9")),
+        ):
+            for modes in (("toggle", "toggle"), ("toggle", "hold"), ("hold", "hold")):
+                if one != "<f9>" and modes[0] == "hold":
+                    continue  # fires before the extra key, see Hotkeys.register
+                for marks in (("!",), ("!", "")):
+                    for app, less, more in pairs((one, modes[0]), (other, modes[1])):
+                        case = one, modes, marks, less
+                        run(app, *(f"{mark}+{key}" for key in muted for mark in marks))
+                        assert run(app, *press)[:1] == [less], (case, app.fired)
+                        assert more not in app.fired, (case, app.fired)
+                        run(app, *(f"{mark}-{key}" for key in muted for mark in marks))
+                        assert run(app, *press_larger)[:1] == [more], (case, app.fired)
+                        assert less not in app.fired, (case, app.fired)
+
+        # Windows sends no release to the listener while an elevated window or
+        # the lock screen has the keyboard. What was let go there is asked for,
+        # by the physical key: pynput's plain Shift is only the left one.
+        from pynput.keyboard import Key
+
+        physical: set = set()
+
+        def type_on_windows(app, *events, missed=()):
+            """`run`, with the state Windows reports: it lags one event behind.
+            The releases in `missed` never arrive as events."""
+            app.fired.clear()
+            for event in events + missed:
+                if event not in missed:
+                    send(event)
+                (physical.add if event[0] == "+" else physical.discard)(Key[event[1:]].value.vk)
+            send.settle()
+            return list(app.fired)
+
+        real = hotkeys.held_keys, hotkeys._RECHECK_AFTER_S
+        hotkeys.held_keys = lambda vks: physical & set(vks)
+        try:
+            for one, other, press, press_larger in (
+                (small, large, ("+ctrl_l", "+alt_l", "+space"), down),
+                ("<f9>", "<ctrl>+<f9>", ("+f9",), ("+ctrl_r", "+f9")),
+                ("<ctrl>+<alt>", "<ctrl>+<alt>+<shift>", tap, ("+shift_r", *tap)),
+            ):
+                for mode in ("toggle", "hold"):
+                    for app, less, more in pairs((one, "toggle"), (other, mode)):
+                        hotkeys._RECHECK_AFTER_S = 0.0
+                        let_go = "-shift_r", "-ctrl_r"
+                        type_on_windows(app, "+ctrl_r", "+shift_r", missed=let_go)
+                        if press is tap:  # the Shift spoils one tap, as any key does
+                            assert type_on_windows(app, *tap) == [], app.fired
+                        assert type_on_windows(app, *press) == [less], (one, mode, app.fired)
+                        type_on_windows(app, *(f"-{event[1:]}" for event in press))
+                        assert type_on_windows(app, *press_larger)[:1] == [more], (one, app.fired)
+                        type_on_windows(app, *(f"-{event[1:]}" for event in press_larger))
+                        # A listener that runs late asks about keys that are up
+                        # by now: a tap that short still counts.
+                        hotkeys._RECHECK_AFTER_S = real[1]
+                        assert run(app, *press_larger)[:1] == [more], (one, app.fired)
+                        run(app, *(f"-{event[1:]}" for event in press_larger))
+        finally:
+            hotkeys.held_keys, hotkeys._RECHECK_AFTER_S = real
+
 
 def _hotkey_change_waits_for_the_release():
     """Settings saved while a hold-mode hotkey is down leave its listener alone
