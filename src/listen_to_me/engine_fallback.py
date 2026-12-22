@@ -65,6 +65,10 @@ class FallbackConfig:
     `vram_fallback` section, every other key from `cfg` itself. Read live, so
     a saved change reaches the transcriber on its next use like any other."""
 
+    # For a transcriber whose message names a setting: the fallback engine's
+    # are fields of their own on the Engine page.
+    is_fallback = True
+
     def __init__(self, cfg):
         self._cfg = cfg
 
@@ -109,6 +113,16 @@ def describe_engine(cfg) -> str:
     if backend == "parakeet":
         return f"parakeet · {cfg['parakeet_model']} · {cfg['device']}"
     return f"{backend} · {cfg['model']} · {cfg['device']}"
+
+
+def describe_transcriber(transcriber) -> str:
+    """`describe_engine` for an engine in use. One whose device failed runs on
+    the CPU for the rest of the session, but its notice comes only once, so
+    every later line has to say it too (#534)."""
+    text = describe_engine(transcriber.cfg)
+    if getattr(transcriber, "_forced_cpu", False):
+        text += " failed, running on the CPU"
+    return text
 
 
 class Switch:
@@ -284,7 +298,7 @@ class EngineFallback:
         if want_fallback:
             message = (
                 f"Graphics memory is {reading.percent:.0f} % full — transcribing with the "
-                f"fallback engine ({describe_engine(FallbackConfig(self.app.cfg))}) "
+                f"fallback engine ({describe_transcriber(self.fallback)}) "
                 "until it frees up."
             )
         elif broken:

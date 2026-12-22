@@ -145,7 +145,9 @@ model again, so it never flips back and forth.</li>
 <li>A recording that is running is never interrupted; the switch happens while
 the app is idle, and a notification says which engine is active.</li>
 <li><b>Recommend a fallback for this PC</b> fills in the NPU when the PC has one
-and <a href="#intel">OpenVINO</a> can use it, otherwise the processor.</li>
+and <a href="#intel">OpenVINO</a> can use it, otherwise the processor. An NPU
+that does not work is replaced by the processor for the session, with a
+notification.</li>
 <li>The line under the settings shows the current reading. Without an NVIDIA
 card or driver the memory cannot be read: the line says so and the main engine
 stays active.</li>

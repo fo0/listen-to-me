@@ -292,10 +292,15 @@ class OpenVinoTranscriber:
         self._pipe = None
         self._key = None
         if notify is not None:
+            now, field = "switched to CPU", "Intel device"
+            if getattr(self.cfg, "is_fallback", False):
+                # Not handed back to the main engine, whose memory is what the
+                # switch freed: the CPU keeps the dictation going.
+                now, field = "the fallback engine runs on the CPU", "Fallback device"
             notify(
-                f"Intel {device} acceleration unavailable — switched to CPU for "
+                f"Intel {device} acceleration unavailable — {now} for "
                 "this session. Check your Intel GPU/NPU driver, or set "
-                "Intel device = CPU in Settings → Engine.",
+                f"{field} = CPU in Settings → Engine.",
                 True,  # force: important even when notifications are off
             )
         return True

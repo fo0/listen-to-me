@@ -44,7 +44,7 @@ from .choices import (
     openvino_alternative,
 )
 from .config import DEFAULTS, clamp_setting
-from .engine_fallback import ENGINE_KEYS, FallbackConfig, describe_engine
+from .engine_fallback import ENGINE_KEYS, describe_transcriber
 from .qtutil import elastic_combo, elastic_label
 from .widgets import InfoButton
 
@@ -150,7 +150,8 @@ class EngineFallbackCard:
         self.device_combo = QComboBox()
         self.device_combo.setToolTip(
             "Where the fallback model runs — an NPU or the CPU. A GPU here would "
-            "need the very memory that is full."
+            "need the very memory that is full. A device that does not work is "
+            "replaced by the CPU."
         )
         elastic_combo(self.backend_combo, self.model_combo, self.device_combo)
         form.addRow("Fallback backend:", self.backend_combo)
@@ -342,8 +343,7 @@ class EngineFallbackCard:
         try:
             text = fallback.status_text()
             if fallback.active:
-                engine = describe_engine(FallbackConfig(self._window.app.cfg))
-                text += f" Fallback: {engine}."
+                text += f" Fallback: {describe_transcriber(fallback.fallback)}."
         except Exception:
             log.debug("could not read the fallback status", exc_info=True)
             text = ""

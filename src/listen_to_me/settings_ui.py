@@ -175,7 +175,7 @@ from .system_audio import (
     outputs_without_loopback,
     system_audio_help,
 )
-from .engine_fallback import FallbackConfig, describe_engine, running_config
+from .engine_fallback import FallbackConfig, describe_transcriber, running_config
 from .engine_fallback_card import EngineFallbackCard
 from .update_switches import AutoUpdateSwitches
 from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info
@@ -1119,6 +1119,9 @@ class SettingsWindow(QDialog):
                 # (a property read), so only the on-screen case bothers.
                 if self.isVisible() and self.stack.currentIndex() == self._engine_index:
                     self._refresh_runtime_status()
+                # Home names it as well: a take whose device failed moved the
+                # engine to the CPU.
+                self.home.refresh_engine()
                 # A finished dictation may have added a transcript (and a
                 # failed one a row to retry).
                 self.history_changed()
@@ -5327,7 +5330,7 @@ class SettingsWindow(QDialog):
         runtime = self._runtime_of(getattr(self.app, "transcriber", None))
         running = running_config(self.app)
         if isinstance(running, FallbackConfig):
-            text = f"fallback engine ({describe_engine(running)}) — " + (
+            text = f"fallback engine ({describe_transcriber(self.app.transcriber)}) — " + (
                 "the model loads on the next recording"
                 if runtime is None
                 else self._format_runtime_status(runtime, self._configured_runtime(running))

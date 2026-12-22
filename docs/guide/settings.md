@@ -83,9 +83,12 @@ through the recommendation or `config.json`. Language, prompt, beam size,
 model folder and CPU threads are shared with the main engine. When the usage
 cannot be read (no NVIDIA driver or card), the main engine stays active, a
 notification says so once and the status line under the card names the reason.
-When the fallback engine's model cannot load (OpenVINO not installed, no NPU),
-the app goes back to the main engine after that take, says so once and leaves
-the fallback engine off until it is changed on the card.
+When the **Fallback device** does not work (no NPU in the PC, or no driver for
+it), the fallback engine runs on the CPU for the rest of the session: dictation
+keeps working and the graphics memory stays free. A notification and the status
+line under the card say so. When its model cannot load at all (OpenVINO not
+installed), the app goes back to the main engine after that take, says so once
+and leaves the fallback engine off until it is changed on the card.
 
 Every option has a hover tooltip explaining what it does. The sidebar groups
 the pages into **Home**, **Settings** and **More** (History/Updates/Help).

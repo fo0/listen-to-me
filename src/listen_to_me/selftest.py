@@ -25483,6 +25483,62 @@ def _running_engine_is_named():
             window.force_close()
 
 
+def _fallback_device_that_fails_runs_on_the_cpu():
+    """A fallback engine set to an NPU this PC does not have runs on the CPU,
+    as the last resort that keeps dictation going while the graphics memory is
+    full (#534) — it is not handed back to the main engine. The notice names
+    the fallback's own field (it named "Intel device", the main engine's), and
+    every later line that names the engine says that it is on the CPU."""
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.transcriber_openvino import OpenVinoTranscriber
+
+    def notice(transcriber):
+        said: list[str] = []
+        failed = RuntimeError("no NPU device")
+        assert transcriber._maybe_force_cpu("NPU", failed, lambda text, force: said.append(text))
+        return said[0]
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _fallback_app(
+            Path(tmp), backend="openvino", model="small", openvino_device="npu"
+        )
+        window = stub._settings_window = SettingsWindow(stub)
+        try:
+            stub.check()
+            assert "(openvino · small · npu) until" in stub.notes[-1], stub.notes
+            engine = stub.transcriber
+            said = notice(engine)
+            assert "the fallback engine runs on the CPU for this session" in said, said
+            assert "Fallback device = CPU in Settings → Engine" in said, said
+            assert "Intel device" not in said, said
+            main = notice(OpenVinoTranscriber(stub.cfg))
+            assert "switched to CPU" in main and "Intel device = CPU" in main, main
+
+            # On the CPU now, still the fallback engine, and said so.
+            engine._pipe, engine._key, engine._device = object(), engine._current_key(), "CPU"
+            stub.check()
+            assert stub.transcriber is engine and stub.engine_fallback.active
+            window.fallback_card.refresh_status()
+            on_cpu = "openvino · small · npu failed, running on the CPU"
+            status = window.fallback_card.status.text()
+            assert f"Fallback: {on_cpu}." in status, status
+            window._refresh_runtime_status()
+            running = window.hw_runtime_label.text()
+            assert running == f"fallback engine ({on_cpu}) — CPU · int8", running
+            assert "NPU" in window.home.card_model.detail.text()  # as the switch showed it
+            window.set_app_state("idle")  # the take that found out is over
+            assert "CPU (int8)" in window.home.card_model.detail.text()
+
+            # The next switch of the session knows it from the start.
+            stub.engine_fallback.apply(False)
+            stub.check()
+            assert stub.engine_fallback.active and f"({on_cpu}) until" in stub.notes[-1], stub.notes
+            assert not engine.loaded and "CPU (int8)" in window.home.card_model.detail.text()
+        finally:
+            window.force_close()
+
+
 def _engine_fallback_card():
     """The fallback card on the Engine page answers the whole `vram_fallback`
     section, re-lists model and device for the chosen backend, and its
@@ -25767,6 +25823,10 @@ _LIGHT_CHECKS = [
     ("VRAM switch does not flip-flop", _vram_switch_does_not_flip_flop),
     ("engine fallback swaps the transcriber", _engine_fallback_swaps_the_transcriber),
     ("engine fallback: the running engine is named", _running_engine_is_named),
+    (
+        "engine fallback: a device that fails runs on the CPU",
+        _fallback_device_that_fails_runs_on_the_cpu,
+    ),
     ("engine fallback card", _engine_fallback_card),
     ("foreign-script runs are stripped", _hallucination_script_filter),
     ("segment drop reasons", _hallucination_segment_drop_reason),

@@ -717,7 +717,11 @@ class HomePage(QWidget):
         self._sys_chips_wrap.setVisible(bool(system))
 
     def _engine_str(self, key: str, default: str) -> str:
-        """One setting of the running engine, as text."""
+        """One setting of the running engine, as text. A device that failed
+        this session is the CPU, whatever the setting says."""
+        if key in ("device", "openvino_device"):
+            if getattr(getattr(self._app, "transcriber", None), "_forced_cpu", False):
+                return "cpu"
         try:
             val = running_config(self._app)[key]
         except Exception:
