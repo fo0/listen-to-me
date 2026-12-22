@@ -9118,6 +9118,7 @@ def _auto_update_cycle():
 
     from listen_to_me import autoupdate, netutil, updater
     from listen_to_me import autoupdate_rules as rules
+    from listen_to_me.app import App
     from listen_to_me.config import Config
 
     _ensure_qapp()  # _window_open asks Qt for modal widgets and popups
@@ -9146,6 +9147,11 @@ def _auto_update_cycle():
             self._settings_window = None
             self._progress_active = False
             self._quitting = False
+            self.quits = 0
+
+        def _quit(self):
+            self.quits += 1
+            self._quitting = True
 
         def post(self, kind, payload=None):
             self.events.put((kind, payload))
@@ -9247,7 +9253,9 @@ def _auto_update_cycle():
             u._idle_since = time.monotonic() - rules.IDLE_QUIET_S - 1
             tick(u)
             assert calls["apply"] == [], "the waiting file is hashed again first"
-            assert app.drain() == [autoupdate.EVENT, "quit"] and len(calls["apply"]) == 1
+            # …and it quits in the same step as the swap, not through the queue.
+            assert app.drain() == [autoupdate.EVENT] and len(calls["apply"]) == 1
+            assert app.quits == 1 and app._quitting
             record = rules.load_attempt(state_path)
             assert record["tag"] == "v2099.1.1" and record["restart_pending"] is True
             tick(u)  # no second check before the interval is up
@@ -9392,6 +9400,31 @@ def _auto_update_cycle():
             before = calls["fetch"]
             tick(u6)
             assert u6._failures == 1, "no retry before the backoff is up"
+
+            # --- a hotkey press behind the swap starts no take for the quit to drop
+            class _Polled(_Stub):
+                _poll = App._poll
+
+                def _handle(self, kind, payload):
+                    handled.append(kind)
+                    if kind == autoupdate.EVENT:
+                        self.auto_updater.handle(payload)
+
+                def _check_length_warning(self):
+                    handled.append("ticked on after the quit")
+
+            handled: list = []
+            app7 = _Polled(cfg)
+            app7.auto_updater = u7 = autoupdate.AutoUpdater(app7)
+            path = Path(tmp) / "ListenToMe.auto-update.exe"
+            u7._ready, u7._reverifying = (release, path), True
+            u7._idle_since = time.monotonic() - rules.IDLE_QUIET_S - 1
+            swaps = len(calls["apply"])
+            app7.post(autoupdate.EVENT, ("reverified", release, path))
+            app7.post("hotkey_press", "mic")
+            app7._poll()
+            assert len(calls["apply"]) == swaps + 1 and app7.quits == 1
+            assert handled == [autoupdate.EVENT], handled
 
             # --- the switch off: exactly today's behaviour (no checks here) ------
             cfg["auto_update"] = False

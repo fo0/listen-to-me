@@ -429,4 +429,6 @@ class AutoUpdater:
             self._notify_failed(release.tag, exc)
             return
         log.info("automatic update to %s — restarting", release.tag)
-        self.app.post("quit")
+        # Directly, not posted: a hotkey press queued in the meantime would
+        # come first and start a take for the quit to drop.
+        self.app._quit()

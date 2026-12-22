@@ -1478,9 +1478,11 @@ class App:
     # ------------------------------------------------------------- events
 
     def _poll(self) -> None:
-        # Invoked every 100 ms by the QTimer, which re-arms itself.
+        # Invoked every 100 ms by the QTimer, which re-arms itself. What is
+        # still queued behind a quit is dropped: a hotkey press there would
+        # start a take in an app that is already torn down. getattr: stubs.
         try:
-            while True:
+            while not getattr(self, "_quitting", False):
                 kind, payload = self.events.get_nowait()
                 try:
                     self._handle(kind, payload)
@@ -1488,6 +1490,8 @@ class App:
                     log.exception("error handling event %r", kind)
         except queue.Empty:
             pass
+        if getattr(self, "_quitting", False):
+            return
         self._check_length_warning()
         self._check_silent_microphone()
         self._check_silence_auto_stop()
