@@ -13893,6 +13893,80 @@ def _parakeet_completes_a_partial_folder():
                     sys.modules[name] = module
 
 
+def _parakeet_progress_counts_the_missing_files():
+    """The percentage of a Parakeet download is of the files still to come
+    (#534). The other quantization in the same folder was taken off the total:
+    int8 → fp32 showed 100 % after two thirds, fp32 → int8 no percentage at
+    all, its folder being larger than the whole download. Files of the wanted
+    quantization that are already there do come off. In a custom folder and in
+    the Hugging Face cache; no network."""
+    import types
+
+    from listen_to_me import progress
+    from listen_to_me.parakeet_models import DEFAULT_MODEL, MODELS
+    from listen_to_me.transcriber_parakeet import _download_watcher
+
+    model = MODELS[DEFAULT_MODEL]
+    mb = 1024 * 1024
+    sizes = {
+        "encoder-model.int8.onnx": 6,
+        "decoder_joint-model.int8.onnx": 2,
+        "encoder-model.onnx": 4,
+        "encoder-model.onnx.data": 20,
+        "decoder_joint-model.onnx": 3,
+    }
+
+    class _FakeApi:
+        def model_info(self, repo, **_kwargs):
+            return types.SimpleNamespace(
+                siblings=[
+                    types.SimpleNamespace(rfilename=name, size=size * mb)
+                    for name, size in sizes.items()
+                ]
+            )
+
+    saved_hub, saved_cache_dir = sys.modules.get("huggingface_hub"), progress.hub_cache_dir
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp) / "hub-cache"
+        hub = types.ModuleType("huggingface_hub")
+        hub.HfApi = _FakeApi
+        hub.try_to_load_from_cache = lambda repo, name, revision=None: (
+            str(cache / name) if (cache / name).exists() else None
+        )
+        try:
+            sys.modules["huggingface_hub"] = hub
+            progress.hub_cache_dir = lambda repo, cache_dir=None: cache
+            for model_dir, folder in ((tmp, Path(tmp) / model.dirname), (None, cache)):
+                for present, quantization, expected in (
+                    ((), "int8", 8),
+                    (("encoder-model.int8.onnx", "decoder_joint-model.int8.onnx"), None, 27),
+                    (("encoder-model.onnx.data", "decoder_joint-model.onnx"), "int8", 8),
+                    (("encoder-model.onnx.data", "decoder_joint-model.int8.onnx"), None, 7),
+                ):
+                    folder.mkdir(exist_ok=True)
+                    for old in folder.iterdir():
+                        old.unlink()
+                    for name in present:
+                        with open(folder / name, "wb") as file:
+                            file.truncate(sizes[name] * mb)
+                    where = (model_dir, present, quantization)
+                    reports: list = []
+                    watcher = _download_watcher(
+                        model, quantization, model_dir, lambda *report: reports.append(report)
+                    )
+                    assert watcher._total == expected * mb, (where, watcher._total)
+                    with open(folder / "bytes.incomplete", "wb") as file:
+                        file.truncate(expected * mb // 2)
+                    watcher._report()
+                    assert reports[0][1] == 0.5, (where, reports)
+        finally:
+            progress.hub_cache_dir = saved_cache_dir
+            if saved_hub is None:
+                sys.modules.pop("huggingface_hub", None)
+            else:
+                sys.modules["huggingface_hub"] = saved_hub
+
+
 def _cpu_threads_resolution():
     """`cpu_threads` (#286): 0 means the performance cores, held to 1–8, an
     explicit count is used as given (within the CPUs there are), and anything
@@ -27060,6 +27134,7 @@ _LIGHT_CHECKS = [
     ("parakeet backend logic", _parakeet_backend_logic),
     ("parakeet model registry", _parakeet_model_registry),
     ("Parakeet completes a partial model folder", _parakeet_completes_a_partial_folder),
+    ("Parakeet progress counts the missing files", _parakeet_progress_counts_the_missing_files),
     ("CPU threads resolution", _cpu_threads_resolution),
     ("diagnostics engine", _diagnostics_engine),
     ("hardware/status probes", _hardware_probes),

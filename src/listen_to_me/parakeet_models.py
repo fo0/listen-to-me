@@ -178,6 +178,25 @@ def missing_files(model: ParakeetModel, folder, quantization: str | None) -> lis
     ]
 
 
+def present_size(model: ParakeetModel, quantization: str | None, path) -> int:
+    """Bytes of the files of `quantization` a `fetch_files` into `path` (None =
+    the Hugging Face cache) finds in place and does not download. Offline; a
+    file that cannot be asked for counts as missing."""
+    total = 0
+    for name in model_files(model, quantization):
+        try:
+            file = os.path.join(str(path), name) if path is not None else None
+            if file is None:
+                from huggingface_hub import try_to_load_from_cache
+
+                file = try_to_load_from_cache(model.repo, name, revision=model.revision)
+            if isinstance(file, str):  # not None, nor the hub's "no such file" marker
+                total += os.path.getsize(file)
+        except Exception:
+            log.debug("no size on disk for %s of %s", name, model.repo, exc_info=True)
+    return total
+
+
 def model_path(model: ParakeetModel, model_dir) -> str | None:
     """The backend's own folder under a custom model_dir; None = the HF cache."""
     return os.path.join(str(model_dir), model.dirname) if model_dir else None

@@ -129,7 +129,7 @@ flowchart TD
     Transcriber -->|"segment_drop_reason / strip_foreign_runs per segment, prompt_tail"| Hallucination
     TranscriberOV -->|"trim_silence, strip_foreign_runs, prompt_tail"| Hallucination
     App -->|"implausible_reason → refuse the take (loop, prompt echo, over 30 characters a second from the microphone)"| Hallucination
-    TranscriberPK -->|"MODELS, model files, fetch_pinned"| ParakeetModels
+    TranscriberPK -->|"MODELS, model files, fetch_files"| ParakeetModels
     App -->|"clip_stats verdict (silent/quiet/ok) for a take with no text"| Diag
     Transcriber -->|"text"| Assistant
     Assistant -->|"cleaned text"| Injector

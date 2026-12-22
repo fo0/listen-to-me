@@ -37,6 +37,7 @@ from .parakeet_models import (
     missing_files,
     model_path,
     parakeet_model,
+    present_size,
 )
 from .transcriber import _PREVIEW_WINDOW_SECONDS, cpu_notice_words, unload_model
 
@@ -59,15 +60,18 @@ def _download_watcher(model: ParakeetModel, quantization: str | None, model_dir,
     backend's own directory under a custom model folder, the Hugging Face
     cache otherwise. The total is read at the revision that is downloaded:
     a pinned commit's files are not necessarily the ones on main."""
-    from .progress import DownloadWatcher, hub_cache_dir, hub_repo_size
+    from .progress import DownloadWatcher, directory_size, hub_cache_dir, hub_repo_size
 
-    folder = model_path(model, model_dir) or hub_cache_dir(model.repo)
-    return DownloadWatcher(
-        folder,
-        hub_repo_size(model.repo, keep=download_filter(model, quantization), revision=model.revision),
-        progress,
-        label=f"Downloading {model.title}",
+    path = model_path(model, model_dir)
+    folder = path or hub_cache_dir(model.repo)
+    total = hub_repo_size(
+        model.repo, keep=download_filter(model, quantization), revision=model.revision
     )
+    if total is not None and folder is not None:
+        # The watcher takes everything in the folder off the total, but only
+        # the wanted files are part of it: the rest is the other quantization.
+        total += directory_size(folder) - present_size(model, quantization, path)
+    return DownloadWatcher(folder, total, progress, label=f"Downloading {model.title}")
 
 
 # Short labels for the status card / log: the provider that leads the list

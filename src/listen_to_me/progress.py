@@ -9,9 +9,9 @@ Two shapes of source feed it:
 
 - The updater streams its asset itself and counts bytes as they arrive, so it
   reports exact progress with no help from here (``updater.download_asset``).
-- The model downloads are performed *inside* faster-whisper, onnx-asr and
-  huggingface_hub, none of which offers a progress callback reachable without
-  reaching into its internals. What all of them do share is where the bytes
+- The model downloads are performed *inside* faster-whisper and
+  huggingface_hub, neither of which offers a progress callback reachable without
+  reaching into its internals. What both do share is where the bytes
   land: a directory on disk. :class:`DownloadWatcher` polls that directory's
   size from a background thread and reports it against the repo's total size
   from the Hugging Face metadata.
