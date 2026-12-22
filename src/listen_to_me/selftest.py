@@ -8607,6 +8607,7 @@ def _own_window_gets_no_transcript():
     Whatever is in front when the text is there decides: a field of the app's
     own that can be written in, or another program's window, gets it as
     always. With the clipboard copy off the notice names the history."""
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
     from listen_to_me import APP_NAME
@@ -8644,6 +8645,7 @@ def _own_window_gets_no_transcript():
 
     qapp = _ensure_qapp()
     window, bare = QWidget(), QWidget()
+    tray_icon = QWidget(None, Qt.WindowType.Window | Qt.WindowType.BypassWindowManagerHint)
     layout = QVBoxLayout(window)
     button, field = QPushButton("Don't insert"), QLineEdit()
     prompt, log_view = QPlainTextEdit(), QPlainTextEdit()
@@ -8746,11 +8748,17 @@ def _own_window_gets_no_transcript():
             bare.activateWindow()
             qapp.processEvents()
             assert qapp.focusWidget() is None and app.own_window_focused
+            # Not the tray icon, which embeds as such a window on X11 and stays
+            # Qt's active one: no transcript was inserted there any more.
+            tray_icon.show()
+            tray_icon.activateWindow()
+            qapp.processEvents()
+            assert qapp.activeWindow() is tray_icon and not app.own_window_focused
         finally:
             qapp.focusChanged.disconnect(note)
             qapp.focusWindowChanged.disconnect(note)
-            window.deleteLater()
-            bare.deleteLater()
+            for widget in (window, bare, tray_icon):
+                widget.deleteLater()
             qapp.processEvents()
 
 

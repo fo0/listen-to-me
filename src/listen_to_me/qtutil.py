@@ -365,10 +365,14 @@ def own_window_takes_no_text() -> bool:
     A field the user can write in — a prompt, the replacement rules — is a
     target like any other: dictating into it works. A spin box is none, it
     refuses a sentence. The floating icon and its bubble never take the focus.
+    Nor does the tray icon, but where it is a window of its own (X11 trays that
+    embed one) Qt calls that active while another program has the keyboard. No
+    window manager handles it, which tells it from the real ones.
     """
     from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
 
-    if QApplication.activeWindow() is None:
+    window = QApplication.activeWindow()
+    if window is None or window.windowFlags() & Qt.WindowType.BypassWindowManagerHint:
         return False
     field = QApplication.focusWidget()
     return not (
