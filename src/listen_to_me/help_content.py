@@ -473,8 +473,9 @@ clear and <code>F5</code> to refresh.</li>
 rows to the clipboard, or <b>Export…</b> them to a plain text file. The tray and
 floating icon menus also include <b>Copy last transcript</b> and <b>Recent
 transcripts</b> (last 5, numbered <code>1</code>&ndash;<code>5</code>).</li>
-<li><b>Retention:</b> cap the number of entries or set <b>Delete transcripts
-after</b> a number of days (default <i>Never</i>).</li>
+<li><b>Retention:</b> cap the number of entries with <b>Transcripts to keep</b>
+or set <b>Delete transcripts after</b> a number of days (default <i>Never</i>).
+Applying a lower limit deletes what is past it at once.</li>
 <li><b>Play &amp; transcribe again:</b> a transcript whose recording is still
 kept has <b>Play</b> and <b>Transcribe again</b> on its row &mdash; the new
 transcript replaces the old one, or goes to the clipboard while the history is
@@ -642,8 +643,9 @@ manually.</li>
 <li>Hotkey, model, backend, microphone, floating icon, assistant and the app
 integrations all go back to their defaults, and <b>autostart is switched
 off</b>.</li>
-<li><b>Kept:</b> your transcript history and every speech model already
-downloaded &mdash; the setup does not download anything again.</li>
+<li><b>Kept:</b> the newest 200 transcripts of your history (the default for
+<b>Transcripts to keep</b>) and every speech model already downloaded &mdash;
+the setup does not download anything again.</li>
 <li>Cancelling the wizard still leaves the defaults in place; the reset itself
 cannot be undone.</li>
 </ul>

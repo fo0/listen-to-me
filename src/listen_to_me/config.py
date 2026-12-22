@@ -374,7 +374,8 @@ DEFAULTS: dict = {
     # Try a transcription that failed once more, automatically, before the
     # take is reported as failed (the model is unloaded in between).
     "transcription_auto_retry": True,
-    # How many of the most recent transcripts to keep.
+    # How many of the most recent transcripts to keep. Applied when a
+    # transcript is added and when the settings are saved.
     "history_max": 200,
     # Delete transcripts older than this many days (0 = keep them until
     # history_max trims them). Applied when a transcript is added, when the

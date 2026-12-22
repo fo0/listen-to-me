@@ -1680,7 +1680,8 @@ def _history_preview_cuts_long_transcripts():
 
 
 def _history_deletes_transcripts_by_age():
-    """`history_days` deletes transcripts older than the limit, and only those.
+    """`history_days` deletes transcripts older than the limit, and only
+    those; `prune` also holds the history to its number of entries.
 
     `prune` drops by the stored time; a time nobody can read is never a reason
     to delete (the file is hand-editable); 0 days keeps everything; `add`
@@ -1718,6 +1719,23 @@ def _history_deletes_transcripts_by_age():
         texts = [e["text"] for e in store.entries()]
         assert "retried" in texts, "the retried take must survive its own store"
         assert "undated" in texts
+
+        # A lowered number of transcripts applies at once, not with the next
+        # dictation (#534): the oldest go, beside the ones past the age limit.
+        capped = TranscriptHistory(Path(tmp) / "capped.json")
+        for age in (40, 3, 2, 1):
+            capped.add(f"{age} days ago", timestamp=now - age * day)
+        assert capped.prune(now) == 0
+        capped.max_entries = 3
+        assert capped.prune(now) == 1
+        assert [e["text"] for e in capped.entries()] == ["1 days ago", "2 days ago", "3 days ago"]
+        capped.max_age_days, capped.max_entries = 3, 2
+        capped.path.write_text(
+            capped.path.read_text(encoding="utf-8").replace("[", '[{"time": 1, "text": "old"},', 1),
+            encoding="utf-8",
+        )
+        assert capped.prune(now) == 2
+        assert [e["text"] for e in capped.entries()] == ["1 days ago", "2 days ago"]
 
         # An unreadable file is reported by _load and left alone.
         path.write_text("{not json", encoding="utf-8")

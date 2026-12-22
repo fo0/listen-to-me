@@ -440,7 +440,9 @@ class TranscriptHistory:
         return (time.time() if now is None else now) - self.max_age_days * _DAY_S
 
     def prune(self, now: float | None = None) -> int:
-        """Delete every transcript older than `max_age_days`; the count deleted.
+        """Delete every transcript older than `max_age_days` and the oldest
+        beyond `max_entries`; the count deleted. A lowered "Transcripts to
+        keep" used to wait for the next dictation to take effect (#534).
 
         Never raises: it runs off a timer and from the settings save, where a
         history file that cannot be read or written must cost the clean-up,
@@ -448,19 +450,22 @@ class TranscriptHistory:
         is left alone, for the reason `add` refuses to write over one.
         """
         cutoff = self._cutoff(now)
-        if cutoff is None:
-            return 0
         with self._lock:
             try:
                 entries = self._load()
             except HistoryUnavailable:
                 return 0
-            kept = [e for e in entries if not _expired(e, cutoff)]
+            kept = [e for e in entries if cutoff is None or not _expired(e, cutoff)]
+            expired = len(entries) - len(kept)
+            kept = kept[-self.max_entries :]
             removed = len(entries) - len(kept)
             if removed:
                 self._save(kept)
         if removed:
-            log.info("deleted %d transcript(s) older than %d day(s)", removed, self.max_age_days)
+            log.info(
+                "deleted %d transcript(s): %d older than %d day(s), %d beyond the newest %d",
+                removed, expired, self.max_age_days, removed - expired, self.max_entries,
+            )
         return removed
 
     def add(self, text: str, timestamp: float | None = None) -> bool:
@@ -716,7 +721,8 @@ class TranscriptHistory:
 def start_prune(history: TranscriptHistory) -> None:
     """Run `history.prune()` once on its own thread — for startup and the
     hourly clean-up, which must not wait on file I/O. A no-op without an age
-    limit, and never raises (`prune` itself does not either)."""
+    limit — time alone never exceeds the number of transcripts, `add` and a
+    settings save hold that — and never raises (`prune` does not either)."""
     if history.max_age_days <= 0:
         return
     try:

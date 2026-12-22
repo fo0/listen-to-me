@@ -116,6 +116,7 @@ from .config import (
     DEFAULT_ASSISTANT_PROMPT,
     DEFAULT_FILLER_PHRASES,
     DEFAULT_SYSTEM_AUDIO_PROMPT,
+    DEFAULTS,
     beep_cue,
     default_model_dir,
     open_path,
@@ -1581,8 +1582,9 @@ class SettingsWindow(QDialog):
         self.factory_reset_button.setProperty("destructive", True)
         self.factory_reset_button.setToolTip(
             "Put every setting back to the value it shipped with and start the setup "
-            "wizard from the first launch again. Your transcript history and the "
-            "already downloaded speech models are kept."
+            "wizard from the first launch again. The newest "
+            f"{DEFAULTS['history_max']} transcripts of your history and the already "
+            "downloaded speech models are kept."
         )
         self.factory_reset_button.clicked.connect(self._factory_reset)
         reset_row = QWidget()
@@ -3196,7 +3198,10 @@ class SettingsWindow(QDialog):
         self.history_max_spin.setRange(10, 5000)
         self.history_max_spin.setSingleStep(10)
         self.history_max_spin.setValue(self._to_int(self.cfg["history_max"], 200))
-        self.history_max_spin.setToolTip("How many of the most recent transcripts to keep. Older ones are dropped.")
+        self.history_max_spin.setToolTip(
+            "How many of the most recent transcripts to keep. Older ones are deleted: a "
+            "lower number takes effect when you apply it, and then with every new transcript."
+        )
         form.addRow("Transcripts to keep:", self.history_max_spin)
         self.history_days_spin = QSpinBox()
         self.history_days_spin.setRange(0, 3650)
@@ -4384,9 +4389,10 @@ class SettingsWindow(QDialog):
             "the app integrations all go back to the values the app shipped "
             "with, autostart is switched off, and the setup wizard from the "
             "first launch opens again.\n\n"
-            "Your transcript history and the speech models already downloaded "
-            "are kept. Unsaved changes in this window are discarded, and the "
-            "reset itself cannot be undone.",
+            f"The newest {DEFAULTS['history_max']} transcripts of your history (the "
+            "default for “Transcripts to keep”) and the speech models already "
+            "downloaded are kept. Unsaved changes in this window are discarded, "
+            "and the reset itself cannot be undone.",
             QMessageBox.StandardButton.Reset | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
