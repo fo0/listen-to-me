@@ -11033,6 +11033,11 @@ def _manual_update_waits_for_a_running_take():
                 window._diag_busy, window._diag_kind = True, kind
                 window._install_ready_update()
                 assert waiting(), (kind, done)
+            # A model it downloads keeps the process, and with it the exe, in
+            # use until the files are complete.
+            window._diag_kind = "model"
+            window._install_ready_update()
+            assert not done and "as soon as the model is loaded" in window.update_status.text()
             window._diag_busy, window._diag_kind = False, None
 
             # Edits made while it waits are named, and no longer once applied.

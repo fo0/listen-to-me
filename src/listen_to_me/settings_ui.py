@@ -590,7 +590,7 @@ class SettingsWindow(QDialog):
         self._model_swapped_from: str | None = None
         self._update_cancel_event: threading.Event | None = None
         # A finished manual download, waiting for the take or test that still
-        # records (see _install_ready_update). A timer rather than App's state
+        # runs (see _install_ready_update). A timer rather than App's state
         # changes: the tests of this window are no App state.
         self._ready_update: Path | None = None
         self._update_wait_timer = QTimer(self)
@@ -6508,9 +6508,10 @@ class SettingsWindow(QDialog):
 
         The download runs beside dictation, so it can end in the middle of a
         take, and quitting then drops the recording. Until the take is recorded
-        *and* transcribed (or a test of this window has let go of the
-        microphone) the file waits and the page says so. No quiet time on top,
-        unlike the automatic update (ADR-0014): this restart was asked for.
+        *and* transcribed (or a test of this window is over: its model download
+        would keep the exe in use) the file waits and the page says so. No
+        quiet time on top, unlike the automatic update (ADR-0014): this restart
+        was asked for.
         It also waits while a question or picker is open, whose answer the
         quit would take away — "Cancel the update and close?" first of all.
 
@@ -6522,16 +6523,12 @@ class SettingsWindow(QDialog):
         busy = self._app_busy()
         if self._ready_update is None:
             return  # cancelled, or the app quit, by an event drained just now
-        testing = self._diag_busy and self._diag_kind in ("tx", "mic")
-        if busy or testing or QApplication.activeModalWidget() is not None:
-            if not self._update_wait_timer.isActive():
-                self._update_wait_timer.start()
-                self._set_update_banner_headline(
-                    "Update ready — installs after this recording"
-                )
+        if busy or self._diag_busy or QApplication.activeModalWidget() is not None:
+            loading = not busy and self._diag_busy and self._diag_kind == "model"
+            self._update_wait_timer.start()
             status = (
-                f"{self._update_download_label} is downloaded. "
-                f"{APP_NAME} restarts as soon as the recording is transcribed."
+                f"{self._update_download_label} is downloaded. {APP_NAME} restarts as soon as "
+                f"the {'model is loaded' if loading else 'recording is transcribed'}."
             )
             # Asked about before the download, but edited since: the restart
             # closes the window without a question.
@@ -6541,6 +6538,11 @@ class SettingsWindow(QDialog):
             # again and again.
             if self.update_status.text() != status:
                 self._set_update_status(status)
+                self._set_update_banner_headline(
+                    "Update ready — installs once the model is loaded"
+                    if loading
+                    else "Update ready — installs after this recording"
+                )
             return
         self._update_wait_timer.stop()
         path, self._ready_update = self._ready_update, None
