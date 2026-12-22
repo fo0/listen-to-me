@@ -2231,6 +2231,59 @@ def _text_replacements():
         assert apply_replacements("keep me", junk) == "keep me"
 
 
+def _rules_that_delete_everything_say_so():
+    """A replacement rule that deletes the whole transcript is reported like
+    a take without text, with the rules as the reason (#534): the take used
+    to end without a word, or to insert the lone "." the rule left behind.
+    What a rule writes itself — an emoji, a full stop — is wanted output."""
+    from listen_to_me.app import apply_replacements, notification_target, preview_replacements
+    from listen_to_me.app import replacements_left_nothing
+    from listen_to_me.failed_takes_text import (
+        EMPTY_REPLACED,
+        REPLACED_NOTE,
+        RETRY_REPLACED,
+        STAYS_NOTE,
+        TRANSCRIPT_STAYS_NOTE,
+        with_note,
+    )
+
+    for text, rules, nothing in (
+        ("Thank you.", "thank you. =>", True),
+        ("Thank you.", "thank you =>", True),
+        ("Thank you — thank you!", "thank you =>\nsmiley => 🙂", True),
+        ("Thank you.", "thank => thanks\nthanks you =>", True),  # by way of a word
+        ("Smiley.", "smiley => 🙂", False),
+        ("Punkt", "punkt => .", False),
+        ("Thank you punkt", "thank you =>\npunkt => .", False),
+        ("Thank you, Anna.", "thank you =>", False),
+        ("...", "thank you =>", False),  # not the rules' doing
+        ("...", "... =>", True),
+    ):
+        result = apply_replacements(text, rules)
+        assert replacements_left_nothing(text, result, rules) is nothing, (text, rules, result)
+        assert preview_replacements(text, rules).startswith("Result: nothing") is nothing
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.cfg["replacements"] = "thank you =>\nsmiley => 🙂\nword =>"
+        for says in ("Thank you.", "word " * 200):  # the second is a repetition loop too
+            app.take(says)
+            assert app.messages.pop() == (REPLACED_NOTE, False), says
+        assert notification_target(REPLACED_NOTE) == ("page", "Engine")
+        assert app.inserted == [] and app.no_speech == 0
+        assert app.rows() == ([], [("empty", EMPTY_REPLACED)] * 2), app.rows()
+        app.take("Smiley.")
+        assert app.inserted == ["🙂."] and app.rows()[0] == ["🙂."] and app.messages == []
+        # The retry goes through the same rules: the row stays, or — for a
+        # take that has a transcript — row and transcript stay as they are.
+        newest, *_, oldest = app.failed_takes.entries()
+        app.again("Thank you.", oldest)
+        assert app.messages[-1] == (with_note(RETRY_REPLACED, STAYS_NOTE), True)
+        app.again("Thank you.", newest)
+        assert app.messages[-1] == (with_note(RETRY_REPLACED, TRANSCRIPT_STAYS_NOTE), True)
+        assert app.rows() == (["🙂."], [("empty", EMPTY_REPLACED)] * 2), app.rows()
+
+
 def _replacement_rules_report_what_was_skipped():
     """The line the Settings page shows under the Text replacements field.
 
@@ -22606,6 +22659,7 @@ _LIGHT_CHECKS = [
         _system_audio_transcript_can_go_to_the_clipboard,
     ),
     ("text replacements", _text_replacements),
+    ("rules that delete everything say so", _rules_that_delete_everything_say_so),
     ("replacement rules report what was skipped", _replacement_rules_report_what_was_skipped),
     ("replacement rules can be tried", _replacement_rules_can_be_tried),
     ("filler filter drops a silent take", _filler_filter_drops_a_silent_take),

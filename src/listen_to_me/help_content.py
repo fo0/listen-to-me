@@ -396,6 +396,8 @@ finished transcripts clean without needing an LLM.</p>
 per line. Matching is case-insensitive on whole words and inserts the right-hand
 side verbatim. An inline status line below the box reports how many rules are
 active and flags any ignored line (for example, a typo using <code>-&gt;</code>).
+An empty right-hand side deletes the word; when that leaves nothing of a
+transcript, nothing is inserted and a notification says so.
 You can also highlight a misheard word in <b>Settings → History</b>, right-click
 it, and choose <b>Add a text replacement for &ldquo;…&rdquo;</b>.</li>
 <li><b>Silent takes (invented phrases):</b> Whisper models can hallucinate

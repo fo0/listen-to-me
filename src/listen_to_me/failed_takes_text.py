@@ -31,7 +31,7 @@ DEFAULT_RETENTION_DAYS = 1
 # "pending" before the transcription starts, then settled.
 STATUS_PENDING = "pending"  # being transcribed — or interrupted, until the next start
 STATUS_OK = "ok"  # a transcript exists
-STATUS_EMPTY = "empty"  # no speech recognized, or dropped as filler
+STATUS_EMPTY = "empty"  # no speech recognized, or dropped as filler or by the rules
 STATUS_FAILED = "failed"  # the transcription raised
 STATUSES = (STATUS_PENDING, STATUS_OK, STATUS_EMPTY, STATUS_FAILED)
 
@@ -64,6 +64,16 @@ AUTO_RETRY_NOTE = "Transcription failed — trying once more."
 INTERRUPTED_ERROR = "The app was closed before the transcription finished."
 EMPTY_NO_SPEECH = "No speech was recognized."
 EMPTY_FILLER = "Dropped as filler — the recording carried no signal."
+# The user's own rules deleted every word ("thank you. =>"): the row's reason,
+# and what the notification of a fresh take and of a retry says.
+EMPTY_REPLACED = "Your text replacement rules removed the whole transcript."
+REPLACED_NOTE = (
+    "Nothing to insert — your text replacement rules (Settings → Engine) removed the "
+    "whole transcript."
+)
+RETRY_REPLACED = (
+    "Your text replacement rules (Settings → Engine) removed the whole transcript of the retry."
+)
 # "Don't insert this transcript" during a retry, which never inserts anything.
 RETRY_WITHHOLD = "Nothing to hold back — a retried recording is never inserted at the cursor."
 

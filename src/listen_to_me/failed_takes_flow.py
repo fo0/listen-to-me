@@ -4,14 +4,16 @@ retry (#363, #506).
 `App._process` hands over here at every point a take's fate is decided. A
 fresh take's audio is kept before the transcription starts (`KeptTake`,
 status "pending") and settled at each way out: "ok" once a transcript exists,
-"empty" for no speech or a filler drop (`no_speech`), "failed" when the
+"empty" for no speech or a filler drop (`no_speech`) or a transcript the
+replacement rules deleted (`emptied_by_rules`), "failed" when the
 transcription raised (`report_failure`, which says where to retry it).
 `transcribe` runs the model, and once more by itself after a failure
 ("transcription_auto_retry"). A retried take's transcript goes into the
 history at the take's own time, replacing the one it had, never to the cursor
 (`finish_retry`) — and the take stays, as "ok", until it expires. A retry
-that finds no speech, produces a recognition error or raises again keeps its
-row with the new error (`no_speech`, `implausible_retry`, `retry_failed`) —
+that finds no speech, produces a recognition error, is deleted by the rules or
+raises again keeps its row with the new error (`no_speech`,
+`implausible_retry`, `emptied_by_rules`, `retry_failed`) —
 or, for a take that already has a transcript, leaves row and transcript as
 they are — unless Delete… or "Clear history…" removed it meanwhile, which
 discards the retry's transcript and says so. `purge_when_due` keeps the
@@ -34,13 +36,16 @@ from .failed_takes import start_purge
 from .failed_takes_text import (
     AUTO_RETRY_NOTE,
     EMPTY_NO_SPEECH,
+    EMPTY_REPLACED,
     EXPIRED_NOTE,
     KEPT_NOTE,
     NOT_KEPT_NOTE,
+    REPLACED_NOTE,
     RETRY_DELETED,
     RETRY_DONE,
     RETRY_NO_SPEECH,
     RETRY_NO_SPEECH_ERROR,
+    RETRY_REPLACED,
     STATUS_EMPTY,
     STATUS_FAILED,
     STATUS_OK,
@@ -389,6 +394,21 @@ def no_speech(
         app._notify_no_speech(audio, source, verdict)
         return
     _keep_row(app, retry, RETRY_NO_SPEECH_ERROR, RETRY_NO_SPEECH, STATUS_EMPTY)
+
+
+def emptied_by_rules(app, retry: dict | None, take: KeptTake | None) -> None:
+    """Report a take whose whole transcript the user's replacement rules
+    deleted. Like one that produced no text (`no_speech`), but with the rules
+    as the reason: the device diagnosis would blame a microphone that worked,
+    and it used to end without a word (#534)."""
+    log.info("transcript dropped: the replacement rules left nothing of it")
+    if retry is not None:
+        _keep_row(app, retry, EMPTY_REPLACED, RETRY_REPLACED, STATUS_EMPTY)
+        return
+    if take is not None:
+        take.settle(STATUS_EMPTY, EMPTY_REPLACED)
+    app.notify(REPLACED_NOTE)
+    app._beep("fail")
 
 
 def implausible_retry(app, retry: dict, reason: str, text: str) -> None:

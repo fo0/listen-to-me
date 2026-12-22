@@ -390,6 +390,10 @@ tee ess => TypeScript
 - A search term may be several words (`cuber netes => Kubernetes`). An **empty
   right-hand side deletes the word** — useful for a filler you never want
   written out. The blank next to it goes too, so no double space is left behind.
+  When the rules delete **every word** of a transcript, nothing is inserted (not
+  the punctuation left over either), a notification says so, and the recording
+  is listed in Settings → History with that reason. Punctuation or an emoji a
+  rule writes itself (`smiley => 🙂`) is inserted.
 - Rules are applied **in the order they are written**, after the assistant, so
   your rules are the final word. Lines starting with `#` are comments; a line
   without `=>` is ignored instead of breaking the rest.

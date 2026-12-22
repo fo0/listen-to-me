@@ -59,6 +59,7 @@ from .failed_takes_flow import (
     PURGE_INTERVAL_S,
     KeptTake,
     add_to_history,
+    emptied_by_rules,
     end_retry,
     finish_retry,
     implausible_retry,
@@ -724,7 +725,7 @@ def preview_replacements(sample: str, spec: str) -> str:
     result = _apply_rules(sample, rules)
     if result == sample:
         return "Unchanged — no rule changes this sentence."
-    if not result.strip():
+    if replacements_left_nothing(sample, result, spec):
         return "Result: nothing — the rules delete every word of it."
     return f"Result: {result}"
 
@@ -1089,6 +1090,32 @@ def apply_replacements(text: str, spec: str) -> str:
     if not text:
         return text
     return _apply_rules(text, parse_replacements(spec))
+
+
+def replacements_left_nothing(text: str, result: str, spec: str) -> bool:
+    """Whether the rules in `spec` deleted everything that was said in `text`,
+    so `result` is empty or only the punctuation around it — "Thank you." with
+    the rule ``thank you =>`` is a lone ".", which nobody dictated.
+
+    A transcript that had no words to begin with is not the rules' doing, and
+    punctuation a rule puts there itself (``punkt => .``) is wanted output.
+    Only punctuation counts: an emoji or a symbol is kept, whoever wrote it.
+    """
+    import unicodedata
+
+    def bare(part: str) -> bool:
+        return all(ch.isspace() or unicodedata.category(ch).startswith("P") for ch in part)
+
+    if not result.strip():
+        return bool(text.strip())
+    if bare(text) or not bare(result):
+        return False
+    for rule in parse_replacements(spec):
+        changed = _apply_rules(text, [rule])
+        if changed != text and rule[1] and bare(rule[1]):
+            return False
+        text = changed
+    return True
 
 
 def _apply_rules(text: str, rules: list[tuple[str, str]]) -> str:
@@ -2274,25 +2301,23 @@ class App:
                         "transcript not inserted — %s (%d chars from %.1fs)",
                         reason, len(full_text), seconds,
                     )
+                    if live is None:
+                        # Stored as the normal path stores a transcript, with
+                        # the user's replacement rules applied (not after live
+                        # typing, which skips them as well).
+                        rules = self.cfg["replacements"]
+                        corrected = apply_replacements(full_text, rules)
+                        if replacements_left_nothing(full_text, corrected, rules):
+                            emptied_by_rules(self, retry, take)
+                            return
+                        full_text = corrected
                     if retry is not None:
-                        implausible_retry(
-                            self, retry, reason,
-                            apply_replacements(full_text, self.cfg["replacements"]),
-                        )
+                        implausible_retry(self, retry, reason, full_text)
                         return
                     kept = False
                     if self.cfg["history_enabled"]:
                         try:
-                            # Stored as the normal path stores a transcript,
-                            # with the user's replacement rules applied (not
-                            # after live typing, which skips them as well).
-                            add_to_history(
-                                self,
-                                apply_replacements(full_text, self.cfg["replacements"])
-                                if live is None
-                                else full_text,
-                                take,
-                            )
+                            add_to_history(self, full_text, take)
                             kept = True
                         except Exception:
                             log.exception("could not add transcript to history")
@@ -2343,8 +2368,12 @@ class App:
                 # append-only typing cannot take it back, so a correction here
                 # would only reach the tail and leave history disagreeing with
                 # what was actually typed.
-                full_text = apply_replacements(full_text, self.cfg["replacements"])
-                text = full_text
+                rules = self.cfg["replacements"]
+                corrected = apply_replacements(full_text, rules)
+                if replacements_left_nothing(full_text, corrected, rules):
+                    emptied_by_rules(self, retry, take)
+                    return
+                text = full_text = corrected
             if retry is not None:
                 finish_retry(self, retry, full_text)
                 return
