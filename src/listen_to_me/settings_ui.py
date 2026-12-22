@@ -1137,6 +1137,15 @@ class SettingsWindow(QDialog):
             return "busy"
         return self._diag.unload()
 
+    def test_copy_on_card(self) -> bool:
+        """Whether the model a test loaded takes memory of the graphics card
+        the VRAM fallback watches: one on the CPU or an Intel device does not.
+        One that is still loading has no runtime yet and may."""
+        runtime = self._runtime_of(self._diag)
+        if runtime is None:
+            return self._diag_busy and self._diag_kind in ("model", "tx")
+        return runtime[0].lower() == "cuda"
+
     def model_unloaded(self) -> None:
         """A model was unloaded: the Engine page's "Running on" line named it."""
         self._refresh_runtime_status()

@@ -3711,14 +3711,16 @@ class App:
 
     def unload_test_copy(self) -> bool:
         """Free the model an open Settings window's test loaded, for the VRAM
-        fallback's switch; returns whether that freed one. Main thread. A
-        test that is running keeps it — the window frees it when that ends
-        (`SettingsWindow._after_model_diagnostic`)."""
+        fallback's switch; returns whether a copy leaves the graphics card
+        with it. Main thread. A test that is running keeps its copy until it
+        ends (`SettingsWindow._after_model_diagnostic`) — that may be before
+        the next reading, so it counts as well."""
         window = self._settings_window
         if window is None:
             return False
         try:
-            return window.unload_diagnostics_model() == "unloaded"
+            on_card = window.test_copy_on_card()  # nothing to read afterwards
+            return window.unload_diagnostics_model() in ("unloaded", "busy") and on_card
         except Exception:
             log.exception("could not unload the settings diagnostics model")
             return False

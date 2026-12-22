@@ -25816,12 +25816,15 @@ def _fallback_switch_frees_the_test_copy():
     memory the switch is there to free. Not under a running test, which gives
     it up when it ends — as does one started while the fallback runs. On the
     main engine a finished test keeps its copy for the next one. The usage
-    both copies release together is not taken for the main model's own."""
+    both copies release together is not taken for the main model's own, also
+    when a running test gives its copy up before the next reading; a copy that
+    never was on the card changes nothing about that measurement."""
     from listen_to_me.engine_fallback import RETURN_READINGS
     from listen_to_me.settings_ui import SettingsWindow
 
-    def load(transcriber):
+    def load(transcriber, device="cuda"):
         transcriber._model, transcriber._key = object(), transcriber._current_key()
+        transcriber._runtime = (device, "int8")
 
     _ensure_qapp()
     with tempfile.TemporaryDirectory() as tmp:
@@ -25830,9 +25833,9 @@ def _fallback_switch_frees_the_test_copy():
         try:
             copy = window._diag._transcriber_for(window._diag_snapshot())
 
-            def finish_test():
+            def finish_test(device="cuda"):
                 gen, _cancel = window._begin_diag("tx")
-                load(copy)
+                load(copy, device)
                 return lambda: window._on_tx_done(gen, "Hallo.")
 
             finish_test()()
@@ -25856,6 +25859,42 @@ def _fallback_switch_frees_the_test_copy():
             assert not copy.loaded, "the finished test kept its model"
             finish_test()()
             assert not copy.loaded, "a test while the fallback runs kept its model"
+
+            def back_on_main():
+                stub.usage["percent"] = 10.0
+                while stub.engine_fallback.active:
+                    stub.check()
+
+            # The running test ends before the next reading: 90 -> 50 % is
+            # both models, and the way back must not wait for room for two.
+            back_on_main()
+            learned = stub.engine_fallback._switch.released
+            load(main)
+            done = finish_test()
+            stub.usage["percent"] = 90.0
+            stub.check()
+            done()
+            stub.usage["percent"] = 50.0
+            stub.check()
+            assert stub.engine_fallback._switch.released == learned, "both models were booked"
+
+            # A copy on the CPU gave nothing back: the 30 points are the main
+            # model's, and 45 % + 30 is no room for it below 70.
+            back_on_main()
+            for running in (False, True):
+                load(main)
+                done = finish_test("cpu")
+                if not running:
+                    done()
+                assert copy.loaded
+                stub.usage["percent"] = 75.0
+                stub.check()
+                stub.usage["percent"] = 45.0
+                stub.check()
+                assert stub.engine_fallback._switch.released == 30.0, running
+                if running:
+                    done()
+                back_on_main()
         finally:
             window.force_close()
 

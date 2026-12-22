@@ -297,9 +297,9 @@ class EngineFallback:
             # usage is no measure of the main model alone — the switch keeps
             # what it learned before. Nothing to free on the way back: a test
             # while the fallback engine runs gives its copy up when it ends.
-            copy_freed = self.app.unload_test_copy()
+            copy_leaves = self.app.unload_test_copy()
             with self._lock:
-                self._switch.switched(reading.percent, was_loaded and not copy_freed)
+                self._switch.switched(reading.percent, was_loaded and not copy_leaves)
         self._retire(old)
         if want_fallback:
             message = (
