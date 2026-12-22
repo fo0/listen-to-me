@@ -6562,6 +6562,14 @@ def _assistant_endpoint(answer):
 
     fake = types.ModuleType("requests")
     fake.post = _post
+    fake.exceptions = types.SimpleNamespace(  # what netutil.describe_error asks for
+        **{
+            name: type(name, (ValueError,), {})
+            for name in (
+                "SSLError", "Timeout", "ConnectionError", "MissingSchema", "InvalidURL"
+            )
+        }
+    )
     saved = sys.modules.get("requests")
     sys.modules["requests"] = fake
     try:
@@ -6612,6 +6620,138 @@ def _assistant_answer_comes_without_its_thinking():
         assert refined(content) == content, content
     kept = "Close it with </think>.\n</think>\nReally."
     assert refined(f"<think>hm</think>{kept}") == kept
+
+
+def _assistant_credentials_stay_out_of_log_and_notification():
+    """The API key and the credentials of the base URL reach neither the log
+    file nor a notification, whatever a failed request quotes (#534).
+
+    `requests` and `http.client` put the URL, or a header they refuse, into
+    their errors, and a server can send either back — as it was, percent-
+    encoded, escaped or as the Basic header. A key that cannot be sent at all
+    is refused before any request, without showing it."""
+    import base64
+    import logging
+    from urllib.parse import quote
+
+    from listen_to_me import app as app_module
+    from listen_to_me import assistant, netutil
+
+    key, password = "sk-dummy/+K\"ey", "dummy-p@ss w0rd"
+    typed, encoded = quote(password, safe=""), quote(key, safe="")
+    basic = base64.b64encode(f"user:{password}".encode()).decode()
+    good = {"enabled": True, "model": "m", "system_prompt": "fix it"}
+    host = "gateway.example/v1"
+
+    def _asked(_headers):
+        raise AssertionError("a request was sent with an unusable key")
+
+    for char in ("\n", "\r", "\t", "\0", "\x7f", "\x9f", "\u200b", "€"):
+        broken = {**good, "base_url": f"https://{host}", "api_key": f"sk-du{char}mmy"}
+        field, reason = assistant.config_problem(broken)
+        assert field == "api_key" and "du" not in reason and "mmy" not in reason, reason
+        with _assistant_endpoint(_asked):
+            try:
+                assistant.refine("hello", broken)
+            except assistant.AssistantError as exc:
+                assert "API key" in str(exc) and "mmy" not in str(exc), exc
+    assert assistant.config_problem({**good, "base_url": f"https://us€r:x@{host}"})[0] == "base_url"
+
+    sent: list[str] = []
+
+    def _answer(headers):
+        sent.append(headers["Authorization"])
+        return '{"choices": [{"message": {"content": "Hello."}}]}'
+
+    with _assistant_endpoint(_answer):
+        assistant.refine("hello", {**good, "base_url": f"https://{host}", "api_key": f" {key}\n"})
+    assert sent == [f"Bearer {key}"], sent
+
+    lines: list[str] = []
+
+    class _Log(logging.Handler):
+        def emit(self, record):
+            lines.append(self.format(record))
+
+    def _raise(message, name="", cause=None):
+        def _post(_headers):
+            kind = getattr(sys.modules["requests"].exceptions, name) if name else RuntimeError
+            raise kind(message) from cause
+
+        return _post
+
+    handler = _Log()
+    handler.setFormatter(netutil.RedactingFormatter("%(message)s"))
+    app_module.log.addHandler(handler)
+    slashed = f"https://user:dummy/pass@{host}"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _StoringApp(Path(tmp))
+            for base_url in (f"https://{host}", f"https://user:{typed}@{host}", slashed):
+                app.cfg["assistant"].update(good, base_url=base_url, api_key=key)
+                for answer in (
+                    _raise(f"Invalid header value {f'Bearer {key}'.encode()!r}"),
+                    _raise(f"404 Client Error: Not Found for url: {base_url}/chat/completions"),
+                    _raise(f"Failed to parse: {base_url}", "InvalidURL"),
+                    _raise("refused", "ConnectionError", OSError(f"{base_url} {key!r}")),
+                    _raise(f"302 to https://x.example/?k={encoded}"),
+                    _raise(f"302 to https://x.example/?k={encoded.replace('%2F', '%2f')}"),
+                    _raise("invalid literal for int() with base 10: 'dummy'"),
+                    f"<p>no such user: Basic {basic}, Bearer {key}</p>",
+                    "x" * 190 + key,
+                    '{"error": "Bearer sk-dummy/+K\\"ey, ' + f'user {password}"}}',
+                ):
+                    lines.clear()
+                    app.messages.clear()
+                    with _assistant_endpoint(answer):
+                        app.take("Hello world.")
+                    assert app.inserted[-1] == "Hello world.", app.messages
+                    shown = "\n".join(lines) + "\n" + "\n".join(m for m, _ in app.messages)
+                    assert "Traceback" in shown and "Assistant failed" in shown, shown
+                    leaks = [key, "sk-du", "%2BK", 'K\\"ey']
+                    if base_url == slashed:
+                        leaks += ["dummy", "pass@"]
+                    elif "@" in base_url:
+                        leaks += [password, typed, basic]
+                    for leak in leaks:
+                        assert leak not in shown, (leak, shown)
+    finally:
+        app_module.log.removeHandler(handler)
+
+    # Every other caller, and every other traceback in the log file: the
+    # credentials of any URL — a proxy's, a model mirror's.
+    for text, clean in (
+        ("proxy http://user:dummy@proxy:8080 refused", "proxy http://***@proxy:8080 refused"),
+        ("Failed to parse: http://user:du@m/my@proxy", "Failed to parse: http://***@proxy"),
+        ("http://localhost:8000/v1/@x", "http://localhost:8000/v1/@x"),
+        ('{"url":"https://x.example","mail":"a@b"}', '{"url":"https://x.example","mail":"a@b"}'),
+        ("https://github.com/fo0/x@1", "https://github.com/fo0/x@1"),
+    ):
+        assert netutil.describe_error(RuntimeError(text)) == clean, text
+    # A placeholder key of one letter does not blank that letter everywhere.
+    assert netutil.redact("an exact x", ("x",)) == "an exact ***"
+    # Hosts only, even for a URL that has none.
+    lines.clear()
+    assistant.log.addHandler(handler)
+    warned, assistant._plaintext_key_warned = assistant._plaintext_key_warned, False
+    try:
+        assistant._warn_if_key_travels_in_clear("http://user:dummy@/v1", key)
+    finally:
+        assistant._plaintext_key_warned = warned
+        assistant.log.removeHandler(handler)
+    assert len(lines) == 1 and "dummy" not in lines[0], lines
+    handlers: list[logging.Handler] = []
+    real_config, real_path = logging.basicConfig, app_module.log_path
+    logging.basicConfig = lambda **kwargs: handlers.extend(kwargs["handlers"])
+    with tempfile.TemporaryDirectory() as tmp:
+        app_module.log_path = lambda: Path(tmp) / "app.log"
+        try:
+            app_module._setup_logging()
+        finally:
+            logging.basicConfig, app_module.log_path = real_config, real_path
+            for made in handlers:
+                made.close()
+    assert handlers and all(isinstance(h.formatter, netutil.RedactingFormatter) for h in handlers)
 
 
 def _assistant_profiles_follow_the_source():
@@ -23500,6 +23640,12 @@ def _save_refuses_an_assistant_profile_with_no_prompt():
                 window.a_url_edit,
             )
             _refused(
+                {**good, "api_key": "sk-du\nmmy"},
+                "Microphone dictation",
+                "the API key contains a character that cannot be sent",
+                window.a_key_edit,
+            )
+            _refused(
                 {**good, "model": ""},
                 "Microphone dictation",
                 "no model name is set",
@@ -24903,6 +25049,8 @@ _LIGHT_CHECKS = [
      _an_unknown_source_is_logged_not_answered_silently),
     ("assistant config is checked", _assistant_config_is_checked),
     ("assistant answer comes without its thinking", _assistant_answer_comes_without_its_thinking),
+    ("assistant credentials stay out of log and notification",
+     _assistant_credentials_stay_out_of_log_and_notification),
     ("assistant profiles follow the source", _assistant_profiles_follow_the_source),
     ("assistant destination names where a recording goes",
      _assistant_destination_names_where_a_recording_goes),

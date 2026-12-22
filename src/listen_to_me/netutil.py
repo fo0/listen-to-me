@@ -30,7 +30,9 @@ and the headless smoke test stay fast.
 from __future__ import annotations
 
 import logging
+import re
 import threading
+import traceback
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +60,65 @@ def verify() -> bool:
     return not _insecure
 
 
-def describe_error(exc: BaseException) -> str:
+_REDACTED = "***"
+# "user:password@" in a URL. A quote or an angle bracket ends it, so that a URL
+# in a JSON or HTML body does not run on to the next "@" behind it. So does a
+# "/", "?" or "#" — unless it follows a ":" that starts no port: then it is an
+# unescaped one in a password. Bounded, for a body full of such beginnings.
+_URL_CREDENTIALS = re.compile(
+    r"://(?:[^\s/?#\"<>:@]{0,200}:(?!\d*[/?#])[^\s\"<>]{0,300}|[^\s/?#\"<>]{0,500})@"
+)
+
+
+def _spelled(char: str) -> str:
+    """A regex for `char` as itself, percent-encoded, or escaped the way
+    `repr` and JSON do it."""
+    forms = [re.escape(char), rf"(?i:\\u{ord(char):04x})"]
+    if char in "\"'\\/":
+        forms.insert(0, re.escape("\\" + char))
+    for encoding in ("utf-8", "latin-1"):
+        try:
+            data = char.encode(encoding)
+        except UnicodeEncodeError:
+            continue
+        forms.append("(?i:" + "".join(f"%{byte:02x}" for byte in data) + ")")
+        forms.append("(?i:" + "".join(rf"\\x{byte:02x}" for byte in data) + ")")
+    return "(?:" + "|".join(forms) + ")"
+
+
+def redact(text: str, secrets: tuple[str, ...] = ()) -> str:
+    """`text` without the credentials of any URL in it, and without `secrets`
+    — in clear, percent-encoded or escaped.
+
+    For everything that quotes a failed request: `requests` and `http.client`
+    put the URL, or the header they refused, into the exception, and a server
+    may send either back. A log file is made to be passed on (#534).
+    """
+    # The longest first: one secret can be a part of another.
+    for secret in sorted(filter(None, secrets), key=len, reverse=True):
+        pattern = "".join(map(_spelled, secret))
+        if len(secret) < 4:  # "x" as a placeholder key: only on its own
+            pattern = rf"(?<![A-Za-z0-9]){pattern}(?![A-Za-z0-9])"
+        text = re.sub(pattern, _REDACTED, text)
+    return _URL_CREDENTIALS.sub(f"://{_REDACTED}@", text)
+
+
+def describe_traceback(exc: BaseException, secrets: tuple[str, ...] = ()) -> str:
+    """The traceback of `exc`, chained ones included, for the log —
+    `log.exception` writes the messages in it as they are. See `redact`."""
+    return redact("".join(traceback.format_exception(exc)).rstrip(), secrets)
+
+
+class RedactingFormatter(logging.Formatter):
+    """The log file's formatter: no line carries the credentials of a URL — of
+    a proxy or a model mirror from the environment, say, whose errors reach
+    the log as tracebacks from all over the app."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
+
+
+def describe_error(exc: BaseException, secrets: tuple[str, ...] = ()) -> str:
     """One sentence a user can act on, for a failed outbound request.
 
     ``requests`` renders an unreachable host as its whole transport chain —
@@ -70,16 +130,18 @@ def describe_error(exc: BaseException) -> str:
     Only the transport failures are translated. The app's own errors
     (``AssistantError``, ``UpdateTrustError``) and an HTTP status raised by
     ``raise_for_status`` already carry wording written for the user, so they
-    pass through untouched — as does anything else, which keeps this safe to
-    wrap around a broad ``except``.
+    pass through as they are — as does anything else, which keeps this safe to
+    wrap around a broad ``except``. Only the credentials of a URL and the
+    caller's `secrets` are taken out of them (:func:`redact`).
 
     Qt-free, and ``requests`` is imported only once there is an exception to
     describe, so nothing here is on the ``--version`` / smoke-test path.
     """
+    message = redact(str(exc), secrets) or exc.__class__.__name__
     try:
         import requests
     except Exception:  # requests not installed — nothing to recognise
-        return str(exc) or exc.__class__.__name__
+        return message
     errors = requests.exceptions
     # SSLError and ConnectTimeout are both ConnectionError subclasses, so the
     # specific cases have to be asked first.
@@ -98,7 +160,7 @@ def describe_error(exc: BaseException) -> str:
         )
     if isinstance(exc, (errors.MissingSchema, errors.InvalidURL)):
         return "the address is not a usable URL — it has to start with http:// or https://."
-    return str(exc) or exc.__class__.__name__
+    return message
 
 
 def apply_insecure_ssl(enabled: bool) -> None:

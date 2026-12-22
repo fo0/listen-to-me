@@ -1086,7 +1086,9 @@ def _retention_days(cfg):
     )
 
 
-def assistant_failure_message(exc: BaseException, inserted: bool = True) -> str:
+def assistant_failure_message(
+    exc: BaseException, inserted: bool = True, secrets: tuple[str, ...] = ()
+) -> str:
     """What to show when the assistant could not clean up a finished dictation.
 
     The Assistant page's "Test connection" has translated transport failures
@@ -1099,14 +1101,15 @@ def assistant_failure_message(exc: BaseException, inserted: bool = True) -> str:
     is not sitting in the settings window looking for it.
 
     The app's own wording (`AssistantError`, e.g. a base_url the config check
-    rejected) and an HTTP status from raise_for_status pass through untouched —
-    describe_error only rewrites the transport failures.
+    rejected) and an HTTP status from raise_for_status pass through —
+    describe_error only rewrites the transport failures, and takes `secrets`
+    (`assistant.secrets`) out of everything else.
 
     Always closes on where the text went: the transcript is never lost to an
     assistant failure, it is inserted unrefined — or, for a retried take
     (`inserted=False`, nothing of it reaches the cursor), stored unrefined.
     """
-    reason = str(netutil.describe_error(exc)).strip()
+    reason = str(netutil.describe_error(exc, secrets)).strip()
     # The translated sentences end in a full stop; a passed-through exception
     # message (or a bare class name) does not, and would run straight into the
     # next sentence.
@@ -2479,9 +2482,18 @@ class App:
                         full_text = text
                         original = recognized
                     except Exception as exc:
-                        log.exception("assistant post-processing failed")
+                        # Not log.exception: the errors of a request quote its
+                        # URL and headers, and those hold the credentials.
+                        secrets = assistant.secrets(acfg)
+                        log.error(
+                            "assistant post-processing failed\n%s",
+                            netutil.describe_traceback(exc, secrets),
+                        )
                         self.notify(
-                            assistant_failure_message(exc, inserted=retry is None), force=True
+                            assistant_failure_message(
+                                exc, inserted=retry is None, secrets=secrets
+                            ),
+                            force=True,
                         )
             if live is None:
                 # Last, so the user's own rules are the final word — the
@@ -3916,11 +3928,10 @@ def _setup_logging() -> None:
         file_error = exc
     if sys.stderr is not None:  # absent in --windowed PyInstaller builds
         handlers.append(logging.StreamHandler())
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        handlers=handlers or [logging.NullHandler()],
-    )
+    formatter = netutil.RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for handler in handlers:
+        handler.setFormatter(formatter)
+    logging.basicConfig(level=logging.INFO, handlers=handlers or [logging.NullHandler()])
     if file_error is not None:
         log.warning("could not open the log file — logging to stderr only (%s)", file_error)
 

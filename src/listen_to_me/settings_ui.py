@@ -4521,6 +4521,8 @@ class SettingsWindow(QDialog):
         """
         if self._assistant_busy:
             return
+        from . import assistant, netutil
+
         source = self.a_test_source_combo.currentData() or SOURCE_MIC
         # Kept for the two result slots: they run after the combo may have been
         # changed again, and a tick that does not say which profile it belongs
@@ -4537,6 +4539,8 @@ class SettingsWindow(QDialog):
             )
             if field == "base_url":
                 widget = self.a_url_edit
+            elif field == "api_key":
+                widget = self.a_key_edit
             else:
                 # An empty per-profile override means "use the shared model",
                 # so the box to fill in is then the shared one — the same rule
@@ -4565,22 +4569,20 @@ class SettingsWindow(QDialog):
         # the answer as the other profile's.
         self.a_test_source_combo.setEnabled(False)
         timeout = values["timeout"]
+        secrets = assistant.secrets(values)
+        endpoint = netutil.redact(values["base_url"], secrets)
         # Name the wait: a cold local model can take a while to answer, and a
         # button that just sits there reads as a hang rather than as patience.
         self._set_assistant_test_status(
-            f"Sending a sample sentence to {values['base_url']} as "
+            f"Sending a sample sentence to {endpoint} as "
             f"“{self._assistant_test_name}” — waiting up to {timeout:.0f} s…"
         )
 
         def work():
             try:
-                from . import assistant
-
                 self._asig.tested.emit(gen, assistant.refine(_A_TEST_SAMPLE, values))
             except Exception as exc:  # surfaced in the UI, never raised at the user
-                from . import netutil
-
-                self._asig.test_failed.emit(gen, netutil.describe_error(exc))
+                self._asig.test_failed.emit(gen, netutil.describe_error(exc, secrets))
 
         threading.Thread(target=work, name="assistant-test", daemon=True).start()
 
@@ -8337,15 +8339,18 @@ class SettingsWindow(QDialog):
                 )
                 # Every key config_problem can name needs a field of its own,
                 # or the caret lands on something the message did not talk
-                # about: base_url is the shared one on the Connection card,
-                # system_prompt is this profile's own prompt box (blank there
-                # used to be reported nowhere at all — assistant._gate read the
-                # profile as disabled and left a log line as the only trace),
+                # about: base_url and api_key are the shared ones on the
+                # Connection card, system_prompt is this profile's own prompt
+                # box (blank there used to be reported nowhere at all —
+                # assistant._gate read the profile as disabled and left a log
+                # line as the only trace),
                 # and the model can come from the profile's own override or
                 # from the shared field, where an empty override means the
                 # shared one is what has to be filled in.
                 if field == "base_url":
                     widget = self.a_url_edit
+                elif field == "api_key":
+                    widget = self.a_key_edit
                 elif field == "system_prompt":
                     widget = prompt_widget
                 else:
