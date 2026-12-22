@@ -249,6 +249,13 @@ class Hold:
             K.key(n, False); time.sleep(.02)
 
 
+def summary(line):
+    """A line of the job summary; the log and the artifact have it as well."""
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+
 # ------------------------------------------------------------------ cases
 CASES = []
 
@@ -279,6 +286,7 @@ def run(lane, src_label, make):
             word = {True: "PASS", False: "FAIL", None: "ERROR"}[ok]
             print(f"### {word} | {src_label} | {name} | run {attempt} | {time.time() - t:.0f}s | {str(why)[:1800]}", flush=True)
             results.append([word, src_label, name, attempt, str(why)])
+            summary(f"- {word} | {src_label} | {name} | run {attempt}")
             if r is not None:
                 if ok is not True:
                     r.shot(f"fail-{attempt}")

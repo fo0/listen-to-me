@@ -2,7 +2,9 @@ name: Temporary Windows check
 
 # TEMPORARY (#534): drives the app on a real Windows runner to check the fixes
 # of the bug roundtrip there. Removed again before the pull request is merged.
-# Which jobs a push runs is in scripts/tmp_windows/plan.txt.
+# Which jobs a push runs is in scripts/tmp_windows/plan.txt. It measures, it is
+# no gate: a failed case leaves the job green and is a FAIL line in the log, in
+# the job summary and in the artifact.
 
 on:
   push:
@@ -106,6 +108,7 @@ jobs:
         shell: pwsh
         run: scripts/tmp_windows/audio.ps1
       - name: Probe
+        continue-on-error: true
         shell: pwsh
         run: python scripts/tmp_windows/probe.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -166,7 +169,7 @@ jobs:
         env:
           PYTHONPATH: src
         run: |
-          export PATH="$PWD/portaudio/out/bin:$PATH"
+          export PATH="$(pwd -W)/portaudio/out/bin:$PATH"
           time python -m listen_to_me --selftest; echo "exit code $?"
           cat "$TEMP/listen-to-me-selftest.log" | tail -60
 
@@ -200,7 +203,7 @@ jobs:
         with:
           persist-credentials: false
           ref: 389c09b25b6f7e0074d57ef867312a0ec84cb048 # before the fixes
-          path: base
+          path: before
       - name: Install dependencies
         run: |
           python -m pip install --quiet --upgrade pip
@@ -210,6 +213,7 @@ jobs:
         shell: pwsh
         run: scripts/tmp_windows/audio.ps1
       - name: Fetch models
+        continue-on-error: true
         run: python scripts/tmp_windows/models.py tiny base small
       - name: With the fixes
         continue-on-error: true
@@ -221,7 +225,7 @@ jobs:
         timeout-minutes: 14
         shell: pwsh
         env:
-          LTM_BASE: ${{ github.workspace }}/base
+          LTM_BASE: ${{ github.workspace }}/before
         run: python scripts/tmp_windows/drive.py ${{ matrix.lane }} base
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -265,21 +269,23 @@ jobs:
         shell: pwsh
         run: scripts/tmp_windows/audio.ps1
       - name: Build two test executables
+        continue-on-error: true
         shell: bash
         run: |
           python scripts/make_icon.py build/icon.ico
           for v in 2026.12.22.901 2026.12.22.902; do
             mkdir -p "ver/$v"; echo "$v" > "ver/$v/fakever.txt"
             pyinstaller --noconfirm --onefile --windowed --name "Test-$v" --specpath build \
-              --icon "$PWD/build/icon.ico" --paths src \
-              --add-binary "$PWD/portaudio/out/bin/portaudio.dll;." \
-              --add-data "$PWD/CHANGELOG.md;." --add-data "$PWD/ver/$v/fakever.txt;." \
+              --icon "$(pwd -W)/build/icon.ico" --paths src \
+              --add-binary "$(pwd -W)/portaudio/out/bin/portaudio.dll;." \
+              --add-data "$(pwd -W)/CHANGELOG.md;." --add-data "$(pwd -W)/ver/$v/fakever.txt;." \
               --collect-all faster_whisper --collect-all ctranslate2 \
               --collect-all onnxruntime --collect-all av \
               scripts/tmp_windows/launcher.py 2>&1 | tail -3
           done
           ls -l dist
       - name: Fetch models
+        continue-on-error: true
         run: python scripts/tmp_windows/models.py tiny
       - name: Update lane
         continue-on-error: true
@@ -354,6 +360,9 @@ jobs:
             --collect-all onnx_asr \
             src/listen_to_me/__main__.py 2>&1 | tail -15
       - name: Smoke test executable
+        id: smoke
+        if: contains(needs.plan.outputs.jobs, 'smoke')
+        continue-on-error: true
         shell: pwsh
         run: |
           $t = Get-Date
@@ -363,6 +372,10 @@ jobs:
           Write-Output $log
           if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) { exit 1 }
           if ($log -notmatch "RESULT: PASS") { exit 1 }
+      - name: Report the self-test
+        if: always()
+        shell: bash
+        run: echo "exe --selftest - ${{ steps.smoke.outcome }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Set up audio
         if: always()
         continue-on-error: true

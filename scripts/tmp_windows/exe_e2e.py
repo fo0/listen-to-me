@@ -29,6 +29,7 @@ def take(hk, wav, cable, timeout):
 
 def show(name, ok, why):
     print(f"### {'PASS' if ok else 'FAIL'} | exe | {name} | {why}", flush=True)
+    rig.summary(f"- {'PASS' if ok else 'FAIL'} | exe | {name}")
 
 
 r.write_cfg(hotkey_mode="hold", system_audio={"hotkey": "<f10>", "hotkey_mode": "hold"}); t = time.time(); r.proc = r.spawn(); up = wait_log("started (hotkey", 120); show("X1 starts", up, f"{time.time() - t:.1f} s")
