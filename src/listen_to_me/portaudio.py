@@ -61,8 +61,15 @@ per host API, so "how many outputs does this machine have?" has no answer
 without picking one — :func:`preferred_hostapi` is that pick, and the concrete
 false statements it prevents are in its docstring.
 
+**The device list is a snapshot.** PortAudio enumerates in `Pa_Initialize` and
+never again, so every `sd.query_devices()` answers with the machine as it was
+when `sounddevice` was imported: a headset plugged in later does not appear,
+one that is gone stays listed. :func:`rescan_devices` is the one place that
+terminates and initializes it again — in the library already loaded, so which
+binary answers does not change.
+
 Qt-free and stdlib-only at import time (`sounddevice` is imported lazily,
-inside :func:`describe`): `audio` imports this module at module scope and
+inside the functions that need it): `audio` imports this module at module scope and
 `app.main()` calls it on its first line, and both of those have to stay light
 enough for `--version` / `--help`. The config read behind the escape hatch is
 stdlib-only for the same reason (`config.bundled_portaudio_enabled`), and it
@@ -71,9 +78,11 @@ happens only in the one case that is about to change `PATH`.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sys
+import threading
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +111,14 @@ _prepared: str | None = None
 _prepare_note = "prepare_library_path() has not run"
 _prepare_done = False
 _logged = False
+
+# What keeps a re-scan off everything that talks to PortAudio (rescan_devices):
+# how many threads are asking it something or opening a stream right now, and
+# the streams opened since. Both guarded by the lock, which a running re-scan
+# holds — so whoever comes meanwhile waits for the new list.
+_use_lock = threading.Lock()
+_users = 0
+_streams: list = []
 
 
 def prepare_library_path() -> str | None:
@@ -176,6 +193,104 @@ def prepare_library_path() -> str | None:
     except Exception as exc:  # a broken environ costs the DLL, never the start
         _prepare_note = f"could not prepend the bundle directory to PATH: {exc!r}"
         return None
+
+
+@contextlib.contextmanager
+def in_use():
+    """Keep PortAudio initialized while the body asks it something or opens a
+    stream; also usable as a decorator (`@in_use()`). A stream that outlives
+    the body goes through :func:`hold`."""
+    global _users
+    with _use_lock:
+        _users += 1
+    try:
+        yield
+    finally:
+        with _use_lock:
+            _users -= 1
+
+
+def hold(stream) -> None:
+    """Keep PortAudio initialized until `stream` is closed. The stream itself
+    is asked, so no owner has to report that it closed one."""
+    with _use_lock:
+        _streams[:] = [held for held in _streams if not getattr(held, "closed", False)]
+        _streams.append(stream)
+
+
+def _identities(sd) -> list[tuple]:
+    """What each listed device can be recognized by in another list: its name,
+    whether it records, its host API and — for the devices that share all three
+    — which of them it is. [] when PortAudio cannot be asked."""
+    try:
+        apis = [str(api.get("name", "")) for api in sd.query_hostapis()]
+        devices = list(sd.query_devices())
+    except Exception:
+        log.debug("could not list the audio devices", exc_info=True)
+        return []
+    found: list[tuple] = []
+    for device in devices:
+        api = device_hostapi(device)
+        key = (
+            str(device.get("name", "")),
+            bool(device.get("max_input_channels", 0)),
+            apis[api] if api is not None and 0 <= api < len(apis) else "",
+        )
+        found.append((*key, sum(1 for other in found if other[:3] == key)))
+    return found
+
+
+def rescan_devices() -> dict[int, int | None] | None:
+    """Make PortAudio list the devices again, and say where each one went:
+    `{old index: new index}`, None for a device that is gone. **None instead of
+    a dict means nothing was re-scanned**, because this process has a stream
+    open.
+
+    Terminating PortAudio closes every stream under its owner — a take, a kept
+    recording being played, a microphone test — and the next call on it
+    crashes. So the check is made here, where every opened stream is known
+    (:func:`in_use`, :func:`hold`), not by the callers.
+
+    Costs what the first enumeration of a session does, hundreds of
+    milliseconds, so it runs when somebody asks for it or a take has already
+    failed — never before every take (#222).
+
+    Every index handed out before is void afterwards: a device keeps its
+    identity (name, host API), not its position. A device whose host API entry
+    is gone is found by its name alone, as the same hardware under another one.
+
+    A PortAudio that does not come back up lists no device at all, so every one
+    is reported gone; the next call tries again.
+    """
+    with _use_lock:
+        _streams[:] = [held for held in _streams if not getattr(held, "closed", False)]
+        if _users or _streams:
+            log.info("the audio devices were not re-scanned — an audio stream is open")
+            return None
+        try:
+            import sounddevice as sd
+        except Exception:
+            log.exception("could not load PortAudio to list the audio devices")
+            return {}
+        before = _identities(sd)
+        try:
+            # Counted by PortAudio: only the last one ends it, and only an
+            # initialize from zero enumerates.
+            while sd._initialized:
+                sd._terminate()
+            sd._initialize()
+        except Exception:
+            log.exception("could not re-initialize PortAudio")
+        after = _identities(sd)
+        log.info("re-scanned the audio devices: %d before, %d now", len(before), len(after))
+        by_identity = {identity: index for index, identity in enumerate(after)}
+        by_name: dict[tuple, int] = {}
+        for index, identity in enumerate(after):
+            by_name.setdefault(identity[:2], index)
+        return {
+            index: by_identity.get(identity, by_name.get(identity[:2]))
+            for index, identity in enumerate(before)
+        }
 
 
 def device_hostapi(device) -> int | None:

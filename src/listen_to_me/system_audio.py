@@ -126,8 +126,8 @@ def loopback_candidates(profiles: list[dict] | None = None) -> list[dict]:
     Built-in Audio" is not self-explanatory to someone who never chose it.
 
     `profiles` is injectable so the rule is testable headlessly, the same
-    reason :func:`choices.resolve_input_device` takes `devices`; left out, the
-    live list is enumerated. Never raises: a failed enumeration is logged and
+    reason :func:`choices.resolve_input_device` takes `devices`; left out,
+    PortAudio's list is read. Never raises: a failed enumeration is logged and
     yields no candidates, which every caller has to handle anyway — a machine
     can simply have no loopback device.
     """

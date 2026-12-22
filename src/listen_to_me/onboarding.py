@@ -39,10 +39,13 @@ from PySide6.QtWidgets import (
 from . import APP_NAME
 from .choices import (
     LANGUAGES,
+    configured_input_device,
+    forget_lost_microphone,
     input_device_choices,
     input_device_from_label,
     language_from_label,
     language_label,
+    rescan_audio_devices,
 )
 from .hotkeys import Hotkeys
 from .mic_test_widget import APP_BUSY_TEXT, MicTestWidget, app_busy
@@ -389,12 +392,13 @@ class OnboardingWizard(QWizard):
         if self.currentPage() is not self._audio_page:
             self.mic_test.cancel()
 
-    def _load_devices(self) -> None:
+    def _load_devices(self, moves: dict | None = None) -> None:
         # Refresh keeps the microphone picked here, as Settings → Audio does:
         # refilled from the config, Finish would store "System default".
-        stored = self.cfg["input_device"]
+        stored = configured_input_device(self.cfg)
         if self.input_combo.count():
-            stored = input_device_from_label(self.input_combo.currentText())
+            picked = input_device_from_label(self.input_combo.currentText())
+            stored = (moves or {}).get(picked, picked)
         values, current = input_device_choices(stored)
         self.input_combo.clear()
         self.input_combo.addItems(values)
@@ -413,7 +417,11 @@ class OnboardingWizard(QWizard):
         # PortAudio enumerates on the Qt main thread and can stall for hundreds
         # of ms — the same wait cursor as the settings window's Refresh.
         with busy_cursor():
-            self._load_devices()
+            moves = rescan_audio_devices(self.cfg)
+            self._load_devices(moves)
+        if moves is None:  # a take or a test is running; see rescan_devices
+            flash_button(self._devices_refresh_button, "Audio in use", "Refresh")
+            return
         found = sum(
             1
             for row in range(self.input_combo.count())
@@ -424,6 +432,12 @@ class OnboardingWizard(QWizard):
             f"{found} found ✓" if found else "None found",
             "Refresh",
         )
+
+    def devices_rescanned(self, moves: dict) -> None:
+        """Refill the list after a re-scan, this page's or App's own. `moves`
+        maps the old indices to the new ones (`portaudio.rescan_devices`), so
+        the microphone picked here stays the one picked."""
+        self._load_devices(moves)
 
     # -------------------------------------------------------------- accept
 
@@ -439,6 +453,7 @@ class OnboardingWizard(QWizard):
         cfg.update(self.engine_page.values())
         cfg["language"] = self._selected_language()
         cfg["input_device"] = input_device_from_label(self.input_combo.currentText())
+        forget_lost_microphone()
         cfg["autostart"] = self.chk_autostart.isChecked()
         cfg["start_in_tray"] = self.chk_start_in_tray.isChecked()
         log.info(

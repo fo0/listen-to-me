@@ -91,7 +91,8 @@ Everything Listen To Me does, in detail. The short version is in the
   headset is unplugged or anything else is plugged in. When the configured one
   is gone the take is recorded with the **system default** instead of dying
   with a PortAudio error, and a notification says so once, so the swap is never
-  silent.
+  silent. Once it is plugged in again, **Refresh** under Settings → Audio finds
+  it by its name and dictations use it again, whatever index it has by then.
 - **Live typing (experimental)** — start typing while you are still speaking:
   parts of the transcript that have become stable are typed at the cursor
   during the recording, the rest follows right after you stop. Strictly
@@ -273,9 +274,10 @@ Everything Listen To Me does, in detail. The short version is in the
   already shows (the German Parakeet model names German, the one language it
   knows).
 - **Switch the microphone from the tray** — **Microphone** in the tray menu
-  lists the same input devices as Settings → Audio → _Input device_ and ticks
-  the one in use, so putting a headset on for a call (or taking it off after)
-  is one click instead of a walk to the Audio page. A notification names the
+  lists the same input devices as Settings → Audio → _Input device_ (one plugged
+  in while the app runs appears after a **Refresh** there) and ticks the one in
+  use, so putting a headset on for a call (or taking it off after) is one click
+  instead of a walk to the Audio page. A notification names the
   device the next recording uses, and an open settings window follows the
   choice, so saving there can never put the old device back. A switch during a
   recording applies from the next take. The entry itself names the device in

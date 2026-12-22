@@ -170,6 +170,7 @@ class Recorder:
         mono either way; the callers that care are the frame-exact features."""
         return self._resampler is not None
 
+    @portaudio.in_use()
     def start(
         self,
         device: int | str | None = None,
@@ -330,6 +331,7 @@ class Recorder:
                 "converted to %d Hz mono in the callback",
                 device, SAMPLE_RATE, exc, native[0], native[1], SAMPLE_RATE,
             )
+        portaudio.hold(stream)
         self._stream_format = (SAMPLE_RATE, 1) if native is None else native
         # Published to self._stream only once it actually runs: a stream that
         # opens but fails to start (device pulled between open and start) would
@@ -466,7 +468,11 @@ class Recorder:
         return audio
 
 
+@portaudio.in_use()
 def list_input_devices() -> list[tuple[int, str]]:
+    """The input devices as `(index, name)`, from the list PortAudio made when
+    it was initialized — not the devices plugged in right now, which take a
+    `portaudio.rescan_devices()`. The same goes for the two lists below."""
     import sounddevice as sd
 
     devices = []
@@ -476,6 +482,7 @@ def list_input_devices() -> list[tuple[int, str]]:
     return devices
 
 
+@portaudio.in_use()
 def list_output_devices() -> list[tuple[int, str]]:
     """This machine's OUTPUT devices as `(index, name)` — **one entry per
     physical output**, not one per host API that lists it.
@@ -542,6 +549,7 @@ def list_output_devices() -> list[tuple[int, str]]:
     return outputs
 
 
+@portaudio.in_use()
 def input_device_profiles() -> list[dict]:
     """One dict per input device, with the keys `index`, `name`, `hostapi`
     (the host API *name*), `channels` (max input channels) and `samplerate`

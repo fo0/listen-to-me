@@ -98,6 +98,8 @@ from .choices import (
     clipboard_copy_from_label,
     clipboard_copy_label,
     clipboard_copy_mode,
+    configured_input_device,
+    forget_lost_microphone,
     input_device_choices,
     input_device_from_label,
     language_from_label,
@@ -107,6 +109,7 @@ from .choices import (
     models_for_backend,
     openvino_alternative,
     openvino_supports_model,
+    rescan_audio_devices,
 )
 from .cpuinfo import MAX_CPU_THREADS, resolve_cpu_threads
 from .config import (
@@ -4062,17 +4065,66 @@ class SettingsWindow(QDialog):
         if not open_path(path):
             self.app.notify(f"Could not open the model folder — it is {path}.", force=True)
 
-    def _load_devices(self) -> None:
+    def _load_devices(self, moves: dict | None = None) -> None:
         # Refresh keeps an unsaved on-screen choice: repopulating from the
         # saved config would silently revert the device the user just picked.
-        stored = self.cfg["input_device"]
+        # `moves` is where a re-scan put it (see devices_rescanned).
+        stored = configured_input_device(self.cfg)
         if self._devices_loaded and self.input_combo.count():
-            stored = self._selected_input_device()
+            picked = self._selected_input_device()
+            if picked != self._saved_snapshot["input_device"]:
+                stored = (moves or {}).get(picked, picked)
         self._devices_loaded = True
         values, current = input_device_choices(stored)
         self.input_combo.clear()
         self.input_combo.addItems(values)
         self.input_combo.setCurrentText(current)
+
+    def _rescan(self, button: QPushButton) -> bool:
+        """Re-scan the audio devices for the Refresh `button`. False — and said
+        on the button — when an open stream (a take, the microphone test, a
+        recording being played) rules that out: the lists are then the old
+        ones, and a count would claim they had been checked."""
+        # Same PortAudio stall as the first visit to this page, and the button
+        # cannot even flash its confirmation until it is over.
+        with busy_cursor():
+            moves = rescan_audio_devices(self.cfg)
+            self.devices_rescanned(moves or {})
+        if moves is None:
+            self._flash_button(button, "Audio in use", "Refresh")
+        return moves is not None
+
+    def devices_rescanned(self, moves: dict) -> None:
+        """Refill both device lists after a re-scan, this page's or App's own.
+
+        `moves` maps the old indices to the new ones
+        (`portaudio.rescan_devices`), so what is selected on screen stays
+        selected. The saved snapshot follows the config, which moved the same
+        way: nobody edited anything, and closing the window must not ask.
+        """
+        saved = self._saved_snapshot
+        # Before the Audio page was opened the config answers for both.
+        mic_edited = self._devices_loaded and (
+            self._selected_input_device() != saved["input_device"]
+        )
+        system_edited = self._devices_loaded and (
+            self._selected_system_device() != saved["system_audio"]["device"]
+        )
+        if self._devices_loaded:
+            self._load_devices(moves)
+            self._load_system_devices(moves)
+        saved["input_device"] = (
+            configured_input_device(self.cfg) if mic_edited else self._selected_input_device()
+        )
+        if system_edited:
+            saved["system_audio"]["device"] = self.cfg["system_audio"]["device"]
+        else:
+            saved["system_audio"].update(
+                device=self._selected_system_device(),
+                device_name=self._selected_system_device_name(),
+            )
+        # The Home hub names the microphone on a stat card.
+        self.home.refresh()
 
     def _rescan_devices(self) -> None:
         """Re-scan on the Refresh button and confirm that it happened.
@@ -4081,10 +4133,8 @@ class SettingsWindow(QDialog):
         outcome is the very same list — with no confirmation the button reads
         as doing nothing at all. The count says what the scan actually found.
         """
-        # Same PortAudio stall as the first visit to this page, and the button
-        # cannot even flash its confirmation until it is over.
-        with busy_cursor():
-            self._load_devices()
+        if not self._rescan(self._devices_refresh_button):
+            return
         # Counted by the "<index>: <name>" shape, not by row count: the list
         # also carries "System default" and, when enumeration failed, an
         # inline error entry — neither is a microphone that was found.
@@ -4149,7 +4199,7 @@ class SettingsWindow(QDialog):
             # Don't leave a dividing line introducing nothing.
             combo.removeItem(combo.count() - 1)
 
-    def _load_system_devices(self) -> None:
+    def _load_system_devices(self, moves: dict | None = None) -> None:
         """Fill the system-audio dropdown, in two visible groups under an
         "Automatic" entry: the loopback candidates, then every other input
         device.
@@ -4180,6 +4230,9 @@ class SettingsWindow(QDialog):
         # what keeps an unsaved on-screen choice — repopulating from the saved
         # config would silently revert the device the user just picked.
         stored, stored_name = self._selected_system_device(), self._selected_system_device_name()
+        if self._sys_devices_loaded:  # the config has moved already
+            moved = (moves or {}).get(stored)
+            stored = stored if moved is None else moved
         self._sys_devices_loaded = True
         try:
             from .audio import input_device_profiles, list_output_devices
@@ -4259,9 +4312,8 @@ class SettingsWindow(QDialog):
         enabling "Stereo Mix" or installing a virtual cable is exactly the
         moment this button gets pressed.
         """
-        # Same PortAudio stall as the microphone Refresh next to it.
-        with busy_cursor():
-            self._load_system_devices()
+        if not self._rescan(self._sys_refresh_button):
+            return
         found = self._sys_candidates or 0
         self._flash_button(
             self._sys_refresh_button,
@@ -8310,6 +8362,8 @@ class SettingsWindow(QDialog):
                 # this is belt and braces) — merging into it would raise.
                 section = cfg[name] = {}
             self._merge_section(section, values[name])
+        if self._devices_loaded:  # picked from the list as it is now
+            forget_lost_microphone()
         if not self.cfg.save():
             # Disk full / read-only config dir: the values still apply to this
             # session (they are in cfg.data), but silence here would let the

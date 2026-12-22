@@ -4497,6 +4497,333 @@ def _missing_microphone_falls_back():
         audio_mod.list_input_devices = original
 
 
+def _pluggable_sounddevice(*plugged):
+    """A `sounddevice` whose device list is as old as its last `_initialize`,
+    like the real one: `plugged` (a list to edit) is what the machine has,
+    `query_devices` answers with what was there then, and opening a device that
+    is gone by now fails. Terminating it under an open stream, which kills the
+    stream in the real one, fails the check. Input devices only, all of one
+    host API; `streams` holds every stream opened, with the `device` it got."""
+    import types
+
+    fake = types.ModuleType("sounddevice")
+    fake.plugged, fake.streams, fake.scans = list(plugged), [], 0
+    fake._initialized = 0
+
+    class PortAudioError(Exception):
+        pass
+
+    def _initialize():
+        fake._initialized += 1
+        fake.scans += 1
+        fake.listed = list(fake.plugged)
+
+    def _terminate():
+        assert all(stream.closed for stream in fake.streams), "re-scan under an open stream"
+        fake._initialized -= 1
+
+    def query_devices():
+        if not fake._initialized:
+            raise PortAudioError("PortAudio not initialized")
+        return [
+            {"name": name, "hostapi": 0, "max_input_channels": 2, "max_output_channels": 0,
+             "default_samplerate": 48000.0}
+            for name in fake.listed
+        ]
+
+    class InputStream:
+        def __init__(self, device=None, **_kwargs):
+            name = fake.listed[device] if device is not None else (fake.plugged or [None])[0]
+            if name not in fake.plugged:
+                raise OSError("Error opening InputStream")
+            self.device, self.name, self.closed = device, name, False
+            fake.streams.append(self)
+
+        def start(self):
+            pass
+
+        stop = start
+
+        def close(self):
+            self.closed = True
+
+    fake.PortAudioError, fake.CallbackStop = PortAudioError, RuntimeError
+    fake.InputStream = InputStream
+    fake.query_devices, fake._initialize, fake._terminate = query_devices, _initialize, _terminate
+    fake.query_hostapis = lambda index=None: [{"name": "ALSA"}] if index is None else {
+        "name": "ALSA"
+    }
+    fake.default = types.SimpleNamespace(hostapi=0)
+    fake.get_portaudio_version = lambda: (190700, "PortAudio V19.7.0-devel")
+    fake._libname, fake._lib = "libportaudio.so.2", types.SimpleNamespace()
+    _initialize()
+    return fake
+
+
+@contextlib.contextmanager
+def _pluggable_devices(*plugged):
+    """Run on a :func:`_pluggable_sounddevice`, with no stream of an earlier
+    check still counted as open and no microphone remembered as lost."""
+    from listen_to_me import choices, portaudio
+
+    streams, portaudio._streams[:] = list(portaudio._streams), []
+    known = choices._known_input_devices
+    choices._known_input_devices, choices._lost_microphone = {}, None
+    try:
+        with _as_sounddevice(_pluggable_sounddevice(*plugged), "linux") as fake:
+            yield fake
+    finally:
+        portaudio._streams[:] = streams
+        choices._known_input_devices, choices._lost_microphone = known, None
+
+
+def _device_list_is_rescanned_only_while_nothing_is_open():
+    """PortAudio lists the devices once, when it is initialized, so a re-scan
+    has to terminate and initialize it again (B2) — which kills whatever stream
+    this process has open. The guard sits in `portaudio`, where every stream is
+    registered as it is opened, and says when nothing was re-scanned."""
+    import logging
+
+    from listen_to_me import failed_takes_wav, portaudio
+    from listen_to_me.audio import Recorder, list_input_devices
+    from listen_to_me.playback import Player
+
+    with _pluggable_devices("Mic", "Twin", "Twin", "Headset") as fake:
+        # Where every index went: gone, moved, and which of two equal names.
+        fake.plugged[:] = ["Webcam", "Mic", "Twin", "Twin"]
+        assert [name for _index, name in list_input_devices()][-1] == "Headset"  # the old list
+        assert portaudio.rescan_devices() == {0: 1, 1: 2, 2: 3, 3: None}
+        assert list_input_devices() == list(enumerate(fake.plugged))
+        # An initialize from zero, however often it was initialized before.
+        fake._initialize()
+        fake.plugged.append("Headset")
+        portaudio.rescan_devices()
+        assert fake._initialized == 1 and list_input_devices()[-1] == (4, "Headset")
+
+        # Not under a take, nor while another thread opens a stream or lists
+        # the devices; `_terminate` above fails the check if it happens.
+        recorder = Recorder()
+        recorder.start(device=1)
+        scans = fake.scans
+        assert portaudio.rescan_devices() is None
+        fake.streams[-1].close()
+        with portaudio.in_use():
+            assert portaudio.rescan_devices() is None
+        assert fake.scans == scans
+        assert portaudio.rescan_devices() is not None
+
+        # Nor while a kept recording is played.
+        fake.RawOutputStream = lambda **kwargs: fake.InputStream()
+        fake.query_devices, listed = (
+            lambda device=None, kind=None: {"default_samplerate": 16000.0} if kind else listed()
+        ), fake.query_devices
+        with tempfile.TemporaryDirectory() as tmp:
+            path = failed_takes_wav.write_temp(Path(tmp), "take", b"\x00\x00" * 1600)
+            player = Player(post=lambda *_args: None, notify=lambda *_args, **_kwargs: None)
+            opened = len(fake.streams)
+            player._current = 1
+            player._open(1, path)
+            assert len(fake.streams) == opened + 1, "the recording was not played"
+            assert portaudio.rescan_devices() is None
+            player.stop()
+        assert portaudio.rescan_devices() is not None
+
+        # A PortAudio that does not come back lists nothing; the next one heals.
+        app_log = logging.getLogger("listen_to_me.portaudio")
+        level = app_log.level
+        app_log.setLevel(logging.CRITICAL)
+        initialize, fake._initialize = fake._initialize, lambda: (_ for _ in ()).throw(OSError())
+        try:
+            assert set(portaudio.rescan_devices().values()) == {None}
+        finally:
+            fake._initialize = initialize
+            app_log.setLevel(level)
+        portaudio.rescan_devices()
+        assert [name for _index, name in list_input_devices()] == fake.plugged
+
+
+def _unplugged_microphone_is_noticed_by_the_take():
+    """The microphone picked in Settings is unplugged while the app runs (B2):
+    PortAudio still lists it, so only opening it fails — and every take then
+    did. The app re-scans once, records with the system default and says so
+    once, as the guide promises; and it does not re-scan for a take that opens."""
+    import logging
+
+    from listen_to_me import choices
+    from listen_to_me.app import App
+    from listen_to_me.audio import Recorder
+    from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM, configured_input_device
+    from listen_to_me.config import Config
+
+    class _App:
+        # Borrowed unbound: a real App needs a tray, a transcriber, an injector.
+        _start_recording = App._start_recording
+        _rescan_devices = App._rescan_devices
+        _set_input_device = App._set_input_device
+
+        def __init__(self, tmp):
+            self.cfg = Config(path=tmp / "config.json")
+            self.cfg["overlay"]["enabled"] = self.cfg["overlay"]["live_preview"] = False
+            self.recorder, self.state, self._recording_id = Recorder(), "idle", 0
+            self._device_fallback_notified: dict = {}
+            self._settings_window = self._wizard = None
+            self.notes: list[str] = []
+
+        def notify(self, message, **_kwargs):
+            self.notes.append(message)
+
+        def take(self, source=SOURCE_MIC):
+            """One take, start to end: the stream it ran on, None without one,
+            and what was said."""
+            self.notes.clear()
+            self._start_recording(source)
+            stream, self.recorder._stream = self.recorder._stream, None
+            self.state = "idle"
+            if stream is not None:
+                stream.close()
+            return stream and (stream.device, stream.name), list(self.notes)
+
+        post = _beep = lambda self, *_args, **_kwargs: None
+        _warm_up_model = lambda self: None
+
+        def _set_state(self, state):
+            self.state = state
+
+    logs = [logging.getLogger(name) for name in ("listen_to_me.app", "listen_to_me.system_audio")]
+    levels = [log.level for log in logs]
+    for log in logs:
+        log.setLevel(logging.CRITICAL)  # the failed opens log their traceback
+    try:
+        with tempfile.TemporaryDirectory() as tmp, _pluggable_devices(
+            "Laptop", "Headset", "Webcam"
+        ) as fake:
+            app = _App(Path(tmp))
+            app.cfg["input_device"] = 1
+            assert app.take() == ((1, "Headset"), [])
+            assert fake.scans == 1, "a take that opens must not re-scan"
+
+            fake.plugged.remove("Headset")
+            failed_id = app._recording_id + 1
+            stream, notes = app.take()
+            assert stream == (None, "Laptop"), (stream, notes)
+            assert len(notes) == 1 and "system default" in notes[0], notes
+            # A late event of the stream that failed must not end this take.
+            assert app._recording_id > failed_id
+            # The webcam has the headset's index now and is not the microphone
+            # that was picked: not on the next take, not in any list.
+            stream, notes = app.take()
+            assert stream == (None, "Laptop") and not notes, (stream, notes)
+            assert fake.scans == 2, "one re-scan for one unplugged microphone"
+            assert configured_input_device(app.cfg) is None and app.cfg["input_device"] == 1
+
+            # Back at another index: found again by its name, and stored there.
+            fake.plugged[:] = ["Dock", "Laptop", "Webcam", "Headset"]
+            choices.rescan_audio_devices(app.cfg)
+            assert app.cfg["input_device"] == 3
+            assert Config(path=app.cfg.path)["input_device"] == 3
+            assert app.take() == ((3, "Headset"), [])
+            # Gone again is said again, and picking the device that has its
+            # index from the tray means that device.
+            fake.plugged[:] = ["Laptop", "Dock", "Webcam", "Line-In"]
+            assert len(app.take()[1]) == 1
+            app._set_input_device(3)
+            assert app.cfg["input_device"] == 3 and "Line-In" in app.notes[-1], app.notes
+            assert app.take() == ((3, "Line-In"), [])
+
+            # What the computer plays: a loopback device that appeared after
+            # the start is found instead of refusing until a restart.
+            refused, notes = app.take(SOURCE_SYSTEM)
+            assert refused is None and "nothing was recorded" in notes[0], notes
+            fake.plugged.insert(0, "Monitor of Speakers")
+            assert app.take(SOURCE_SYSTEM) == ((0, "Monitor of Speakers"), [])
+            assert app.cfg["input_device"] == 4  # moved along with its device
+
+            # Nothing left to open: the error is said, once.
+            fake.plugged.clear()
+            stream, notes = app.take()
+            assert stream is None and len(notes) == 1, notes
+            assert "Could not start recording" in notes[0], notes
+    finally:
+        for log, level in zip(logs, levels):
+            log.setLevel(level)
+
+
+def _refresh_lists_what_is_plugged_in_now():
+    """Refresh on the Audio page and in the setup wizard shows a device plugged
+    in while the app runs (B2) — it re-read the list from the app's start and
+    called that found. What is selected stays selected when the indices shift,
+    and under an open stream the button says that nothing was re-scanned."""
+    from listen_to_me.audio import Recorder
+    from listen_to_me.onboarding import OnboardingWizard
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp, _pluggable_devices("Laptop", "Mixer") as fake:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["input_device"] = 1
+        stub.cfg["system_audio"].update(device=1, device_name="Mixer")
+        window = SettingsWindow(stub)
+        wizard = OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        try:
+            wizard.engine_page._probe_thread.join(5)
+            window._show_page("Audio")
+            mic, system = window.input_combo, window.sys_device_combo
+            refresh, sys_refresh = window._devices_refresh_button, window._sys_refresh_button
+            assert (mic.currentText(), wizard.input_combo.currentText()) == ("1: Mixer",) * 2
+
+            # A new device in front of the others: listed, and every selection
+            # is still the same device. Nobody edited anything.
+            fake.plugged.insert(0, "Headset")
+            refresh.click()
+            assert refresh.text() == "3 found ✓", refresh.text()
+            assert mic.findText("0: Headset") > 0 and mic.currentText() == "2: Mixer"
+            assert system.currentText() == "2: Mixer", system.currentText()
+            assert stub.cfg["input_device"] == stub.cfg["system_audio"]["device"] == 2
+            assert window._collect() == window._saved_snapshot
+
+            # An unsaved pick follows its device too, and stays an edit.
+            mic.setCurrentText("1: Laptop")
+            fake.plugged.insert(0, "Dock")
+            sys_refresh.click()
+            assert mic.currentText() == "2: Laptop" and stub.cfg["input_device"] == 3
+            assert window._collect() != window._saved_snapshot
+            mic.setCurrentText("3: Mixer")
+            assert window._collect() == window._saved_snapshot
+
+            # Gone: System default, which is what a take records — not the
+            # stranger at its index — and again no question on closing.
+            fake.plugged[:] = ["Dock", "Laptop", "Headset", "Webcam"]
+            refresh.click()
+            assert mic.currentText() == "System default", mic.currentText()
+            assert system.currentText() == "3: (not available right now)", system.currentText()
+            assert window._collect() == window._saved_snapshot
+            fake.plugged.append("Mixer")
+            refresh.click()
+            assert mic.currentText() == system.currentText() == "4: Mixer", mic.currentText()
+            assert window._collect() == window._saved_snapshot
+
+            # A take is running: the old list, and no claim about a new one.
+            recorder = Recorder()
+            recorder.start()
+            fake.plugged.append("Late")
+            for button in (refresh, sys_refresh, wizard._devices_refresh_button):
+                button.click()
+                assert button.text() == "Audio in use", button.text()
+            assert mic.findText("5: Late") < 0 and mic.currentText() == "4: Mixer"
+            fake.streams[-1].close()
+
+            wizard._load_devices()
+            wizard.input_combo.setCurrentText("4: Mixer")
+            fake.plugged.insert(0, "First")
+            wizard._devices_refresh_button.click()
+            assert wizard._devices_refresh_button.text() == "7 found ✓"
+            assert wizard.input_combo.currentText() == "5: Mixer", wizard.input_combo.currentText()
+        finally:
+            wizard.mic_test.cancel()
+            _delete_now(app, wizard)
+            _delete_now(app, window)
+
+
 def _loopback_device_is_ranked_and_resolved():
     """Which device a system-audio take records from — and the refusal that
     keeps it from recording the room (#191).
@@ -18005,8 +18332,9 @@ def _wizard_refresh_keeps_the_picked_microphone():
         selected = [label for label in listed if label.startswith(f"{current}: ")]
         return [SYSTEM_DEFAULT_DEVICE, *listed], (selected or [SYSTEM_DEFAULT_DEVICE])[0]
 
-    real = onboarding.input_device_choices
+    real = onboarding.input_device_choices, onboarding.rescan_audio_devices
     onboarding.input_device_choices = _choices
+    onboarding.rescan_audio_devices = lambda _cfg: {}
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
         stub.cfg["input_device"] = 1
@@ -18029,7 +18357,7 @@ def _wizard_refresh_keeps_the_picked_microphone():
             wizard._devices_refresh_button.click()
             assert wizard.input_combo.currentText() == SYSTEM_DEFAULT_DEVICE
         finally:
-            onboarding.input_device_choices = real
+            onboarding.input_device_choices, onboarding.rescan_audio_devices = real
             wizard.mic_test.cancel()
             _delete_now(app, wizard)
 
@@ -23485,6 +23813,10 @@ _LIGHT_CHECKS = [
     ("hiding the icon says where it comes back", _hiding_the_icon_says_where_it_comes_back),
     ("the parsers bound the lines they walk", _the_parsers_bound_the_lines_they_walk),
     ("missing microphone falls back", _missing_microphone_falls_back),
+    ("device list is re-scanned only while nothing is open",
+     _device_list_is_rescanned_only_while_nothing_is_open),
+    ("unplugged microphone is noticed by the take", _unplugged_microphone_is_noticed_by_the_take),
+    ("Refresh lists what is plugged in now", _refresh_lists_what_is_plugged_in_now),
     ("loopback device is ranked and resolved", _loopback_device_is_ranked_and_resolved),
     ("PortAudio DLL path is prepended only in a frozen bundle", _portaudio_path_prepend),
     ("the bundled PortAudio can be switched off", _bundled_portaudio_can_be_switched_off),

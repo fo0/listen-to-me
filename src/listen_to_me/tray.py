@@ -16,6 +16,7 @@ from .choices import (
     SOURCE_MIC,
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
+    configured_input_device,
     input_device_choices,
     input_device_from_label,
     known_input_device_name,
@@ -757,7 +758,7 @@ class Tray:
             return
         menu.clear()
         try:
-            current = self.app.cfg["input_device"]
+            current = configured_input_device(self.app.cfg)
         except Exception:
             log.exception("could not read the configured input device")
             failed = menu.addAction("Could not read the settings")
@@ -840,7 +841,7 @@ class Tray:
         if menu is None:
             return
         try:
-            name = known_input_device_name(self.app.cfg["input_device"])
+            name = known_input_device_name(configured_input_device(self.app.cfg))
         except Exception:
             log.debug("could not read the input device for the tray menu", exc_info=True)
             name = None

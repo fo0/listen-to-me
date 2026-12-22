@@ -38,9 +38,11 @@ from .choices import (
     SOURCE_MIC,
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
+    forget_lost_microphone,
     input_device_choices,
     known_source,
     language_label,
+    rescan_audio_devices,
     resolve_input_device,
     source_label,
 )
@@ -1271,6 +1273,7 @@ class App:
         self.qapp = None
         self.overlay = None
         self._settings_window = None
+        self._wizard = None  # the setup wizard while it is open
         # Size, position and maximized state of the last settings window that
         # was closed (QWidget.saveGeometry), so the next one opens the same
         # way. Session only — see SettingsWindow.done.
@@ -1859,7 +1862,33 @@ class App:
         """
         return _take_source(self)
 
-    def _start_recording(self, source: str = SOURCE_MIC) -> None:
+    def _rescan_devices(self) -> bool:
+        """After a take found no device it could open: have PortAudio list the
+        devices again, because its list is as old as the last time it did
+        (`portaudio.rescan_devices`). False when nothing was re-scanned.
+
+        The lists on screen hold indices of the old one, so an open settings
+        window or wizard is refilled — Save would store a stranger otherwise.
+        """
+        try:
+            moves = rescan_audio_devices(self.cfg)
+        except Exception:
+            log.exception("could not re-scan the audio devices")
+            return False
+        if moves is None:
+            return False
+        for window in (self._settings_window, self._wizard):
+            if window is None:
+                continue
+            try:
+                window.devices_rescanned(moves)
+            except Exception:  # RuntimeError: the window is already deleted
+                log.warning("could not refill an open device list", exc_info=True)
+        return True
+
+    def _start_recording(self, source: str = SOURCE_MIC, *, rescanned: bool = False) -> None:
+        """Start a take from `source`. `rescanned` marks the second attempt, on
+        the device list read anew after the first found nothing to open."""
         # Reserved before start(): the callbacks are handed to the recorder
         # here, and a stream that dies during start() already fires them.
         take = self._recording_id + 1
@@ -1877,6 +1906,9 @@ class App:
             # only the flag cannot be mistaken for the sibling's meaning.
             choice = resolve_loopback_device(configured, name=scfg["device_name"])
             if choice.refuse:
+                if not rescanned and self._rescan_devices():
+                    self._start_recording(source, rescanned=True)
+                    return
                 note = choice.note or (
                     "No device for recording what the computer plays was found — "
                     "nothing was recorded. " + system_audio_help()
@@ -1913,6 +1945,16 @@ class App:
                 os_convert=system,
             )
         except Exception as exc:
+            # A device unplugged since PortAudio listed it only shows here: it
+            # is still in the list. Once, with everything resolved anew.
+            if not rescanned:
+                log.warning("could not start recording — re-scanning the devices", exc_info=True)
+                if self._rescan_devices():
+                    # Spent: a late event of the failed stream carries this id
+                    # and must not end the take that follows.
+                    self._recording_id = take
+                    self._start_recording(source, rescanned=True)
+                    return
             log.exception("could not start recording")
             self.notify(f"Could not start recording: {exc}", force=True)
             return
@@ -2734,8 +2776,10 @@ class App:
             log.warning("ignoring an invalid input device %r", index)
             return
         stored = self.cfg["input_device"]
+        # The index of a microphone that is gone may list another one by now.
+        was_lost = forget_lost_microphone()
         # A hand-edited `true` equals 1 in Python and must not pass for it.
-        if stored == index and not isinstance(stored, bool):
+        if stored == index and not isinstance(stored, bool) and not was_lost:
             return
         self.cfg["input_device"] = index
         try:

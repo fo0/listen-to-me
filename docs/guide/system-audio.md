@@ -57,8 +57,9 @@ monitor source visible under a name the app recognises:
    }
    ```
 
-3. Restart the app. Settings → Audio → **System audio** → **Device** now lists
-   `loopback_speakers` under _Loopback devices_, and **Automatic** picks it.
+3. Press **Refresh** under Settings → Audio → **System audio**. **Device** now
+   lists `loopback_speakers` under _Loopback devices_, and **Automatic** picks
+   it.
 
 Give the alias a name that carries `loopback`: that is what **Automatic** goes
 by. It never picks a device it does not recognise as a loopback device — that
@@ -91,7 +92,9 @@ group is empty it stays visible with a **None found — nothing here can record
 the computer's output** row under it, and the hint below the card then names
 your outputs, says that none of them can be recorded directly on this build,
 and gives you the fix. **Refresh** re-scans and tells you what it found — use
-it right after enabling Stereo Mix or installing a cable, no restart needed.
+it right after enabling Stereo Mix or installing a cable, no restart needed. It
+has to wait while the app records or plays something: the button then says
+**Audio in use** and the list stays as it was.
 
 The same hint also names individual outputs that no loopback device covers when
 _some_ were found: on a machine with a working monitor source for the speakers

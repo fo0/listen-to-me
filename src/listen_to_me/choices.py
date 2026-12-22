@@ -196,21 +196,111 @@ CLIPBOARD_COPY_MODES = [
 
 SYSTEM_DEFAULT_DEVICE = "System default"
 
-# The input devices the last live enumeration returned, index → name. Read by
+# The input devices the last enumeration returned, index → name. Read by
 # the tray, whose "Microphone" entry names the configured device every time the
 # menu opens and must never ask PortAudio for it: the enumeration runs on the
 # Qt main thread and can stall, and a menu that hangs on opening is worse than
-# one that names nothing. Written only here, by the two functions below that
+# one that names nothing. Written only here, by the functions below that
 # enumerate anyway (every Audio page, Home page, wizard and tray-submenu list
 # goes through them, and so does every microphone take with a stored index),
 # and replaced as a whole — a rebind, never an in-place edit, so a reader on
 # any thread sees one complete enumeration or the previous one.
 _known_input_devices: dict[int, str] = {}
 
+# The configured microphone a re-scan no longer found: the index the config
+# still holds and the name it had, else None. PortAudio may have given that
+# index to another device, so until the microphone is back (or another one is
+# picked, `forget_lost_microphone`) the index stands for nothing. Qt main
+# thread only.
+_lost_microphone: tuple[int, str] | None = None
+
 
 def _remember_input_devices(devices: list[tuple[int, str]]) -> None:
     global _known_input_devices
     _known_input_devices = {idx: str(name) for idx, name in devices}
+
+
+def _is_lost_microphone(index) -> bool:
+    return _lost_microphone is not None and _lost_microphone[0] == index
+
+
+def forget_lost_microphone() -> bool:
+    """The user picked a microphone from the list as it is now, so the index
+    stored for it means the device listed there. True when one was lost."""
+    global _lost_microphone
+    was_lost, _lost_microphone = _lost_microphone is not None, None
+    return was_lost
+
+
+def configured_input_device(cfg):
+    """`cfg`'s microphone as every surface has to show it: the stored value,
+    None (the system default, which is what a take records then) while a
+    re-scan found it gone — whatever is listed at its index is another device."""
+    stored = cfg["input_device"]
+    return None if _is_lost_microphone(stored) else stored
+
+
+def _listed_input_devices() -> list[tuple[int, str]]:
+    from .audio import list_input_devices
+
+    try:
+        return list_input_devices()
+    except Exception:  # the re-scan logs what is wrong with PortAudio
+        log.debug("could not list the input devices", exc_info=True)
+        return []
+
+
+def rescan_audio_devices(cfg) -> dict[int, int | None] | None:
+    """Have PortAudio list the devices again and keep `cfg`'s picks on the
+    devices they were made for; what `portaudio.rescan_devices` answers — None
+    when nothing was re-scanned, else where every old index went, for whoever
+    else holds one.
+
+    Indices are positional, so a headset plugged in moves the ones behind it:
+    left alone, the config would point at a stranger from here on. A pick that
+    moved is stored under its new index. A microphone that is gone keeps the
+    index — it is right again after a restart with it plugged in — but no
+    longer counts as listed, and is found again by its name the next time. The
+    system-audio device is told apart by its own stored name
+    (`system_audio.chosen_profile`).
+    """
+    global _lost_microphone
+    from . import portaudio
+
+    names = dict(_listed_input_devices())
+    moves = portaudio.rescan_devices()
+    if moves is None:
+        return None
+    devices = _listed_input_devices()
+    _remember_input_devices(devices)
+    changed = False
+
+    stored = cfg["input_device"]
+    if isinstance(stored, int) and not isinstance(stored, bool):
+        if _is_lost_microphone(stored):
+            name = _lost_microphone[1]
+            now = next((idx for idx, listed in devices if listed == name), None)
+        else:
+            name = names.get(stored, "")
+            now = moves.get(stored, stored)  # an index never listed stays as it is
+        if now is None:
+            _lost_microphone = (stored, name)
+        else:
+            _lost_microphone = None
+            changed = now != stored
+            cfg["input_device"] = now
+
+    section = cfg["system_audio"]
+    device = section["device"]
+    if isinstance(device, int) and not isinstance(device, bool):
+        now = moves.get(device)
+        if now is not None and now != device:
+            section["device"] = now
+            changed = True
+
+    if changed:
+        cfg.save()  # logs its own failure; this session uses the new indices
+    return moves
 
 
 def known_input_device_name(device) -> str | None:
@@ -220,9 +310,8 @@ def known_input_device_name(device) -> str | None:
     `None` (the default device) is the System default. A stored index gives
     the name the last enumeration listed it under, or None when nothing has
     enumerated yet or that index was not in the list — the caller then names
-    no device rather than guessing one. Indices are positional, so the name is
-    as current as that enumeration; every microphone take with a stored index
-    re-enumerates before it opens the stream (`resolve_input_device`). A
+    no device rather than guessing one. PortAudio's list changes only with a
+    re-scan (`rescan_audio_devices`), which refreshes these names. A
     hand-edited device *name* (sounddevice accepts one) is shown as it is.
     """
     if device is None:
@@ -424,8 +513,11 @@ def resolve_input_device(
     the same microphone. Falling back to the system default keeps the take,
     and saying so is what stops it from being a silent swap.
 
-    `devices` is injectable so the rule is testable headlessly; left out, the
-    live list is enumerated. An enumeration that fails or comes back empty
+    `devices` is injectable so the rule is testable headlessly; left out,
+    PortAudio's list is read — the one from its last (re-)scan, so a microphone
+    unplugged since is still in it. That one is only found out when the stream
+    does not open, and App then re-scans and asks here again
+    (`rescan_audio_devices`). An enumeration that fails or comes back empty
     passes the configured index through untouched: it cannot tell "this
     microphone is gone" from "PortAudio could not be asked", and guessing here
     would move a recording off a device that works.
@@ -450,7 +542,7 @@ def resolve_input_device(
         _remember_input_devices(devices)
     if not devices:
         return index, None
-    if any(idx == index for idx, _name in devices):
+    if not _is_lost_microphone(index) and any(idx == index for idx, _name in devices):
         return index, None
     return None, (
         "The microphone selected in the settings is no longer available — "
