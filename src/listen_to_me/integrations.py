@@ -271,7 +271,7 @@ def modifier_hold_target(settings) -> dict | None:
     return None
 
 
-def _synth_keys(keys: list, key_code_cls) -> list:
+def _synth_keys(keys: list | set, key_code_cls) -> list:
     """`keys` (one parsed pynput combination) with every character key replaced
     by its virtual-key equivalent, so the combination can be synthesized as
     real key events.
@@ -337,7 +337,8 @@ class MuteIntegrations:
         # None keeps the module usable in the selftest without an App.
         self._notify = notify
         self._controller = None
-        # pynput keys currently held down (hold-mode targets), in press order.
+        # pynput keys the app has down right now, in press order. Entered before
+        # they go down and taken out once they are up, see holds().
         self._held: list = []
         # Key lists of toggle-mode targets tapped on start, to re-tap on stop.
         self._toggles: list[list] = []
@@ -452,6 +453,15 @@ class MuteIntegrations:
             generation = self._bump()
         self._deactivate(generation, settle=False)
 
+    def holds(self, keys: set) -> bool:
+        """Whether the app itself has all of `keys`, parsed like a combination,
+        down right now. The hotkey listeners ask while they handle a press, so
+        without the lock: a worker keeps it while it sends the very keys that
+        they handle, and each would wait for the other."""
+        from pynput.keyboard import KeyCode
+
+        return set(_synth_keys(keys, KeyCode)) <= set(self._held)
+
     # ------------------------------------------------------------- internals
 
     def _bump(self) -> int:
@@ -564,8 +574,8 @@ class MuteIntegrations:
                 try:
                     if mode == "hold":
                         for key in keys:
-                            self._controller.press(key)
                             self._held.append(key)
+                            self._controller.press(key)
                     else:
                         self._tap(keys)
                         self._toggles.append(keys)
@@ -690,8 +700,10 @@ class MuteIntegrations:
     def _tap(self, keys) -> None:
         """Press then release a full combination once (modifiers released last),
         holding it briefly so the target has a chord it can actually observe."""
+        self._held += keys
         for key in keys:
             self._controller.press(key)
         time.sleep(_TAP_HOLD_S)
         for key in reversed(keys):
             self._controller.release(key)
+        del self._held[-len(keys) :]

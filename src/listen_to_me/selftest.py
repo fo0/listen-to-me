@@ -9566,7 +9566,8 @@ def _fake_pynput():
     "!" in front marks the event as synthesized, which `GlobalHotKeys` ignores
     and a plain `Listener` cannot tell apart, as in the real library.
     `send.started` is that list of listeners. A `Controller` reaches them too,
-    the way X11 delivers its keys, and `send.sent` records them.
+    the way X11 delivers its keys or, without `send.x11`, Windows and macOS do,
+    and `send.sent` records them.
     `send.settle()` lets the release debounce of the hold mode pass."""
     import enum
     import inspect
@@ -9659,7 +9660,8 @@ def _fake_pynput():
     class _Controller:
         """A key with a virtual-key code reaches a listener like a typed one,
         and once more marked, because the controller reports it as well. A
-        character takes another way and arrives marked only."""
+        character takes another way and arrives marked only, like every key
+        away from X11."""
 
         def press(self, key):
             self.send("+", key)
@@ -9670,7 +9672,7 @@ def _fake_pynput():
         def send(self, kind, key):
             send.sent.append((kind, key))
             vk = getattr(key, "value", key).vk
-            for injected in (True,) if vk is None else (True, False):
+            for injected in (True, False) if vk is not None and send.x11 else (True,):
                 post(kind, special.get(vk, key), injected)
 
     class _Timer:
@@ -9693,7 +9695,7 @@ def _fake_pynput():
         while _Timer.pending:
             _Timer.pending.pop(0).work()
 
-    send.started, send.sent, send.settle = [], [], settle
+    send.started, send.sent, send.settle, send.x11 = [], [], settle, True
     keyboard = types.ModuleType("pynput.keyboard")
     keyboard.Key, keyboard.KeyCode = _Key, _KeyCode
     keyboard.HotKey = types.SimpleNamespace(parse=parse)
@@ -9723,9 +9725,9 @@ def _larger_hotkey_wins():
     tooltip, also completed the default Ctrl+Alt+Space and both sources
     answered. Each listener runs on its own thread and may see a key first, so
     every case runs with either one served first."""
-    import types
+    from itertools import product
 
-    from listen_to_me import hotkeys
+    from listen_to_me import hotkeys, integrations
     from listen_to_me.app import SOURCE_MIC, SOURCE_SYSTEM, STATE_IDLE, App
 
     class _App:
@@ -9742,10 +9744,13 @@ def _larger_hotkey_wins():
                 "system_audio": {"hotkey": system[0], "hotkey_mode": system[1]},
             }
             self.fired: list = []
+            self.integrations = integrations.MuteIntegrations(self.cfg)
             self.hotkeys, self.system_hotkeys = (
                 hotkeys.Hotkeys(
                     lambda source=source: self.fired.append(source),
                     lambda source=source: self.fired.append(f"{source} released"),
+                    self.integrations.holds,
+                    mutes=source == SOURCE_MIC,
                 )
                 for source in (SOURCE_MIC, SOURCE_SYSTEM)
             )
@@ -9831,66 +9836,85 @@ def _larger_hotkey_wins():
         for app, less, more in pairs((small, "toggle"), ("<ctrl>+<shift>+m", "toggle")):
             assert run(app, *down, *up) == [less], app.fired
 
-        # A push-to-mute keybind is held down for the whole microphone take.
-        # Windows and macOS report its keys marked as synthesized: both hotkeys
-        # keep working, whichever source has the larger one. X11 reports them
-        # unmarked as well, so any press may be the one that ends the take, and
-        # none may go to the other source.
-        tap = "+ctrl", "+alt", "-alt", "-ctrl"
-        f9, ctrl_f9 = ("+f9", "-f9"), ("+ctrl", "+f9", "-f9", "-ctrl")
-        combos = (
-            ("<ctrl>+<alt>", "<ctrl>+<alt>+<shift>", tap, ("+shift", *tap, "-shift")),
-            ("<f9>", "<ctrl>+<f9>", f9, ctrl_f9),
-        )
-        try:
-            for platform in ("win32", "darwin", "linux"):
-                hotkeys.sys = types.SimpleNamespace(platform=platform)
-                marks = ("!", "") if platform == "linux" else ("!",)
-                for one, other, press, press_larger in combos:
-                    muted = ("shift", "f8") if press is tap else ("ctrl", "shift", "f8")
-                    for modes in (("toggle", "toggle"), ("toggle", "hold"), ("hold", "hold")):
-                        for app, less, more in pairs((one, modes[0]), (other, modes[1])):
-                            presses = (more, press_larger), (less, press), (more, press_larger)
-                            assert run(app, *(f"{m}+{key}" for key in muted for m in marks)) == []
-                            if press is tap and modes[1] == "toggle":
-                                run(app, *press_larger)  # spoiled by the app's F8 (#185)
-                            for source, keys in presses:
-                                case = platform, one, modes, less, source
-                                fired = run(app, *keys)[:1]
-                                if platform != "linux" or source == SOURCE_MIC:
-                                    assert fired == [source], (case, app.fired)
-                                assert platform != "linux" or SOURCE_SYSTEM not in fired, case
-                            run(app, *(f"{m}-{key}" for key in muted for m in marks))
-                            for source, keys in presses:
-                                assert run(app, *keys)[:1] == [source], (platform, app.fired)
+        # Keys that are not the user's own fingers: those of a remapped or remote
+        # keyboard arrive marked as synthesized and count like any other. So do
+        # the ones the app holds for a mute target during a microphone take, and
+        # as long as it does, every press belongs to the microphone.
+        from pynput.keyboard import Key, KeyCode
 
-            for platform in ("win32", "darwin"):
-                hotkeys.sys = types.SimpleNamespace(platform=platform)
-                for modes in (("toggle", "toggle"), ("toggle", "hold"), ("hold", "hold")):
-                    for app, less, more in pairs(("<f9>", modes[0]), ("<ctrl>+<f9>", modes[1])):
-                        case = platform, modes, less
-                        # A text expander lets go of the Ctrl the user holds and
-                        # presses it again: its Ctrl never comes back up.
-                        run(app, "+ctrl", "+j", "!-ctrl", "!+ctrl", "-j", "-ctrl")
-                        assert run(app, *ctrl_f9)[:1] == [more], (case, app.fired)
-                        assert run(app, *f9)[:1] == [less], (case, app.fired)
-                        run(app, "!-ctrl")
-                        # The app's Ctrl goes down while the hotkey still is.
-                        assert run(app, "+f9") == [less] and run(app, "!+ctrl") == [], case
-                        run(app, "-f9", "!-ctrl")
-                # A remote or virtual keyboard: every key is synthesized.
-                for app, less, more in pairs(("<f9>", "hold"), ("<ctrl>+<f9>", "hold")):
-                    fired = run(app, *(f"!{event}" for event in ctrl_f9))
-                    assert fired == [more, f"{more} released"], (platform, less, fired)
-                    assert run(app, *(f"!{event}" for event in f9))[0] == less, app.fired
+        tap, larger_tap = ("+ctrl", "+alt", "-alt", "-ctrl"), "<ctrl>+<alt>+<shift>"
+        f9, larger_f9 = ("+f9", "-f9"), "<ctrl>+<f9>"
+        combos = (
+            ("<ctrl>+<alt>", tap, larger_tap, ("+shift", *tap, "-shift"), "<shift>+<f8>"),
+            ("<f9>", f9, larger_f9, ("+ctrl", *f9, "-ctrl"), "<ctrl>+<shift>+<f8>"),
+        )
+        all_modes = ("toggle", "toggle"), ("toggle", "hold"), ("hold", "hold")
+        remapped = (), ("shift",), ("ctrl",), ("ctrl", "alt", "shift", "f9")
+
+        def fires(app, source, keys, mode, marked=()):
+            """Whether the user's press fired, for `source` alone. A toggle combo
+            never counted marked keys, unless it is one of modifiers only."""
+            fired = run(app, *(f"!{key}" if key[1:] in marked else key for key in keys))
+            deaf = mode == "toggle" and "+f9" in keys and any(key[1:] in marked for key in keys)
+            return fired[:1] == [source] or deaf and not fired
+
+        def app_sends(app, work, *args):
+            """What fired for the keys the app itself sends."""
+            app.fired.clear()
+            work(0, *args)
+            send.settle()
+            return list(app.fired)
+
+        patched = "_wait_for_quiet_modifiers", "_TAP_HOLD_S", "_char_vk"
+        real = [getattr(integrations, name) for name in patched]
+        integrations._wait_for_quiet_modifiers, integrations._TAP_HOLD_S = lambda: True, 0
+        target = {"name": "OBS", "enabled": True, "mode": "hold"}
+        try:
+            for x11, combo, modes, marked in product((False, True), combos, all_modes, remapped):
+                send.x11, (one, press, other, press_larger, target["hotkey"]) = x11, combo
+                for app, less, more in pairs((one, modes[0]), (other, modes[1])):
+                    case, mute = (x11, one, modes, marked, less), app.integrations
+                    presses = (more, press_larger, modes[1]), (less, press, modes[0])
+                    for pressed in presses:
+                        assert fires(app, *pressed, marked), (case, pressed, app.fired)
+                    assert app_sends(app, mute._activate, [target]) == [], (case, app.fired)
+                    if press is tap and modes[1] == "toggle":
+                        run(app, *press_larger)  # spoiled by the app's F8 (#185)
+                    for source, *pressed in presses:
+                        ended = fires(app, SOURCE_MIC, *pressed, marked)
+                        assert ended or source == SOURCE_SYSTEM and not app.fired, (case, pressed)
+                    assert app_sends(app, mute._deactivate) == [], (case, app.fired)
+                    for pressed in presses:
+                        assert fires(app, *pressed, marked), (case, pressed, app.fired)
+
+            for x11, modes in product((False, True), all_modes):
+                send.x11 = x11
+                for app, less, more in pairs(("<f9>", modes[0]), (larger_f9, modes[1])):
+                    # A text expander lets go of the Ctrl the user holds and
+                    # presses it again.
+                    run(app, "+ctrl", "+j", "!-ctrl", "!+ctrl", "-j", "-ctrl")
+                    assert fires(app, more, press_larger, modes[1]), (x11, modes, app.fired)
+                    assert fires(app, less, f9, modes[0]), (x11, modes, app.fired)
+                    # The app's Ctrl goes down while the hotkey still is.
+                    run(app, "+f9")
+                    mute = app.integrations
+                    for target["mode"] in ("hold", "toggle") if less == SOURCE_MIC else ():
+                        for work in ((mute._activate, [target]), (mute._deactivate,)):
+                            assert app_sends(app, *work) == [], (x11, modes, target, app.fired)
+                        assert mute._held == [], target
+            # On Windows a character goes out as its virtual key.
+            integrations._char_vk = {"m": 0x4D}.get
+            target.update(mode="hold", hotkey="<ctrl>+m")
+            mute._activate(0, [target])
+            assert mute.holds({KeyCode(char="m")}) and not mute.holds({KeyCode(char="n")})
         finally:
-            hotkeys.sys = sys
+            for name, value in zip(patched, real):
+                setattr(integrations, name, value)
+            send.x11 = True
 
         # Windows sends no release to the listener while an elevated window or
         # the lock screen has the keyboard. What was let go there is asked for,
         # by the physical key: pynput's plain Shift is only the left one.
-        from pynput.keyboard import Key
-
         physical: set = set()
 
         def type_on_windows(app, *events, missed=()):
@@ -15112,7 +15136,7 @@ class _StubHotkeys:
         self.running = True
         self.combo: str | None = None
 
-    def register(self, combo, mode="toggle", other="", mutes=False):
+    def register(self, combo, mode="toggle", other=""):
         self.combo, self.mode = combo, mode
         self.running = True
 

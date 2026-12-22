@@ -1337,6 +1337,8 @@ class App:
         self.hotkeys = Hotkeys(
             lambda: self.post("hotkey_press", SOURCE_MIC),
             lambda: self.post("hotkey_release", SOURCE_MIC),
+            self.integrations.holds,
+            mutes=True,
         )
         # The second recording source (#191): what the computer plays, on its
         # own hotkey. Two pynput listeners coexist fine; this one is only
@@ -1345,6 +1347,7 @@ class App:
         self.system_hotkeys = Hotkeys(
             lambda: self.post("hotkey_press", SOURCE_SYSTEM),
             lambda: self.post("hotkey_release", SOURCE_SYSTEM),
+            self.integrations.holds,
         )
         # Imported here (not at module top) so `--version`/`--selftest` don't
         # pull in Qt just to import app.py.
@@ -3369,7 +3372,6 @@ class App:
                 combo,
                 mode=self.cfg["hotkey_mode"],
                 other=str(self.cfg["system_audio"]["hotkey"] or "").strip(),
-                mutes=True,
             )
         except Exception:
             log.exception("failed to register hotkey %r", combo)
