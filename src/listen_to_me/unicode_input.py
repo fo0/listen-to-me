@@ -73,20 +73,22 @@ def _events(character: str) -> list[_Input]:
     ]
 
 
-def type_text(text: str) -> None:
-    """Type `text` into the focused window."""
+def type_text(text: str) -> int:
+    """Type `text` into the focused window. The number of characters Windows
+    refused, which it does while the lock screen or a UAC prompt has the
+    keyboard."""
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     send = user32.SendInput
     send.argtypes, send.restype = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int], ctypes.c_uint
-    refused = 0
+    refused = error = 0
     for character in text:
         events = _events(character)
         array = (_Input * len(events))(*events)
         if send(len(events), array, ctypes.sizeof(_Input)) != len(events):
-            refused += 1
+            # Now: the next call replaces it.
+            refused, error = refused + 1, ctypes.get_last_error()
     if refused:
-        # The lock screen or a UAC prompt has the keyboard.
         log.warning(
-            "Windows did not take %d of %d typed characters (error %d)",
-            refused, len(text), ctypes.get_last_error(),
+            "Windows did not take %d of %d typed characters (error %d)", refused, len(text), error
         )
+    return refused

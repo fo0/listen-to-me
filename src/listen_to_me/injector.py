@@ -186,7 +186,8 @@ class Injector:
         used (no clipboard backend on this platform, or another application
         holding it open): the transcript already exists at that point, so
         dropping it because a clipboard write failed would be the worst
-        possible outcome. Only a failure of both paths propagates.
+        possible outcome. Only a failure of both paths propagates; typing
+        fails, too, when Windows took none of the characters.
 
         Returns whether the transcript is on the clipboard afterwards — either
         because paste mode left it there or because `clipboard_copy = "always"`
@@ -290,7 +291,12 @@ class Injector:
         # gets the sanitized text; pasting is unaffected (a pasted newline
         # presses no key). The trailing space goes on after sanitizing, which
         # would otherwise strip it as trailing whitespace.
-        _typist()(sanitize_typed_text(text) + suffix)
+        typed = sanitize_typed_text(text) + suffix
+        if typed and _typist()(typed) == len(typed):
+            # Windows refused every character (off Windows nothing is counted).
+            raise RuntimeError(
+                "Windows took no typing: the lock screen or a prompt had the keyboard"
+            )
 
     def type_plain(self, text: str) -> str:
         """Type already-sanitized plain text word by word, re-checking the

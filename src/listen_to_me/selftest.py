@@ -9211,15 +9211,18 @@ def _typing_on_windows_sends_characters():
     pynput pressed its key instead where the layout has one without Shift:
     Caps Lock then turned a transcript to upper case, and a dead key swallowed
     the space after it or made one letter of two. For "Simulate typing" and
-    live typing alike; an emoji is two UTF-16 units pressed in a row."""
+    live typing alike; an emoji is two UTF-16 units pressed in a row. A text of
+    which Windows took nothing is a failed insertion, told and copied."""
     import ctypes
     import types
 
     from listen_to_me import injector, unicode_input
+    from listen_to_me.app import App
     from listen_to_me.injector import Injector
 
     calls: list[list[tuple[int, int]]] = []
     accepts = [True]
+    error = [0]
 
     def send_input(count, array, size):
         assert size == ctypes.sizeof(unicode_input._Input)
@@ -9227,7 +9230,9 @@ def _typing_on_windows_sends_characters():
         assert all(array[at].type == 1 and not array[at].value.ki.wVk for at in range(count))
         keys = [array[at].value.ki for at in range(count)]
         calls.append([(key.wScan, key.dwFlags) for key in keys])
-        return count if accepts[0] else 0
+        taken = accepts[0] and keys[0].wScan != ord("§")
+        error[0] = 0 if taken else 5
+        return count if taken else 0
 
     def typed() -> str:
         """The text of the presses; every unit has its release in the same call."""
@@ -9247,18 +9252,39 @@ def _typing_on_windows_sends_characters():
     }
     text = "The dogs' owner said 'em all: ^ ` ´ é ß ñ „so“ 9 😀"
     down, injector.modifiers_down = injector.modifiers_down, lambda: False
+    told, log = [], unicode_input.log
     try:
-        with _win32(user32=types.SimpleNamespace(SendInput=send_input)), _quiet("unicode_input"):
+        with _win32(user32=types.SimpleNamespace(SendInput=send_input)), _quiet(
+            "unicode_input", "foreground"
+        ):
             Injector(cfg).insert(text + "\nnext\tline")
             assert typed() == text + " next line ", typed()
             assert [0xD83D, 0xDE00] in [[unit for unit, _flags in events[:2]] for events in calls]
             calls.clear()
             assert Injector(cfg).type_plain(" " + text) == ""
             assert typed() == " " + text, typed()
-            accepts[0] = False  # the lock screen: logged, no exception into the take
+            accepts[0] = False  # the lock screen: logged, no exception into live typing
             assert Injector(cfg).type_plain("lost") == ""
+            with tempfile.TemporaryDirectory() as tmp, _quiet("app"):
+                app = _StoringApp(Path(tmp))
+                app.injector = Injector({**cfg, "clipboard_copy": "on_failure"})
+                app.injector.copy_to_clipboard = app.copy_to_clipboard
+                app._insert_transcript = App._insert_transcript.__get__(app)
+                app.take("These words.")
+                assert app.messages == [
+                    ("Could not insert the text (Windows took no typing: the lock screen or a "
+                     "prompt had the keyboard) — it is on the clipboard, press Ctrl+V.", True)
+                ], app.messages
+                assert app.clipboard == ["These words."], app.clipboard
+                # One character refused is a text that is there; the reason is
+                # read before the next call replaces it.
+                accepts[0], ctypes.get_last_error = True, lambda: error[0]
+                app.messages.clear()
+                unicode_input.log = types.SimpleNamespace(warning=lambda *said: told.append(said))
+                app.take("§ 12.")
+                assert not app.messages and [said[1:] for said in told] == [(1, 6, 5)], told
     finally:
-        injector.modifiers_down = down
+        injector.modifiers_down, unicode_input.log = down, log
 
 
 def _contrast(a: str, b: str) -> float:
