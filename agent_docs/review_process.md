@@ -5,7 +5,7 @@ This file defines the review process the `basic-review` skill executes. It runs 
 ## Core Rules
 
 1. **Run it in full once invoked** — all categories below, no cherry-picking. Scope (diff / full-read / large-scale) is chosen per _Review Scope_, coverage is not.
-2. **A review that has started blocks the commit until it is finished** — every P0/P1 finding fixed, or explicitly deferred to `BACKLOG.md` with reasoning (_Commit Gate_). A package commit in orchestrator mode is the exception: it waits for its milestone's review.
+2. **A review that has started blocks the commit until it is finished** — every P0 finding fixed, every P1 fixed or explicitly deferred to `BACKLOG.md` with reasoning (_Commit Gate_). A package commit in orchestrator mode is the exception: it waits for its milestone's review.
 3. **Deterministic checks run first** — the syntax check + Qt smoke test catch what they catch. The review covers what tools cannot (this project has no linter/typechecker).
 4. **Fix, don't list** — when a finding is actionable, fix it immediately. Don't just document it.
 5. **Re-review after fixes** — if fixes touched code, re-run automated checks and re-review affected categories only.
@@ -42,9 +42,11 @@ In orchestrator mode a package runs its scoped checks and commits; this workflow
 
 ## Automated Checks
 
-This project has **no linter, formatter, or type checker configured.** Run the same checks CI runs, in this order:
+Python has **no linter, formatter or type checker** here; Prettier formats Markdown only. Run the same checks CI runs, in the order of `CLAUDE.md` → _Commands_:
 
 ```bash
+pip install -e .                                    # dependencies current
+npx --yes prettier@3.9.6 --check "**/*.md"          # only when Markdown changed — matches docs-format.yml
 python -m compileall -q src scripts                 # syntax check every source file
 QT_QPA_PLATFORM=offscreen PYTHONPATH=src \
   python -c "import sys; from listen_to_me.selftest import gui_smoke; sys.exit(gui_smoke())"   # headless Qt UI smoke
@@ -214,11 +216,11 @@ This app's own checks on every changed view:
 
 Roles are lenses, not a standing panel: a typo fix needs `implementer` and `reviewer`, a new integration may need five. Repo-local roles go in `.claude/agents/*.md` only for a role _this_ repo seats often enough to be worth a file, and only fixed at the `model:` and `effort:` of one of the seats there; role-framed assignments cover the rest and cannot drift out of date.
 
-**The seat carries model and effort.** The `subagent_type` is one of the seats in `.claude/agents/` — `opus-high`, `fable-medium`, `fable-high`, `opus-medium` to watch a pipeline or collect raw data, or a Fable seat's fallback when Fable cannot run — and each seat's `description` says which work it takes, a Fable seat's also which `opus-*` seat takes over when Fable cannot run; the policy behind them (floor, fallback, the types that never run) is the skill's contract, item 4.
+**The seat carries model and effort.** The `subagent_type` is one of the seats in `.claude/agents/` — `opus-high`, `opus-xhigh`, `opus-max`, or `opus-medium` to watch a pipeline or collect raw data — and each seat's `description` says which work it takes; the policy behind them (floor, exception, the types that never run) is the skill's contract, item 4.
 
 ## Subagent Selection Rules
 
-- **Classify before every spawn, in doubt `opus-high`** — each seat's description names the work it takes. A plan before non-trivial implementation is `fable-medium` work, and the plan then goes to `opus-high` for execution — acting on it in the main thread is plain behavior, for `/orca off` only.
+- **Classify before every spawn, in doubt `opus-high`** — each seat's description names the work it takes. A plan before non-trivial implementation is `opus-xhigh` work, and its packages then go to the seats their own weight calls for; a short unit among them stays with the orchestrator (the skill's contract, item 1). Carrying the whole plan out in the main thread is plain behavior, for `/orca off` only.
 - **Parallelize independent work** — multiple Agent calls in one message when no dependencies exist.
 - **In orchestrator mode, raw material in bulk is task work.** Long logs, transcripts or many files go to a subagent; a short search, a known file read for a short unit (the skill's contract, item 1) and the _verification_ reads — `git status`, `git diff`, reading a returned change — are the orchestrator's own. `/orca off` restores plain behavior.
 - **Pass full context** — subagents have no conversation history. Include the goal, file paths, line numbers, the known facts, what was already tried, and the return format (the skill's contract, item 7).
@@ -230,8 +232,8 @@ The main agent retains responsibility for the review process itself.
 
 Only commit when:
 
-- [ ] Automated checks pass (`compileall` + Qt smoke)
-- [ ] All P0/P1 findings are fixed (or explicitly deferred with reasoning)
+- [ ] Automated checks pass (Prettier when Markdown changed, `compileall`, Qt smoke)
+- [ ] All P0 findings are fixed, unless the user explicitly overrides one; P1 fixed or explicitly deferred with reasoning
 - [ ] Deferred findings are logged in BACKLOG.md
 - [ ] Learnings/context captured in MEMORY.md or SCRATCHPAD.md (if applicable)
 - [ ] Documentation updated if needed (CLAUDE.md / README.md / docs/guide/ / config table)
@@ -240,4 +242,4 @@ Only commit when:
 
 Exception: a package commit in orchestrator mode needs only its scoped checks green; the rest of this list runs at its milestone, before anything of it goes into a push that runs CI other than a stop's (`.claude/skills/orca/SKILL.md`, contracts 11 and 13).
 
-<!-- Generated by claude-code-optimizer v1.100.0 -->
+<!-- Generated by claude-code-optimizer v1.104.2 -->

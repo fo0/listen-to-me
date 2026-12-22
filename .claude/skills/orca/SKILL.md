@@ -94,32 +94,32 @@ one of the two and says which; only new work runs plain.
    subagent is a gate that answers itself — the subagent holds the tool and has nobody to ask. It stays responsive
    while the seats work: a wait runs in the background, never as a call that blocks the chat.
 4. **Every seat is a typed agent; its model and effort are chosen, never inherited.** A subagent runs as one of the
-   six seats in `.claude/agents/`, each with the fixed `model:` and `effort:` its name says and a description that
-   says when it is the one. `opus-high` is the default and the floor, for short work as much as long — the `fable-*`
-   seats sit above it at any effort; `fable-medium` only for heavy work; `fable-high` only as an exception, with a
-   one-line reason in the assignment — a genuinely complex algorithm, or a core feature of the app where no error is
-   acceptable (the step up after a failure: _Rules_); `opus-medium` is the one seat below the floor and only watches a
-   pipeline or collects raw data (item 12) — no merge, no change, no decision. Classify before every spawn; in doubt `opus-high`, not `fable-medium`.
+   four seats in `.claude/agents/`, each with `model: opus`, the `effort:` its name says and a description that says
+   when it is the one. `opus-high` is the default and the floor, for short work as much as long. `opus-xhigh` only for
+   heavy work. `opus-max` only as an exception, with a one-line reason in the assignment: a genuinely complex
+   algorithm, a core feature of the app where no error is acceptable, or the user named that seat — never as the step
+   up after a failure (_Rules_). `opus-medium` is the one seat below the floor and only watches a pipeline or collects
+   raw data (item 12) — no merge, no change, no decision. Classify before every spawn; in doubt `opus-high`, not
+   `opus-xhigh`.
    **The seat follows the package, not the objective:** cut the hard core out as a package of its own, so only it
-   runs at `fable-high` and the rest at `opus-high` or `fable-medium`. **A fallback only when the model cannot run:**
-   a Fable seat that ends on a usage or rate limit, missing access or an unavailable model —
-   `Agent terminated early due to an API error`, a background failure naming that error, or a partial return marked as cut off by it — hands
-   the same assignment, with what it returned, to the `opus-*` seat its description names, and both Fable seats stay
-   on their fallbacks for the rest of the session: say so at once (_What reaches the user_), and `SCRATCHPAD.md` →
-   _Current Work_ keeps `**Orca** — Fable out (<date>)` so a compaction cannot lose it. That line holds for its own
-   date only: a session on a later date deletes it and seats Fable again. A report that opens
-   `⚠ This agent switched to` ran on Claude Code's own fallback chain and counts the same. An overload or connection
-   error is retried once on the same seat first. A weak result is no fallback case (_Rules_), and no fallback seat is
-   picked first. An `opus-*` seat that ends on such an error has no fallback: its package is not handed to any other
-   seat, and the run stops as at a stop of item 11 and names that error in its report.
+   runs at `opus-max` and the rest at `opus-high` or `opus-xhigh`. **A model that cannot run stops the run, no seat
+   takes over:** every seat runs the same model, so when one ends on a usage or rate limit, missing access or an
+   unavailable model — `Agent terminated early due to an API error`, a background failure naming that error, or a
+   partial return marked as cut off by it — its package is not handed to any other seat, and the run stops as at a
+   stop of item 11 and names that error in its report. A refusal by a safety check arrives under the same error, with
+   a refusal message instead of a limit, and ends that package only: never reword, split or re-seat it to get past
+   the check; the other packages go on, and the report names the refusal under _Decide_. An overload or connection
+   error is retried once on the same seat first. A report that opens `⚠ This agent switched to` ran on another model
+   through Claude Code's own fallback: say so at once (_What reaches the user_), once per model. Its result is no
+   failure; check it like any other (item 8).
    **Never a type whose level the session decides:** `general-purpose`, `Explore`, `Plan` and `subagent_type: fork`
    inherit the session's effort, so none of them is a seat; neither is a `model` or `effort` passed on the call, which
    would override the seat's own — never `sonnet`, never `haiku`. A repo agent of its own is a seat only when its
    frontmatter fixes the `model:` and `effort:` of one of these seats. The same floor holds for `opts.effort` in a
    workflow script. **No seat in the agent list** — the files are not written yet, or the session loaded its agents
-   before they were — is the one case where the call carries the level: `general-purpose` with `model: opus` and the
-   effort of the seat — of its fallback for a `fable-*` seat — on the call — the call's `model` also beats a host's `CLAUDE_CODE_SUBAGENT_MODEL`; where the
-   call takes no `effort`, the orchestrator does the unit itself. Below `high` too many units came back wrong (owner,
+   before they were — is the one case where the call carries the level: spawn `general-purpose` with `model: opus` and
+   the seat's effort. The call's `model` also beats a host's `CLAUDE_CODE_SUBAGENT_MODEL`. Where the call takes no
+   `effort`, the orchestrator does the unit itself. Below `high` too many units came back wrong (owner,
    2026-10-05) — measured on Opus; a heavier seat where `opus-high` does is waste (2026-10-28).
 5. **Width: 5 in parallel unless overridden.** Independent assignments — each in its own repo or worktree, on its own
    port — go out in a single message, up to N; the rest runs in waves as slots free up. Only what shares a file or a
@@ -170,8 +170,8 @@ one of the two and says which; only new work runs plain.
     a finding from the raw files. Raw data never passes through the orchestrator's context in bulk (item 10).
     **Each package gets the seat its work needs, never less:** a collection that runs the commands its brief names
     and stores their output is a watch, `opus-medium`; one that has to choose what to fetch, filter by relevance or
-    read code is already evaluating — `opus-high` at least; evaluation `opus-high`; the judgement on the tier its
-    question calls for by the model table, or the orchestrator's own short unit when the evaluations are small
+    read code is already evaluating — `opus-high` at least; evaluation `opus-high`; the judgement on the seat whose
+    description fits its question, or the orchestrator's own short unit when the evaluations are small
     (item 1). In doubt between the watch and `opus-high`, `opus-high` — a cheap stage saves tokens only where it
     cannot lose a finding.
 13. **Verification is tiered: the blast radius per package, everything per milestone.** A package is gated on what
@@ -182,7 +182,7 @@ one of the two and says which; only new work runs plain.
     _Commands_ chain and one `reviewer` over its combined diff, every category of `agent_docs/review_process.md`,
     before anything of it goes into a push that runs CI — the push of a stop excepted (item 11). A package that
     touches build or CI config, dependencies, a shared type or public interface, a migration or generated code, a
-    trust boundary or the `fable-high` core is a milestone of its own — full chain and its `reviewer` at once — and so
+    trust boundary or the `opus-max` core is a milestone of its own — full chain and its `reviewer` at once — and so
     is one whose blast radius cannot be named. In doubt, full. A scoped check still red after its fix runs the full
     chain before the next attempt: the break may sit outside the radius. The close stays as it is — the overall
     review and `/done`.
@@ -210,9 +210,9 @@ for. It adds no mechanism: it is the ordering of ones this project already has.
    `**Orca objective**` line with its out-of-scope list, so the deletion rides in its commit; a run that stops —
    `/done` on red included — keeps both for the session that picks it up.
 
-**Three stop conditions end the run rather than bend it:** the same defect three times → `.claude/skills/stuck/SKILL.md` ·
-the objective turns out to be the wrong one → say so and stop · a decision only the user can make → stop, with the
-block from `CLAUDE.md → Handoff Prompt`.
+**Four stop conditions end the run rather than bend it:** the same defect three times → `.claude/skills/stuck/SKILL.md` ·
+the objective turns out to be the wrong one → say so and stop · a seat's model cannot run → stop as contract 4 says ·
+a decision only the user can make → stop, with the block from `CLAUDE.md → Handoff Prompt`.
 
 **Step 0 — is this an objective run at all?** Before restating anything, check the objective against the selection
 table in `CLAUDE.md → Handoff Prompt` — that table is canonical and is not restated here. Its goal row is the
@@ -237,12 +237,11 @@ v1.30.0 removed.
 
 ## Rules
 
-- **A failed subagent is a re-assignment, not a takeover — one tier higher.** An assignment that failed or came back
-  unclear is not sent again as it was: sharpen or split it and give it to the next seat up — `opus-high` →
-  `fable-medium`, and a `fable-medium` assignment that fails again → `fable-high` with its one-line reason; with
-  Fable out the climb is `opus-high` → `opus-xhigh` → `opus-max`. The orchestrator never "just fixes it quickly"
-  itself. Third failure on the same unit →
-  `.claude/skills/stuck/SKILL.md`.
+- **A failed subagent is a re-assignment, not a takeover — one tier higher.** An assignment that came back wrong or
+  unclear — not one an API error or a safety check ended (contract 4) — is not sent again as it was: sharpen or split
+  it and give it to the next seat up, `opus-high` → `opus-xhigh`. One that fails there is cut again and stays on
+  `opus-xhigh`; `opus-max` is no step up after a failure (contract 4). The orchestrator never "just fixes it quickly"
+  itself. Third failure on the same unit → `.claude/skills/stuck/SKILL.md`.
 - **Unattended runs** (`CLAUDE_CODE_REMOTE=true`) keep the mode and keep the ban on ending a turn with a question —
   subagents cannot ask either, so the assignment states the assumption it runs under. See `CLAUDE.md` → _Autonomy_.
   An objective run there states its assumption and finishes; it never stops on the decision it cannot get answered.
@@ -259,11 +258,11 @@ v1.30.0 removed.
 
 `CLAUDE.md → Reporting to the user` decides it; for the orchestrator it means:
 
-- **A subagent's report is working material, not a reason to write to the user.** Read it, verify the diff
-  (contract 8), integrate it and start what follows yourself: the next wave, the milestone review, the fixes a review
-  found. The user sees no subagent report, so what the rule reports reaches them only through you: what it sends at
-  once goes out at once — a Fable fallback (contract 4) is such a surprise — and everything else waits for the next
-  report below. Never invent or anticipate a result: an agent still running has none yet.
+- **A subagent's report is working material, not a reason to write to the user.** Read it, verify the diff (contract
+  8), integrate it and start what follows yourself: the next wave, the milestone review, the fixes a review found. The
+  user sees no subagent report, so what the rule reports reaches them only through you: what it sends at once goes out
+  at once — an agent that ran on another model (contract 4) is such a surprise — and everything else waits for the
+  next report below. Never invent or anticipate a result: an agent still running has none yet.
 - **A long wait starts with one status line.** Right after a wave goes out that waits long or reads in bulk, one
   line such as `wave 2 out, 8 packages, reviews follow`, with no list of packages or seats. Then no polling and no
   guessed interim state; your own short units go on until a completion wakes you.
@@ -275,17 +274,18 @@ v1.30.0 removed.
 At the end of a wave, a milestone or the run, labels in the chat language:
 
 ```
-Wave <n>/<total, or "open">: <one sentence of overall state>
+Wave <n>/<total, or "open">: <everything done or not, and whether the user has to act now>
+Unverified: <what failed or was skipped and why, a diff not read, a check not run, a milestone without its review>
+Changes for you: <what the user now does or has to know differently>
+
 | # | Package / PR | Result | Effect |
 |---|--------------|--------|--------|
 | <n> | <package, or the PR as a link> | done / partial / failed | <what it changes, one line> |
 
 Decide: <what only the user can decide, each once, as a row of the question table>
-Changes for you: <what the user now does or has to know differently>
-Unverified: <a diff not read, a check not run, a milestone without its review, a step skipped>
 ```
 
-The table counts packages across the whole run, so its last number says how far the run is. A line below it with
-nothing new in it is left out. An objective run's sentence names its step and state:
-`step <i>/<n> · on track | stopped: stuck | stopped: wrong objective | stopped: decision needed`. After the last wave
+The table counts packages across the whole run, so its last number says how far the run is. A labelled line
+with nothing new in it is left out. An objective run's first line names its step and state:
+`step <i>/<n> · on track | stopped: stuck | stopped: wrong objective | stopped: model cannot run | stopped: decision needed`. After the last wave
 this report is the closing summary, not a second one.

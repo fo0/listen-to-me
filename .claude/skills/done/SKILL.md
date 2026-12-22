@@ -45,7 +45,7 @@ npx --yes prettier@3.9.6 --write "**/*.md"   # no install, no package.json — v
 ```
 
 - No `.md` file changed → skip this step.
-- If formatting changed files, **stage them with `git add -u` so they go into the upcoming commit (step 6)** — do NOT split formatting into its own commit.
+- If formatting changed files of this work, they go into the upcoming commit (step 6), staged by path — do NOT split formatting into its own commit.
 - Re-run `git status --porcelain` after formatting to see what changed.
 
 ### 4. Run automated checks
@@ -65,7 +65,7 @@ If any fail:
 
 ### 5. Verify scope
 
-Run `git status` and verify no unexpected files are staged (stray `.claude/**`, generated artifacts, `build/`, `dist/`). Revert anything that wasn't the point of the task with `git checkout -- <paths>` before committing. A project skill this work wrote or corrected under `agent_docs/memory_process.md → Project skills` is expected, not reverted.
+Run `git status` and verify no unexpected files are staged — stray `.claude/**`, `CLAUDE.md`, `AGENTS.md` or `agent_docs/**` changes, generated artifacts, `build/`, `dist/`. If a tool (or anything else) touched them and they weren't the point of the task, unstage them with `git restore --staged -- <paths>` and name them in the report — never discard them, they may be the user's own edits. A line the _Documentation Rules_ or a context-budget move of this session called for is the point of the task. A project skill this work wrote or corrected under `agent_docs/memory_process.md → Project skills` is expected, not reverted.
 
 ### 5b. Context budget check
 
@@ -87,6 +87,7 @@ An ADR this work wrote or changed: its file over 8,000 chars (`wc -c`) → move 
 
 - Follow the project's commit convention: imperative capitalized subject, optional `area:` prefix, **not** Conventional Commits.
 - Reference the work's issue if it has one (`CLAUDE.md → Git Conventions → Issues`), e.g. `Fix crash on empty audio #42`.
+- Stage this work's own changes by path; what step 5 unstaged stays out of the commit — never `git add -A` or `git commit -a` here.
 - **Main branch:** if the uncommitted diff is large/unfocused → ask user before committing. Unattended (`$CLAUDE_CODE_REMOTE=true`) nobody answers: leave it uncommitted, report the `git diff --stat` as the open point, and finish the steps that do not depend on it (CLAUDE.md → _Autonomy_).
 
 ### 7. Push
