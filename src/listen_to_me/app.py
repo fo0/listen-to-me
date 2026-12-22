@@ -3698,6 +3698,20 @@ class App:
         else:
             self.notify("Could not save the settings — see the log file.", force=True)
 
+    def unload_test_copy(self) -> bool:
+        """Free the model an open Settings window's test loaded, for the VRAM
+        fallback's switch; returns whether that freed one. Main thread. A
+        test that is running keeps it — the window frees it when that ends
+        (`SettingsWindow._after_model_diagnostic`)."""
+        window = self._settings_window
+        if window is None:
+            return False
+        try:
+            return window.unload_diagnostics_model() == "unloaded"
+        except Exception:
+            log.exception("could not unload the settings diagnostics model")
+            return False
+
     def _show_running_engine(self) -> None:
         """The VRAM fallback switched the engine: an open settings window
         still names the one that was running before."""

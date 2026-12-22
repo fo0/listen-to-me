@@ -292,8 +292,14 @@ class EngineFallback:
         self.app.transcriber = new
         self._active = want_fallback
         if want_fallback:
+            # Settings' test copy of the main model takes as much of the card
+            # as the model itself (#534). With both going at once the drop in
+            # usage is no measure of the main model alone — the switch keeps
+            # what it learned before. Nothing to free on the way back: a test
+            # while the fallback engine runs gives its copy up when it ends.
+            copy_freed = self.app.unload_test_copy()
             with self._lock:
-                self._switch.switched(reading.percent, was_loaded)
+                self._switch.switched(reading.percent, was_loaded and not copy_freed)
         self._retire(old)
         if want_fallback:
             message = (

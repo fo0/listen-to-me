@@ -25226,6 +25226,7 @@ def _engine_fallback_swaps_the_transcriber():
         app.warmed += 1
 
     app._warm_up_model = warm
+    app.unload_test_copy = lambda: False  # no settings window, no test copy
     real_create = engine_fallback.create_transcriber
     engine_fallback.create_transcriber = _Engine
     try:
@@ -25393,6 +25394,7 @@ def _fallback_app(tmp: Path, **fallback):
     stub.notify = lambda message, force=False: stub.notes.append(str(message))
     stub._settings_window = None
     stub._show_running_engine = types.MethodType(App._show_running_engine, stub)
+    stub.unload_test_copy = types.MethodType(App.unload_test_copy, stub)
     stub.usage = {"percent": 90.0}
     stub.engine_fallback = EngineFallback(
         stub, read=lambda: vram.Reading(used=int(stub.usage["percent"] * 100), total=10000)
@@ -25535,6 +25537,56 @@ def _fallback_device_that_fails_runs_on_the_cpu():
             stub.check()
             assert stub.engine_fallback.active and f"({on_cpu}) until" in stub.notes[-1], stub.notes
             assert not engine.loaded and "CPU (int8)" in window.home.card_model.detail.text()
+        finally:
+            window.force_close()
+
+
+def _fallback_switch_frees_the_test_copy():
+    """The switch to the fallback engine frees the main model that a test on
+    the Engine page loaded, too (#534): the copy is as large and stayed in the
+    memory the switch is there to free. Not under a running test, which gives
+    it up when it ends — as does one started while the fallback runs. On the
+    main engine a finished test keeps its copy for the next one. The usage
+    both copies release together is not taken for the main model's own."""
+    from listen_to_me.engine_fallback import RETURN_READINGS
+    from listen_to_me.settings_ui import SettingsWindow
+
+    def load(transcriber):
+        transcriber._model, transcriber._key = object(), transcriber._current_key()
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _fallback_app(Path(tmp), backend="faster-whisper", model="small", device="cpu")
+        window = stub._settings_window = SettingsWindow(stub)
+        try:
+            copy = window._diag._transcriber_for(window._diag_snapshot())
+
+            def finish_test():
+                gen, _cancel = window._begin_diag("tx")
+                load(copy)
+                return lambda: window._on_tx_done(gen, "Hallo.")
+
+            finish_test()()
+            assert copy.loaded, "on the main engine the test's model stays for the next test"
+            main = stub.transcriber
+            load(main)
+            stub.check()
+            assert stub.engine_fallback.active and not main.loaded
+            assert not copy.loaded, "the test's copy stayed on the card"
+            stub.usage["percent"] = 50.0
+            for _ in range(RETURN_READINGS):
+                stub.check()
+            assert not stub.engine_fallback.active, "40 points were two models, not the main one"
+
+            # A test running at the switch keeps its model until it is over.
+            done = finish_test()
+            stub.usage["percent"] = 90.0
+            stub.check()
+            assert stub.engine_fallback.active and copy.loaded
+            done()
+            assert not copy.loaded, "the finished test kept its model"
+            finish_test()()
+            assert not copy.loaded, "a test while the fallback runs kept its model"
         finally:
             window.force_close()
 
@@ -25827,6 +25879,7 @@ _LIGHT_CHECKS = [
         "engine fallback: a device that fails runs on the CPU",
         _fallback_device_that_fails_runs_on_the_cpu,
     ),
+    ("engine fallback: the switch frees the test copy", _fallback_switch_frees_the_test_copy),
     ("engine fallback card", _engine_fallback_card),
     ("foreign-script runs are stripped", _hallucination_script_filter),
     ("segment drop reasons", _hallucination_segment_drop_reason),

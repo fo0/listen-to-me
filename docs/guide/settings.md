@@ -69,8 +69,9 @@ by default. With it on, the app reads the VRAM usage of the first NVIDIA
 graphics card every **Check every** seconds (default 5) and, at or above
 **Switch at** (default 70 %, the whole card counted, this app's own model
 included), transcribes with the fallback engine set on the card — typically
-the Intel NPU through OpenVINO, or the CPU — and unloads the main model, so its
-memory goes to the program that filled the card. It switches back once the
+the Intel NPU through OpenVINO, or the CPU — and unloads the main model, and
+the copy a test on this page loaded, so their memory goes to the program that
+filled the card. It switches back once the
 usage, with the main model counted back in, has stayed 5 points below the
 threshold for three readings in a row. A switch waits until no take is being
 recorded or transcribed, and each one is announced in a notification.

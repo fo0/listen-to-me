@@ -4999,7 +4999,14 @@ class SettingsWindow(QDialog):
         """Bookkeeping shared by every end of a model download or transcription
         test, success or failure: the model may just have landed on disk (the
         status card's model line flips), and the diagnostics engine may just
-        have loaded it (the "Running on" line has its answer)."""
+        have loaded it (the "Running on" line has its answer). While the VRAM
+        fallback runs that copy goes again at once: it sits in the memory the
+        switch is there to free (#534)."""
+        if isinstance(running_config(self.app), FallbackConfig):
+            try:
+                self.unload_diagnostics_model()
+            except Exception:
+                log.exception("could not unload the test's model")
         if self._status_probed:
             self._status_timer.start()
         self._refresh_runtime_status()
