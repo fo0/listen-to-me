@@ -8968,8 +8968,9 @@ def _tray_menu_gives_the_front_back():
     went to the taskbar and the text was nowhere to be seen.
 
     `App._poll` notes the window in front, the menu's take entries give the
-    front back to it. Where that cannot be had — the window was closed or
-    minimized, Windows refuses, the user came from the desktop — the taskbar
+    front back to it — also when a flyout, Start or Task View was open in
+    between. Where that cannot be had — the window was closed, minimized or
+    cloaked, Windows refuses, the user came from the desktop — the taskbar
     counts like an own window: clipboard and a notification."""
     import ctypes
     import types
@@ -8983,7 +8984,9 @@ def _tray_menu_gives_the_front_back():
 
     taskbar, editor, desktop, closed, focus = 1, 2, 3, set(), {}
     classes = {taskbar: "Shell_TrayWnd", editor: "Notepad", desktop: "Progman", 9: "Edit"}
-    screen = types.SimpleNamespace(front=editor, minimized=False, refuses=False, owner=700)
+    screen = types.SimpleNamespace(
+        front=editor, minimized=False, refuses=False, owner=700, cloaked=0
+    )
 
     def class_name(window, name, _size):
         name.value = classes[window]
@@ -9004,6 +9007,12 @@ def _tray_menu_gives_the_front_back():
         info._obj.hwndFocus = focus.get(thread)
         return 1
 
+    def attribute(_window, which, value, size):
+        assert (which, size) == (14, 4)
+        value._obj.value = screen.cloaked
+        return 0
+
+    dwmapi = types.SimpleNamespace(DwmGetWindowAttribute=attribute)
     user32 = types.SimpleNamespace(
         GetForegroundWindow=lambda: screen.front,
         SetForegroundWindow=to_front,
@@ -9045,8 +9054,9 @@ def _tray_menu_gives_the_front_back():
             return app.messages[0][0] if app.messages else ""
 
         try:
-            with _win32(user32=user32):
+            with _win32(user32=user32, dwmapi=dwmapi):
                 foreground._user32.cache_clear()
+                foreground._dwmapi.cache_clear()
                 for action, event in (
                     (tray._act_toggle, ("toggle",)),
                     (tray._act_system, ("toggle", "system")),
@@ -9070,6 +9080,8 @@ def _tray_menu_gives_the_front_back():
                     (lambda: setattr(screen, "owner", 701), lambda: setattr(screen, "owner", 700)),
                     (lambda: setattr(screen, "minimized", True),
                      lambda: setattr(screen, "minimized", False)),
+                    (lambda: setattr(screen, "cloaked", 2),
+                     lambda: setattr(screen, "cloaked", 0)),
                     (lambda: setattr(screen, "refuses", True),
                      lambda: setattr(screen, "refuses", False)),
                 ):
@@ -9084,7 +9096,19 @@ def _tray_menu_gives_the_front_back():
                     assert "on the clipboard, press Ctrl+V" in message, message
                     assert app.clipboard == ["These words."], app.clipboard
                     undo()
+                # Something of the shell over the window, closed by the click.
+                for classes[desktop] in (
+                    "Windows.UI.Core.CoreWindow",
+                    "ControlCenterWindow",
+                    "XamlExplorerHostIslandWindow",
+                    "MultitaskingViewFrame",
+                    "ForegroundStaging",
+                ):
+                    screen.front = editor
+                    App._poll(poll)
+                    assert choose(tray._act_toggle, desktop) == editor, classes[desktop]
                 # Live typing waits for a window that takes text.
+                screen.front = taskbar
                 live = LiveTyper(app, 1, post_preview=False)
                 live.pending = "and then"
                 live._flush_pending()
@@ -9111,6 +9135,7 @@ def _tray_menu_gives_the_front_back():
             assert foreground.textless_front(app) == "" or sys.platform == "win32"
         finally:
             foreground._user32.cache_clear()
+            foreground._dwmapi.cache_clear()
             foreground._worked_in = None
             popup.deleteLater()
             tray._icon.hide()
@@ -28237,14 +28262,16 @@ def _windows_names_its_front_and_default_output():
     foreground._failure_logged = winmm._failure_logged = False
     foreground.remember()
     front = foreground._shell_in_front()
+    window = foreground._user32().GetForegroundWindow()
+    cloaked = bool(window) and foreground._cloaked(window)
     assert not foreground._failure_logged, "user32 did not answer — the log has the reason"
     outputs = [name for _index, name in audio.list_output_devices()]
     default = winmm.default_output()
     assert not winmm._failure_logged, "WinMM did not answer — the log has the reason"
     if not outputs:
-        return f"in front: {front or 'a window or nothing'}; no output device"
+        return f"in front: {front or 'a window or nothing'}, {cloaked=}; no output device"
     assert default and any(name.startswith(default.strip()) for name in outputs), (default, outputs)
-    return f"in front: {front or 'a window or nothing'}; default output {default!r}"
+    return f"in front: {front or 'a window or nothing'}, {cloaked=}; default output {default!r}"
 
 
 def _portaudio_supports_wasapi_loopback():

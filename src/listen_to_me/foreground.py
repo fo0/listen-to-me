@@ -38,6 +38,23 @@ _TASKBAR = frozenset(
 )
 # …and of the desktop: which of the two is in front depends on the wallpaper.
 _DESKTOP = frozenset({"Progman", "WorkerW"})
+# …and of what the shell lays over the user's window for a moment. The names of
+# the switcher and of Quick Settings as NVDA has them (its app modules `explorer`
+# and `shellexperiencehost`).
+_OVERLAYS = frozenset(
+    {
+        # Start, Search, the flyouts of volume, clock and notifications. An app
+        # of this kind is in front as an ApplicationFrameWindow.
+        "Windows.UI.Core.CoreWindow",
+        "ControlCenterWindow",  # Quick Settings, Windows 11
+        # Alt+Tab and Task View, and what is in front while they come and go.
+        "XamlExplorerHostIslandWindow",
+        "MultitaskingViewFrame",
+        "ForegroundStaging",
+    }
+)
+
+_DWMWA_CLOAKED = 14
 
 # The window the user worked in and its process, or None. The process because
 # Windows gives the number of a closed window to a new one.
@@ -87,6 +104,15 @@ def _user32():
     return user32
 
 
+@functools.lru_cache(maxsize=1)
+def _dwmapi():
+    dwmapi = ctypes.WinDLL("dwmapi")
+    function = dwmapi.DwmGetWindowAttribute
+    function.restype = ctypes.c_int32
+    function.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+    return dwmapi
+
+
 def _guarded(fallback):
     """Answer `fallback` off Windows and when a call fails — logged once, for
     `remember` runs all the time."""
@@ -123,12 +149,23 @@ def _process(user32, window) -> int:
     return pid.value
 
 
+def _cloaked(window) -> bool:
+    """Whether Windows keeps `window` off the screen although it counts as
+    visible: a suspended Store app, or a window on another virtual desktop."""
+    value = ctypes.c_uint32()
+    failed = _dwmapi().DwmGetWindowAttribute(
+        window, _DWMWA_CLOAKED, ctypes.byref(value), ctypes.sizeof(value)
+    )
+    return not failed and bool(value.value)
+
+
 @_guarded(None)
 def remember(user32) -> None:
     """Note the window in front as the one the user works in. Not to be called
     while a menu of the app is open: that is not where anybody works.
 
-    The taskbar is passed over, it is the way to the tray menu. The desktop is
+    The taskbar is passed over, it is the way to the tray menu, and so is a
+    flyout or Start: they close at the click on the icon. The desktop is
     not: whoever clicked on it has left the window before, and text that turns
     up there would be a surprise."""
     global _worked_in
@@ -136,7 +173,7 @@ def remember(user32) -> None:
     if not window or not user32.IsWindowVisible(window):
         return
     name = _class_name(user32, window)
-    if name in _TASKBAR:
+    if name in _TASKBAR or name in _OVERLAYS:
         return
     _worked_in = None if name in _DESKTOP else (window, _process(user32, window))
 
@@ -147,7 +184,7 @@ def give_back(user32) -> bool:
 
     Only from the click that chose a menu entry: Windows lets a process move
     the front as long as the last input went to it. A window that has been
-    closed or minimized meanwhile stays as it is."""
+    closed, minimized or cloaked meanwhile stays as it is."""
     if _worked_in is None:
         return False
     window, process = _worked_in
@@ -155,6 +192,7 @@ def give_back(user32) -> bool:
         _process(user32, window) != process
         or not user32.IsWindowVisible(window)
         or user32.IsIconic(window)
+        or _cloaked(window)
     ):
         log.info("the window in front before the tray menu is gone — the taskbar keeps the focus")
         return False

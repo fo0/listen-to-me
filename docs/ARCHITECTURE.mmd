@@ -168,6 +168,7 @@ flowchart TD
 
     Injector -->|"insert at cursor"| OS
     App -->|"which window is in front"| Foreground
+    LiveType -->|"does the window in front take text?"| Foreground
     Tray -->|"give the front back"| Foreground
     Mute -->|"synthesize mute keybind"| OS
     Transcriber -->|"first-use download"| HF
