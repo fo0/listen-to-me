@@ -22,7 +22,9 @@ page each:
 Only **Finish** saves these choices. Once you have moved past the first page
 or changed the hotkey on it, **Cancel**, `Esc` or the close button ask first
 (**Keep setting up** is the default). **Quit** in the tray menu ends the app
-without that question, and saves none of them either.
+without that question, and saves none of them either. While the wizard is open,
+starting the app again or choosing Settings, Help or History brings the wizard
+to the front.
 
 Everything it sets (and much more) can be changed later here:
 

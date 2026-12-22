@@ -3238,6 +3238,17 @@ class App:
         one falls back to opening Settings so the app is visibly running."""
         from .onboarding import OnboardingWizard
 
+        # A settings window still open here (second launch in the first 300 ms,
+        # or right before a factory reset) shows the values from before the
+        # wizard, and its Save would write them over the wizard's.
+        window = getattr(self, "_settings_window", None)  # getattr: stubs
+        if window is not None:
+            self._settings_window = None
+            try:
+                window.force_close()
+                window.deleteLater()
+            except RuntimeError:
+                pass  # C++ side already gone
         try:
             # app=self: the wizard's key picker pauses our live global hotkey,
             # or pressing the (already registered) combination while picking
@@ -3285,6 +3296,24 @@ class App:
         self._open_settings()
 
     def _open_settings(self) -> None:
+        """Show the settings window — or the setup wizard while it is open.
+
+        Every way into Settings, Help, History and Updates ends here. A window
+        built behind the wizard would hold the values from before it: after
+        Finish it counted them as unsaved changes and offered to save them over
+        the wizard's choices.
+        """
+        wizard = getattr(self, "_wizard", None)  # getattr: stubs borrow this
+        if wizard is not None:
+            from PySide6.QtWidgets import QApplication
+
+            if wizard.isMinimized():
+                wizard.showNormal()
+            # Its own question or key picker, where one is open on top of it.
+            front = QApplication.activeModalWidget() or wizard
+            front.raise_()
+            front.activateWindow()
+            return
         from .settings_ui import SettingsWindow
 
         window, self._settings_window = self._settings_window, None

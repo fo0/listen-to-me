@@ -17818,6 +17818,105 @@ def _quit_ends_an_open_setup_wizard():
         onboarding.Hotkeys = real_hotkeys
 
 
+def _settings_stay_closed_behind_the_setup_wizard():
+    """While the setup wizard is open, every way into the settings window — a
+    second launch, the menus' Settings, Help, History and Updates, a click on
+    a notification — brings the wizard to the front instead.
+
+    A window built behind it held the values from before the wizard. Closing
+    it after Finish then asked about "unsaved changes", and Save, the default
+    button, put the old hotkey, language and model back. For the same reason a
+    settings window already open when the wizard starts is closed first."""
+    from listen_to_me import onboarding, settings_ui
+    from listen_to_me.app import App
+
+    _ensure_qapp()
+    log: list[str] = []
+    before_exec: list[str] = []
+
+    class _Window:
+        """Stands in for the settings window and, below, for the wizard."""
+
+        def __init__(self, *_args, **_kwargs):
+            self.name = type(self).__name__
+            log.append(f"{self.name} built")
+
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return lambda *_args: log.append(f"{self.name}.{name}")
+
+    class _Settings(_Window):
+        pass
+
+    class _Wizard(_Window):
+        minimized = False
+
+        def isMinimized(self):  # noqa: N802 (Qt naming)
+            return self.minimized
+
+        def exec(self):
+            before_exec.extend(log)
+            for self.minimized, enter in (
+                (False, fake._activate_from_second_launch),
+                (True, fake._open_settings),
+                (False, fake._open_help),
+                (False, fake._open_history),
+                (False, fake._open_updates),
+                (False, lambda: fake._follow_notification("It is in Settings → History.")),
+            ):
+                log.clear()
+                enter()
+                expected = ["_Wizard.showNormal"] if self.minimized else []
+                expected += ["_Wizard.raise_", "_Wizard.activateWindow"]
+                assert log == expected, log
+                assert fake._settings_window is None
+            log.clear()
+            return True
+
+    class _App:
+        _run_onboarding = App._run_onboarding
+        _open_settings = App._open_settings
+        _open_help = App._open_help
+        _open_history = App._open_history
+        _open_updates = App._open_updates
+        _follow_notification = App._follow_notification
+        _activate_from_second_launch = App._activate_from_second_launch
+
+        def __init__(self, tmp):
+            self.cfg = _StubApp(tmp).cfg
+            self.overlay = self._wizard = None
+            self._quitting = False
+            self._settings_window = _Settings()
+
+        def _extend_take(self, _message):
+            return False
+
+        def apply_settings(self):
+            log.append("apply")
+
+        def notify(self, *_args, **_kwargs):
+            pass
+
+    saved = onboarding.OnboardingWizard, settings_ui.SettingsWindow
+    onboarding.OnboardingWizard, settings_ui.SettingsWindow = _Wizard, _Settings
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _App(Path(tmp))
+            fake._run_onboarding()
+            assert before_exec == [
+                "_Settings built", "_Settings.force_close", "_Settings.deleteLater",
+                "_Wizard built",
+            ], before_exec
+            assert log == ["_Wizard.deleteLater", "apply"], log
+            # The wizard is done: the same entry opens the window again.
+            log.clear()
+            fake._open_settings()
+            assert log[0] == "_Settings built" and fake._settings_window is not None, log
+    finally:
+        onboarding.OnboardingWizard, settings_ui.SettingsWindow = saved
+
+
 def _app_disposes_the_setup_wizard():
     """App._run_onboarding hands the wizard to Qt for deletion on the GUI
     thread however it ends — Finish, Cancel, or exec() raising. Left to
@@ -23037,6 +23136,8 @@ _LIGHT_CHECKS = [
      _setup_wizard_recommends_the_engine_for_this_pc),
     ("app disposes the setup wizard", _app_disposes_the_setup_wizard),
     ("quit ends an open setup wizard", _quit_ends_an_open_setup_wizard),
+    ("settings stay closed behind the setup wizard",
+     _settings_stay_closed_behind_the_setup_wizard),
     ("wizard hotkey error follows the field", _wizard_hotkey_error_follows_the_field),
     ("wizard asks before dropping choices", _wizard_asks_before_dropping_choices),
     ("system audio picker reads as an output picker",
