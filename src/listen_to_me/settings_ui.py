@@ -130,6 +130,7 @@ from .fillers import describe_filler_phrases
 from .glyphs import glyph_icon
 from .home_page import HomePage
 from .hotkeys import Hotkeys
+from .integrations import own_hotkey_fired
 from .keymap import hotkey_label
 from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, app_busy
 from .mute_target_row import MuteTargetRow
@@ -8285,6 +8286,22 @@ class SettingsWindow(QDialog):
                     f"“{target['name']}” uses the same keybind as the {source_name} "
                     f"hotkey ({combo}).\n\nGive the app a different combination — "
                     "otherwise muting it would also start/stop your recording.",
+                )
+                row.hotkey_edit.setFocus()
+                return False
+            # A keybind that merely contains a hotkey sets it off as well, but
+            # not on every platform and in every mode: the run-time guard in
+            # integrations.py answers that, so the two cannot disagree.
+            fired = own_hotkey_fired(values, target["hotkey"], target["mode"])
+            if fired is not None:
+                self._show_page("Integrations")
+                QMessageBox.critical(
+                    self,
+                    APP_NAME,
+                    f"The keybind of “{target['name']}” ({target['hotkey']}) contains the "
+                    f"{fired[0]} hotkey ({fired[1]}).\n\nGive the app a different "
+                    "combination, or change the hotkey — otherwise muting the app would "
+                    "also start/stop your recording.",
                 )
                 row.hotkey_edit.setFocus()
                 return False

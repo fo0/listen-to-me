@@ -8131,7 +8131,8 @@ def _fake_pynput():
     every listener started and not stopped, in the order they were started; an
     "!" in front marks the event as synthesized, which `GlobalHotKeys` ignores
     and a plain `Listener` cannot tell apart, as in the real library.
-    `send.started` is that list of listeners."""
+    `send.started` is that list of listeners. A `Controller` reaches them too,
+    unmarked, the way X11 delivers its keys, and `send.sent` records them."""
     import enum
     import inspect
     import types
@@ -8205,19 +8206,31 @@ def _fake_pynput():
             if fresh and self.down == self.keys:
                 self.fire()
 
+    def post(kind, key, injected=False):
+        for listener in list(send.started):
+            listener.deliver(kind, key, injected)
+
     def send(*events):
         for event in events:
-            injected = event.startswith("!")
             kind, name = event.lstrip("!")[0], event.lstrip("!")[1:]
             key = _Key[name] if name in _Key.__members__ else _KeyCode(char=name)
-            for listener in list(send.started):
-                listener.deliver(kind, key, injected)
+            post(kind, key, event.startswith("!"))
 
-    send.started = []
+    class _Controller:
+        def press(self, key):
+            send.sent.append(("+", key))
+            post("+", key)
+
+        def release(self, key):
+            send.sent.append(("-", key))
+            post("-", key)
+
+    send.started, send.sent = [], []
     keyboard = types.ModuleType("pynput.keyboard")
     keyboard.Key, keyboard.KeyCode = _Key, _KeyCode
     keyboard.HotKey = types.SimpleNamespace(parse=parse)
     keyboard.Listener, keyboard.GlobalHotKeys = _Listener, _GlobalHotKeys
+    keyboard.Controller = _Controller
     pynput = types.ModuleType("pynput")
     pynput.keyboard = keyboard
     saved = {name: sys.modules.get(name) for name in ("pynput", "pynput.keyboard")}
@@ -10891,6 +10904,128 @@ def _mute_keybind_hold_mode_guard():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
+
+
+def _mute_keybind_spares_the_own_hotkeys():
+    """A mute keybind that contains one of the app's own hotkeys is not sent
+    where it would set that hotkey off, and Save refuses it there (B4). With a
+    Ctrl+Space hotkey, Slack's Ctrl+Shift+Space stopped the take it was tapped
+    for and started the next one, endlessly. Where the app's own keys never
+    reach the hotkey, the target keeps muting."""
+    import functools
+
+    from listen_to_me import integrations, settings_ui
+    from listen_to_me.hotkeys import Hotkeys
+    from listen_to_me.integrations import MuteIntegrations, own_hotkey_fired
+    from listen_to_me.settings_ui import SettingsWindow
+
+    slack, space = "<ctrl>+<shift>+<space>", "<ctrl>+<space>"
+
+    class _FakeCriticalBox:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        shown: list = []
+
+        @classmethod
+        def critical(cls, *args, **_kwargs):
+            cls.shown.append(args[-1])
+
+    real_box = settings_ui.QMessageBox
+    _ensure_qapp()
+    with _fake_pynput() as send, tempfile.TemporaryDirectory() as tmp:
+        # (hotkey, its mode, keybind, its mode) → set off under X11 / Windows.
+        # A toggle combo is safe on Windows and macOS, where pynput ignores
+        # the keys the app sends; the app's own listener sees them everywhere.
+        for combo, hotkey_mode, keybind, mode, x11, elsewhere in (
+            (space, "toggle", slack, "toggle", True, False),
+            (space, "toggle", slack, "hold", True, False),
+            ("<f9>", "toggle", "<ctrl>+<f9>", "toggle", True, False),
+            ("<f9>", "toggle", "<ctrl_r>+<f9>", "toggle", True, False),
+            (space, "toggle", space, "toggle", True, False),
+            (space, "toggle", "<ctrl>+<shift>+m", "toggle", False, False),
+            (slack, "toggle", space, "toggle", False, False),
+            # Hold mode: the tap's release ends the take; a hold target is
+            # pressed under a hotkey that is down already.
+            ("<f9>", "hold", "<ctrl>+<f9>", "toggle", True, True),
+            ("<f9>", "hold", "<ctrl>+<f9>", "hold", False, False),
+            # Modifiers only: fires on a clean release, which a key pressed
+            # after them spoils.
+            ("<ctrl>+<shift>", "toggle", "<ctrl>+<shift>+m", "toggle", False, False),
+            ("<ctrl>+<shift>", "toggle", "m+<ctrl>+<shift>", "toggle", True, True),
+            ("", "toggle", slack, "toggle", False, False),
+            ("nonsense", "toggle", slack, "toggle", False, False),
+        ):
+            case = combo, hotkey_mode, keybind, mode
+            off = {"hotkey": "", "hotkey_mode": "toggle"}
+            own = {"hotkey": combo, "hotkey_mode": hotkey_mode}
+            for platform, expected in (("linux", x11), ("win32", elsewhere), ("darwin", elsewhere)):
+                fired = own_hotkey_fired({**own, "system_audio": off}, keybind, mode, platform)
+                assert fired == (("microphone", combo) if expected else None), (case, platform)
+        # The second source's hotkey counts the same, and a hold target too:
+        # that hotkey is not held during the microphone take that mutes.
+        cfg = {"hotkey": "<f8>", "hotkey_mode": "hold"}
+        cfg["system_audio"] = {"hotkey": "<f9>", "hotkey_mode": "hold"}
+        assert own_hotkey_fired(cfg, "<ctrl>+<f9>", "hold", "win32") == ("system audio", "<f9>")
+
+        # At run time: an older config still has the pair.
+        stub = _StubApp(Path(tmp))
+        cfg = stub.cfg
+        cfg["hotkey"] = space
+        cfg["integrations"]["mute_while_recording"] = True
+        cfg["integrations"]["targets"] = [
+            {"name": "Slack", "enabled": True, "mode": "toggle", "hotkey": slack},
+            {"name": "Discord", "enabled": True, "mode": "toggle", "hotkey": "<ctrl>+<shift>+m"},
+        ]
+        notices: list = []
+        presses: list = []
+        hotkey = Hotkeys(lambda: presses.append(1))
+        hotkey.register(space)
+
+        def take(mute):
+            """The keys one take sends: at its start, then in all."""
+            send.sent.clear()
+            mute._activate(mute._generation, mute._active_targets())
+            started = len(send.sent)
+            mute._deactivate(mute._generation)
+            return started, len(send.sent)
+
+        real_fired = own_hotkey_fired
+        try:
+            integrations.own_hotkey_fired = functools.partial(real_fired, platform="linux")
+            mute = MuteIntegrations(cfg, notify=notices.append)
+            assert take(mute) == (6, 12), send.sent  # Discord's three keys, down and up
+            assert take(mute) == (6, 12), send.sent
+            assert not presses, "the mute keybind set off the recording hotkey"
+            assert len(notices) == 1, notices
+            for part in ("Slack", "Ctrl+Shift+Space", "microphone hotkey Ctrl+Space"):
+                assert part in notices[0], notices
+            integrations.own_hotkey_fired = functools.partial(real_fired, platform="win32")
+            assert take(MuteIntegrations(cfg, notify=notices.append)) == (12, 24), send.sent
+            assert len(notices) == 1, notices
+        finally:
+            integrations.own_hotkey_fired = real_fired
+            hotkey.stop()
+
+        # Save asks the same question and names both combinations.
+        settings_ui.QMessageBox = _FakeCriticalBox
+        window = SettingsWindow(stub)
+        try:
+            settings_ui.own_hotkey_fired = functools.partial(real_fired, platform="linux")
+            assert window._validate(window._collect()) is False
+            message = _FakeCriticalBox.shown.pop()
+            assert "“Slack”" in message and slack in message and space in message, message
+            assert window.focusWidget() is window._target_rows[0].hotkey_edit
+            window._target_rows[0].chk_enabled.setChecked(False)  # off: nobody's business
+            assert window._validate(window._collect()) is True, _FakeCriticalBox.shown
+            window._target_rows[0].chk_enabled.setChecked(True)
+            settings_ui.own_hotkey_fired = functools.partial(real_fired, platform="win32")
+            assert window._validate(window._collect()) is True, _FakeCriticalBox.shown
+            # The very same combination stays refused on every platform.
+            window._target_rows[0].hotkey_edit.setText(space)
+            assert window._validate(window._collect()) is False
+            assert "same keybind" in _FakeCriticalBox.shown[-1], _FakeCriticalBox.shown
+        finally:
+            settings_ui.QMessageBox, settings_ui.own_hotkey_fired = real_box, real_fired
+            window.force_close()
 
 
 def _injector_waits_for_quiet_modifiers():
@@ -24115,6 +24250,7 @@ _LIGHT_CHECKS = [
     ("mute presets are usable", _mute_presets_are_usable),
     ("mute targets are validated", _mute_targets_are_validated),
     ("mute keybind hold-mode guard", _mute_keybind_hold_mode_guard),
+    ("mute keybind spares the own hotkeys", _mute_keybind_spares_the_own_hotkeys),
     ("injector waits for quiet modifiers", _injector_waits_for_quiet_modifiers),
     ("config redacts secrets in warnings", _config_redacts_secrets_in_warnings),
     ("config clamps out-of-range values", _config_clamps_out_of_range_values),

@@ -218,6 +218,33 @@ def _hold_mode_skip_reason(
     return None
 
 
+def own_hotkey_fired(
+    cfg, keybind: str, mode: str, platform: str = sys.platform
+) -> tuple[str, str] | None:
+    """The app's own hotkey that sending this mute keybind would set off, as
+    (source name, combination), or None when it sets off none.
+
+    A keybind that contains a hotkey completes it too (Slack's Ctrl+Shift+Space
+    next to a Ctrl+Space hotkey), so the tap that mutes the app at the start of
+    a take also stopped that take, and the tap at its end started the next one,
+    for as long as the app ran. ``Hotkeys.fired_by`` knows where the keys the
+    app sends reach its own listener at all. `cfg` is the config or the values
+    Save collected, which is why Settings asks the same question.
+    """
+    from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
+    from .hotkeys import Hotkeys
+
+    for source, keys in ((SOURCE_MIC, cfg), (SOURCE_SYSTEM, cfg["system_audio"])):
+        combo = str(keys["hotkey"] or "").strip()
+        if source == SOURCE_MIC and keys["hotkey_mode"] == mode == "hold":
+            # Pressed while the hotkey is down anyway and released once the
+            # take is over: nothing is left to set off.
+            continue
+        if combo and Hotkeys.fired_by(combo, keys["hotkey_mode"], keybind, platform):
+            return source_label(source), combo
+    return None
+
+
 def _synth_keys(keys: list, key_code_cls) -> list:
     """`keys` (one parsed pynput combination) with every character key replaced
     by its virtual-key equivalent, so the combination can be synthesized as
@@ -297,6 +324,7 @@ class MuteIntegrations:
         self._malformed_reported: set[int] = set()
         self._malformed_notified = False
         self._hold_mode_skipped: set[str] = set()
+        self._own_hotkey_skipped: set[str] = set()
 
     # ------------------------------------------------------- config helpers
 
@@ -476,6 +504,12 @@ class MuteIntegrations:
                     )
                     continue
                 mode = "toggle" if target.get("mode") == "toggle" else "hold"
+                fired = own_hotkey_fired(self.cfg, combo, mode)
+                if fired is not None:
+                    # Save refuses this; an older or hand-edited config has it.
+                    self._skip_own_hotkey(name, combo, *fired)
+                    skipped += 1
+                    continue
                 if hold_hotkey is not None:
                     # GUARD, not the fix. The full fix is (a) a pynput
                     # win32_event_filter that drops LLKHF_INJECTED events while
@@ -514,7 +548,7 @@ class MuteIntegrations:
             log.info(
                 "mute integration: activated %d target(s) for recording%s",
                 activated,
-                f" ({skipped} skipped in hold mode)" if skipped else "",
+                f" ({skipped} skipped)" if skipped else "",
             )
         finally:
             lock.release()
@@ -555,6 +589,26 @@ class MuteIntegrations:
             self._notify(
                 f"Mute for {name} is skipped in hold mode: {reason} — use a hotkey "
                 "without modifiers (e.g. <f9>) or toggle mode."
+            )
+
+    def _skip_own_hotkey(self, name: str, keybind: str, source: str, combo: str) -> None:
+        """Log and notify, once per target and session, that a keybind was not
+        sent because it would set off the app's own hotkey (own_hotkey_fired)."""
+        if name in self._own_hotkey_skipped:
+            log.debug("mute integration: %s skipped again, it contains a hotkey", name)
+            return
+        self._own_hotkey_skipped.add(name)
+        log.warning(
+            "mute integration: mute for %s is skipped — its keybind %s contains the %s hotkey %s",
+            name, keybind, source, combo,
+        )
+        if self._notify is not None:
+            from .keymap import hotkey_label
+
+            self._notify(
+                f"Mute for {name} is skipped: its shortcut {hotkey_label(keybind)} contains the "
+                f"{source} hotkey {hotkey_label(combo)} and would start or stop a recording — "
+                "give it another one under Settings → Integrations."
             )
 
     def _deactivate(self, generation: int, settle: bool = True) -> None:

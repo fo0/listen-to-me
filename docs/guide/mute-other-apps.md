@@ -35,8 +35,12 @@ To set an app up manually, the same combination has to exist in both places:
      when it stops. Match this to a _Toggle Mute_ keybind.
 
 Prefer a modifier chord or a function key so the combination stays inert in the
-document you're dictating into. A mute keybind identical to your recording
-hotkey is refused; one that merely shares keys with it (Discord's default
+document you're dictating into. A mute keybind identical to one of your
+recording hotkeys is refused. One that contains a whole hotkey (Slack's
+`Ctrl+Shift+Space` next to a `Ctrl+Space` hotkey) is refused too wherever
+sending it would press that hotkey — mostly on Linux, because Windows and macOS
+keep the app's own keys away from a toggle-mode hotkey. One that merely shares
+keys with the hotkey (Discord's default
 `Ctrl+Shift+M` next to the default `Ctrl+Alt+Space`) is fine in **toggle**
 mode — the keybind is sent a moment after you let the hotkey go, because the
 target app reads the same keyboard you are still holding. In **hold** mode the

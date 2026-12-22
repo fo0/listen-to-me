@@ -16,6 +16,7 @@ and Ctrl+Alt+Shift+Space): the larger one wins, see Hotkeys.register.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from collections.abc import Callable
 
@@ -305,6 +306,31 @@ class Hotkeys:
         except (ValueError, KeyError):
             return None
         return keys - own if own <= keys else None
+
+    @staticmethod
+    def fired_by(combo: str, mode: str, chord: str, platform: str = sys.platform) -> bool:
+        """Whether the hotkey `combo`, registered in `mode`, goes off when the
+        app itself sends the keys of `chord` (a mute keybind).
+
+        Containing the hotkey is not enough. A toggle combo is served by
+        pynput's GlobalHotKeys, which ignores synthesized keys — where they are
+        marked as such, which Windows and macOS do and X11 does not. This
+        class's own listener, serving hold mode and modifier-only combos, takes
+        them for typed ones everywhere; a modifier-only combo then goes off
+        only when no other key follows its own (see _tap_press), so
+        Ctrl+Shift+M does not set off Ctrl+Shift.
+        """
+        from pynput import keyboard
+
+        if Hotkeys.extra_keys(chord, combo) is None:
+            return False
+        own = set(_chord_keys(combo))
+        if mode == "hold":
+            return True
+        if own <= _modifier_keys(keyboard):
+            keys = _chord_keys(chord)
+            return own.issuperset(keys[min(map(keys.index, own)) :])
+        return platform not in ("win32", "darwin")
 
     @staticmethod
     def equal(combo_a: str, combo_b: str) -> bool:
