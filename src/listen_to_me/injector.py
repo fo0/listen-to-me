@@ -139,17 +139,19 @@ def wait_for_quiet_modifiers(timeout: float, poll: float = _SETTLE_POLL_S) -> bo
     return True
 
 
-def _type_text(text: str) -> None:
-    """Type plain characters into the focused window. Not through pynput on
-    Windows, where Caps Lock and dead keys would change them (`unicode_input`)."""
+def _typist():
+    """What types plain characters into the focused window. Not pynput on
+    Windows, where Caps Lock and dead keys would change them (`unicode_input`).
+
+    One for a whole text elsewhere, never one per word: a new Controller is a
+    new connection on X11 and reads the keyboard layout again on macOS."""
     if sys.platform == "win32":
         from .unicode_input import type_text
 
-        type_text(text)
-        return
+        return type_text
     from pynput.keyboard import Controller
 
-    Controller().type(text)
+    return Controller().type
 
 
 class Injector:
@@ -288,7 +290,7 @@ class Injector:
         # gets the sanitized text; pasting is unaffected (a pasted newline
         # presses no key). The trailing space goes on after sanitizing, which
         # would otherwise strip it as trailing whitespace.
-        _type_text(sanitize_typed_text(text) + suffix)
+        _typist()(sanitize_typed_text(text) + suffix)
 
     def type_plain(self, text: str) -> str:
         """Type already-sanitized plain text word by word, re-checking the
@@ -299,13 +301,14 @@ class Injector:
         """
         if not text:
             return ""
+        type_text = _typist()
         words = text.split(" ")
         for i, word in enumerate(words):
             if modifiers_down():
                 rest = " ".join(words[i:])
                 log.info("typing paused (%d chars pending) — modifier key held", len(rest))
                 return rest
-            _type_text(word + (" " if i < len(words) - 1 else ""))
+            type_text(word + (" " if i < len(words) - 1 else ""))
         return ""
 
     def type_plain_blocking(self, text: str, timeout: float = 10.0) -> str:

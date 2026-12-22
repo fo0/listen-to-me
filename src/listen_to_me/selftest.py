@@ -8231,8 +8231,12 @@ def _append_space_spaces_consecutive_takes():
 
     # The real typing path: the space survives sanitizing, newlines do not.
     keys: list[str] = []
+    controllers: list = []
 
     class _Controller:
+        def __init__(self):
+            controllers.append(self)
+
         def type(self, text):
             keys.append(text)
 
@@ -8251,6 +8255,9 @@ def _append_space_spaces_consecutive_takes():
         # type_plain (live typing) splits on spaces and must not drop the last.
         assert Injector(_cfg(True)).type_plain(" rest ") == ""
         assert "".join(keys) == " rest ", keys
+        # One controller for all the words: on X11 each is a new connection.
+        controllers.clear()
+        assert Injector(_cfg(True)).type_plain("one two three") == "" and len(controllers) == 1
     finally:
         sys.platform = platform
         for name, module in saved.items():
