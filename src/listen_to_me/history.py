@@ -467,11 +467,11 @@ class TranscriptHistory:
         twice was ignored, True once the file is written.
 
         The same take: the entry just before the new one holds the same text
-        at the same time — or, without a `timestamp` to tell two takes apart
-        by, just the same text. Two takes that say the same words are two
-        transcripts: each has a kept recording of its own, joined to its
-        transcript by the time, and dropping the second left that recording
-        listed as one whose transcript is not in the history (#534).
+        at the same `timestamp`. Two takes that say the same words are two
+        transcripts, with a kept recording of their own or without one: a
+        transcript is joined to its recording by the time, and dropping the
+        second left that recording listed as one whose transcript is not in
+        the history (#534).
 
         An explicit `timestamp` older than the newest entry is inserted where
         it belongs in time instead: a failed take retried from Settings →
@@ -501,8 +501,8 @@ class TranscriptHistory:
             if timestamp is not None:
                 while index and _later(entries[index - 1].get("time"), entry["time"]):
                     index -= 1
-            if index and entries[index - 1].get("text") == text:
-                if timestamp is None or _same_time(entries[index - 1].get("time"), timestamp):
+            if index and timestamp is not None and entries[index - 1].get("text") == text:
+                if _same_time(entries[index - 1].get("time"), timestamp):
                     return False
             entries.insert(index, entry)
             cutoff = self._cutoff()

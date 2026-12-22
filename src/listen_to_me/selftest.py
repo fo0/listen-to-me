@@ -542,8 +542,8 @@ def _history_normalizes_entries():
         # Appending still works on top of a filtered file.
         store.add("second")
         assert [e["text"] for e in store.entries()] == ["second", "kept"]
-        store.add("second")  # exact consecutive duplicate → ignored
-        assert len(store.entries()) == 2
+        store.add("second")  # the same words again: a transcript of its own (#534)
+        assert len(store.entries()) == 3
 
 
 def _history_latest_transcript():
@@ -874,7 +874,8 @@ def _history_inserts_a_retried_take_where_it_was_recorded():
         store.add("early", timestamp=10.0)
         assert [e["text"] for e in store.entries()] == ["late", "early", "odd"]
 
-        assert store.add("fresh") is True and store.add("fresh") is False and store.add("") is False
+        # Without a time of its own a transcript is a take of its own (#534).
+        assert store.add("fresh") is True and store.add("fresh") is True and store.add("") is False
 
         def _full_disk(path, data):
             raise OSError(28, "No space left on device")
@@ -1044,7 +1045,15 @@ def _same_words_twice_are_two_transcripts():
         newest = app.history.entries()[0]
         assert app.history.add("Good morning.", timestamp=newest["time"]) is False
         assert app.history.remove("Good morning.", newest["time"]) is True
-        assert len(app.history.entries()) == 1
+        assert app.failed_takes.remove(app.failed_takes.entries()[0]["id"]) is True
+        assert app.rows() == (["Good morning."], []), app.rows()
+        # A recording that could not be kept costs the second one nothing.
+        app.failed_takes.keep = lambda *args, **kwargs: None
+        app.take("Good morning.")
+        app.take("Good morning.")
+        del app.failed_takes.keep
+        assert app.rows() == (["Good morning."] * 3, []), app.rows()
+        app.inserted.clear()
 
         held = threading.Event()
         held.set()
@@ -1056,7 +1065,7 @@ def _same_words_twice_are_two_transcripts():
             app.take("word " * 200)  # a repetition loop: stored, never inserted
         loop = ("word " * 200).strip()
         assert app.rows() == ([loop] * 2 + ["Good night."] * 2, []), app.rows()
-        assert len(app.inserted) == 2
+        assert app.inserted == []
         assert not [m for m, _ in app.messages if "failed" in m], app.messages
 
 
