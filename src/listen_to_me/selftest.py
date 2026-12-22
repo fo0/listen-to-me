@@ -4509,10 +4509,38 @@ def _implausible_take_inserts_nothing():
 def _assistant_failure_is_actionable():
     """A failing assistant interrupts a real dictation, so its notification has
     to say what to do — not print the `requests` transport chain. The app's own
-    wording and an HTTP status survive untouched, and every message says the
-    transcript was still inserted."""
+    wording and an HTTP status survive untouched, and every message says that
+    the take goes on with the raw transcript — not where that ends up: a
+    system-audio take may only go to the clipboard, a held-back or retried one
+    only to the history, and the replacement rules may delete it (#534)."""
+    import threading
+
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.choices import SOURCE_SYSTEM
+    from listen_to_me.failed_takes_text import REPLACED_NOTE, RETRY_DONE
     from listen_to_me.app import assistant_failure_message
     from listen_to_me.assistant import AssistantError
+
+    failed = "Assistant failed: no model name is set (Settings → Assistant). "
+    failed += "Continuing with the raw transcript."
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.cfg["assistant"].update(enabled=True, model="")
+        app.cfg["assistant"]["system_audio"].update(enabled=True, model="")
+        held = threading.Event()
+        held.set()
+        app.take("Good morning.", withhold=held)
+        app.again("Good night.", app.failed_takes.entries()[0])
+        app.cfg["system_audio"]["insert_at_cursor"] = False
+        app.says = "The minutes."
+        app._process([0.1] * (2 * SAMPLE_RATE), None, SOURCE_SYSTEM)
+        app.cfg["replacements"] = "words =>"
+        app.take("Words.")
+        assert app.inserted == [] and app.clipboard == ["The minutes."], app.inserted
+        said = [message for message, _force in app.messages]
+        assert said[::2] == [failed] * 4, said
+        assert "not inserted, as requested" in said[1] and said[3] == RETRY_DONE, said
+        assert said[5].startswith("Copied to the clipboard") and said[7] == REPLACED_NOTE, said
 
     try:
         import requests
@@ -4539,11 +4567,11 @@ def _assistant_failure_is_actionable():
     assert "raw transcript" in message
 
     # An exception with no message at all still produces a usable sentence
-    # rather than "Assistant failed:  Inserting…", and a passed-through reason
+    # rather than "Assistant failed:  Continuing…", and a passed-through reason
     # is punctuated so it does not run into the sentence that follows it.
     message = assistant_failure_message(RuntimeError())
     assert message.count("  ") == 0
-    assert "RuntimeError. Inserting" in message
+    assert "RuntimeError. Continuing" in message
     assert assistant_failure_message(AssistantError("no model name is set")).count("..") == 0
 
 

@@ -1086,9 +1086,7 @@ def _retention_days(cfg):
     )
 
 
-def assistant_failure_message(
-    exc: BaseException, inserted: bool = True, secrets: tuple[str, ...] = ()
-) -> str:
+def assistant_failure_message(exc: BaseException, secrets: tuple[str, ...] = ()) -> str:
     """What to show when the assistant could not clean up a finished dictation.
 
     The Assistant page's "Test connection" has translated transport failures
@@ -1105,9 +1103,10 @@ def assistant_failure_message(
     describe_error only rewrites the transport failures, and takes `secrets`
     (`assistant.secrets`) out of everything else.
 
-    Always closes on where the text went: the transcript is never lost to an
-    assistant failure, it is inserted unrefined — or, for a retried take
-    (`inserted=False`, nothing of it reaches the cursor), stored unrefined.
+    Always closes on the transcript, which is never lost to an assistant
+    failure: the take goes on with the unrefined one. Not on where that ends
+    up, which is open at this point — the cursor, the clipboard, only the
+    history, or nowhere, when the replacement rules delete all of it.
     """
     reason = str(netutil.describe_error(exc, secrets)).strip()
     # The translated sentences end in a full stop; a passed-through exception
@@ -1115,8 +1114,7 @@ def assistant_failure_message(
     # next sentence.
     if reason and reason[-1] not in ".!?":
         reason += "."
-    where = "Inserting the raw transcript." if inserted else "Keeping the raw transcript."
-    return f"Assistant failed: {reason} {where}"
+    return f"Assistant failed: {reason} Continuing with the raw transcript."
 
 
 def apply_replacements(text: str, spec: str) -> str:
@@ -2489,12 +2487,7 @@ class App:
                             "assistant post-processing failed\n%s",
                             netutil.describe_traceback(exc, secrets),
                         )
-                        self.notify(
-                            assistant_failure_message(
-                                exc, inserted=retry is None, secrets=secrets
-                            ),
-                            force=True,
-                        )
+                        self.notify(assistant_failure_message(exc, secrets), force=True)
             if live is None:
                 # Last, so the user's own rules are the final word — the
                 # assistant rewrites the whole text and would otherwise be free
