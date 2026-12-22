@@ -603,8 +603,8 @@ class Overlay:
         )
         self._act_system.setToolTip(
             "Record what the computer plays (a call, a meeting, a video) instead of "
-            "the microphone, through a loopback device. No hotkey needed for this "
-            "entry; the device is picked automatically."
+            "the microphone, through the device chosen under Settings → Audio "
+            "(automatic by default). No hotkey needed for this entry."
         )
         # "Cancel recording" while a take records, "Don't insert this
         # transcript" while one is transcribed — the tray's entry, same states.

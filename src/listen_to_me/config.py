@@ -189,6 +189,15 @@ DEFAULTS: dict = {
         # default carries no type information, so _coerce passes whatever is
         # stored here through unchanged and it is resolved later.
         "device": None,
+        # The name `device` had when it was picked; Settings writes the two
+        # together. Indices are positional, so the name is what tells the
+        # picked device from another one that slid onto its index: the pick is
+        # recorded from — whatever it is called — while a device of that name
+        # is listed, at the same index or another. "" (a config from before
+        # this key; empty it when editing the index by hand) = only a device
+        # whose name looks like a loopback capture is accepted at the index
+        # (system_audio.chosen_profile).
+        "device_name": "",
         # A longer cap than max_seconds above: a recorded meeting is not a
         # dictation.
         "max_seconds": 900,

@@ -82,15 +82,15 @@ def _config_defaults():
     # a microphone (system_audio.resolve_loopback_device).
     system_audio = DEFAULTS["system_audio"]
     assert set(system_audio) == {
-        "hotkey", "hotkey_mode", "device", "max_seconds", "bundled_portaudio",
-        "insert_at_cursor",
+        "hotkey", "hotkey_mode", "device", "device_name", "max_seconds",
+        "bundled_portaudio", "insert_at_cursor",
     }
     assert system_audio["hotkey"] == ""
     # Inserted at the cursor like a dictation unless the user picks the
     # clipboard: the source behaves the way it always did by default.
     assert system_audio["insert_at_cursor"] is True
     assert system_audio["hotkey_mode"] in ("toggle", "hold")
-    assert system_audio["device"] is None
+    assert system_audio["device"] is None and system_audio["device_name"] == ""
     # A recorded meeting is not a dictation, so its cap is the longer one.
     assert system_audio["max_seconds"] == 900
     assert system_audio["max_seconds"] > DEFAULTS["max_seconds"]
@@ -18501,6 +18501,7 @@ def _settings_window_edits_the_new_options():
             "hotkey": "<ctrl>+<alt>+<shift>+<space>",
             "hotkey_mode": "hold",
             "device": None,
+            "device_name": "",
             "max_seconds": 1200,
             "insert_at_cursor": False,
         }, values["system_audio"]
@@ -18988,6 +18989,109 @@ def _system_audio_picker_reads_as_an_output_picker():
         finally:
             window.deleteLater()
             app.processEvents()
+
+
+def _picked_system_device_is_honoured_by_name():
+    """A device picked by hand for system audio is recorded from whatever it is
+    called (B27) — and an index alone still never is unless it looks like a
+    loopback device.
+
+    A device under "Other input devices" could be picked but never recorded
+    from: only its index was stored, and an index without a loopback name reads
+    exactly like a microphone that slid onto it. The name is stored with it
+    now, so the pick is recognized, followed to another index, and refused with
+    a true sentence once it is gone — while a config without a name behaves as
+    before, on screen too: opening the page and saving must not confirm a
+    device nobody picked."""
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.system_audio import resolve_loopback_device
+    from listen_to_me.theme import apply_theme
+
+    mixer, mic, monitor = "Mixer Bus 3 (USB)", "Built-in Microphone", "Monitor of Speakers"
+
+    def resolved(device, name, listed):
+        return resolve_loopback_device(device, _system_audio_profiles(listed), name)
+
+    # At its index, moved to another one, and next to a loopback device: the
+    # pick itself, with nothing to report.
+    assert resolved(1, mixer, [mic, mixer]) == (1, None, False)
+    assert resolved(1, mixer, [mixer, mic]) == (0, None, False)
+    assert resolved(1, mixer, [mic, mixer, monitor]) == (1, None, False)
+    # Gone, with a microphone on its index: never that one. The note names the
+    # device that is missing instead of an index that means nothing.
+    refused = resolved(1, mixer, [monitor.replace("Monitor of ", ""), mic])
+    assert refused.refuse and f"“{mixer}”" in refused.note, refused.note
+    assert "no longer available" in refused.note and "nothing was recorded" in refused.note
+    instead = resolved(1, mixer, [mic, "Webcam", monitor])
+    assert instead.index == 2 and mixer in instead.note and monitor in instead.note, instead
+    # The same for a loopback device: another output's twin is not the pick.
+    other = resolved(0, monitor, ["Monitor of HDMI", mic])
+    assert other.index == 0 and monitor in other.note and "Monitor of HDMI" in other.note, other
+    # No name stored: the loopback name decides, and the refusal says that
+    # picking the device again is what makes it count.
+    assert resolved(1, "", [mic, monitor]) == (1, None, False)
+    unnamed = resolved(1, "", [mic, mixer])
+    assert unnamed.refuse and mixer in unnamed.note, unnamed.note
+    assert "pick it again under Settings → Audio" in unnamed.note, unnamed.note
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        window = SettingsWindow(stub)
+
+        def load(listed):
+            _load_faked_system_devices(window, listed, ["Speakers"], "win32")
+            return window._collect()["system_audio"]
+
+        def pick(text):
+            combo = window.sys_device_combo
+            combo.setCurrentText(text)
+            assert combo.currentText() == text, (text, _system_audio_rows(window))
+            combo.activated.emit(combo.currentIndex())
+
+        try:
+            # Save stores the name beside the index, and what it stores is what
+            # a take accepts. The card stops saying the take would be refused.
+            load([mic, mixer])
+            assert "would be refused" in window._sys_audio_hint.text()
+            pick(f"1: {mixer}")
+            assert "would be refused" not in window._sys_audio_hint.text()
+            saved = window._collect()["system_audio"]
+            assert (saved["device"], saved["device_name"]) == (1, mixer), saved
+            assert not resolved(saved["device"], saved["device_name"], [mic, mixer]).refuse
+            # Another list: the pick is followed to its new index, and kept as
+            # a row of its own while it is gone.
+            moved = load(["Webcam", mic, mixer])
+            assert (moved["device"], moved["device_name"]) == (2, mixer), moved
+            gone = load([mic, "Webcam", "Headset"])
+            assert (gone["device"], gone["device_name"]) == (2, mixer), gone
+            assert window.sys_device_combo.currentText() == "2: (not available right now)"
+            assert "would be refused" in window._sys_audio_hint.text()
+            back = load([mixer, mic])
+            assert (back["device"], back["device_name"]) == (0, mixer), back
+            # A loopback device is stored with its own name, not its label.
+            load([mic, monitor])
+            pick("1: Speakers  — records this output, matched “monitor of”")
+            assert window._collect()["system_audio"]["device_name"] == monitor
+            pick(window.sys_device_combo.itemText(0))  # "Automatic"
+            auto = window._collect()["system_audio"]
+            assert (auto["device"], auto["device_name"]) == (None, ""), auto
+        finally:
+            _delete_now(app, window)
+
+        # An index from before names were stored, now on a microphone: neither
+        # opening the page nor a Save turns it into a pick — only picking does.
+        stub.cfg["system_audio"]["device"] = 1
+        window = SettingsWindow(stub)
+        try:
+            old = load([mic, "Webcam"])
+            assert (old["device"], old["device_name"]) == (1, ""), old
+            assert resolved(old["device"], old["device_name"], [mic, "Webcam"]).refuse
+            pick("1: Webcam")
+            assert window._collect()["system_audio"]["device_name"] == "Webcam"
+        finally:
+            _delete_now(app, window)
 
 
 def _system_audio_hint_names_the_outputs_it_cannot_record():
@@ -23550,6 +23654,7 @@ _LIGHT_CHECKS = [
     ("wizard asks before dropping choices", _wizard_asks_before_dropping_choices),
     ("system audio picker reads as an output picker",
      _system_audio_picker_reads_as_an_output_picker),
+    ("picked system device is honoured by name", _picked_system_device_is_honoured_by_name),
     ("system audio hint names the outputs it cannot record",
      _system_audio_hint_names_the_outputs_it_cannot_record),
     ("save refuses an assistant profile with no prompt",

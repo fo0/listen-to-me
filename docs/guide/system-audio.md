@@ -60,9 +60,10 @@ monitor source visible under a name the app recognises:
 3. Restart the app. Settings → Audio → **System audio** → **Device** now lists
    `loopback_speakers` under _Loopback devices_, and **Automatic** picks it.
 
-The alias has to carry `loopback` in its name: that is what the app goes by, and
-a device it does not recognise as a loopback device is refused rather than
-recorded from — it could be a microphone.
+Give the alias a name that carries `loopback`: that is what **Automatic** goes
+by. It never picks a device it does not recognise as a loopback device — that
+could be a microphone — so one named otherwise has to be selected under _Other
+input devices_ by hand.
 
 **If an update ever breaks audio, `system_audio.bundled_portaudio` is the way
 back.** The bundled binary answers for **all** audio in the exe, not just
@@ -79,7 +80,10 @@ The **Device** dropdown is grouped, because “System audio” is not a list of
 microphones: **Automatic — the best loopback device, or nothing** sits at the
 top, then _Loopback devices — these record what the computer plays_, then
 _Other input devices — microphones, not what the computer plays_ (in case yours
-is named in a way the app does not recognise). A loopback row is labelled with
+is named in a way the app does not recognise). A device you pick by hand is used
+whatever it is called: the app stores its name along with its index, finds it
+again when the index shifts, and never records from another device that ended up
+in its place. A loopback row is labelled with
 the **output it records** — “Speakers (Realtek) [Loopback]” shows up as
 `12: Speakers (Realtek) — records this output, matched “[loopback]”` — so you pick
 the output you are listening to rather than decoding device names. If the first
@@ -94,8 +98,9 @@ _some_ were found: on a machine with a working monitor source for the speakers
 but nothing for the HDMI output, it says so instead of letting you record the
 wrong thing.
 
-> **When there is no loopback device, the take is refused** — with a
-> notification naming the fix for your platform, exactly as in the table above.
+> **When there is no loopback device — and you picked no other one by hand —
+> the take is refused**, with a notification naming the fix for your platform,
+> exactly as in the table above.
 > It deliberately does _not_ fall back to the default input device: that is a
 > microphone, so the app would record the room while you asked it for the
 > computer's output, and nothing about the resulting text would give that away.

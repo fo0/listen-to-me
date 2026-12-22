@@ -319,8 +319,8 @@ under System audio to copy finished meeting transcripts to the clipboard instead
 of pasting them into whichever window is focused when transcription finishes.</li>
 <li><b>Separate defaults:</b> system audio has its own 15-minute default length
 cap (900&nbsp;s) and its own <a href="#assistant">Assistant profile</a>. If no
-loopback device is available, the take is refused rather than silently recording
-your microphone.</li>
+loopback device is available and you picked no other input device by hand, the
+take is refused rather than silently recording your microphone.</li>
 <li><b>Fallback lever:</b> if the bundled PortAudio ever causes audio issues on
 Windows, set <code>"bundled_portaudio": false</code> under
 <code>system_audio</code> in <code>config.json</code> and restart to fall back

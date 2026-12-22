@@ -161,6 +161,7 @@ from .qtutil import (
 # bodies), so both may live up here — the enumeration itself still happens on
 # the first visit to the Audio page, see _load_system_devices.
 from .system_audio import (
+    chosen_profile,
     device_label,
     loopback_candidates,
     output_list_phrase,
@@ -462,6 +463,9 @@ class SettingsWindow(QDialog):
         # yet). Drives the System audio hint, which is the only place a machine
         # with no loopback device at all learns why the feature cannot work.
         self._sys_candidates: int | None = None
+        # The dropdown row of a stored device that is not listed (-1 = none) —
+        # the one selectable device row no take would record from.
+        self._sys_absent_row = -1
         # The names of the output devices that scan found no loopback device
         # for — what the hint spells out, because those outputs are what the
         # user opened this card to pick (#195). Empty until the Audio page is
@@ -2435,6 +2439,8 @@ class SettingsWindow(QDialog):
             "group is empty rather than recording the room."
         )
         self.sys_device_combo.setAccessibleName("System audio device")
+        # The hint says what a take would do, and that depends on the pick.
+        self.sys_device_combo.activated.connect(self._refresh_system_audio_hint)
         elastic_combo(self.sys_device_combo)
         sdh.addWidget(self.sys_device_combo, 1)
         sys_refresh = QPushButton("Refresh")
@@ -3760,7 +3766,10 @@ class SettingsWindow(QDialog):
             # snapshot has to follow, or merely opening the Audio page and
             # closing the window would ask about unsaved changes.
             self._saved_snapshot["input_device"] = self._selected_input_device()
-            self._saved_snapshot["system_audio"]["device"] = self._selected_system_device()
+            self._saved_snapshot["system_audio"].update(
+                device=self._selected_system_device(),
+                device_name=self._selected_system_device_name(),
+            )
         if index == self._engine_index:
             # Every visit: a recording since the last look may have loaded the
             # model, and this is a property read, not a probe.
@@ -3957,7 +3966,8 @@ class SettingsWindow(QDialog):
         picking the monitor that belongs to the output actually in use is the
         part users get wrong. A scan that found nothing prepends the warning:
         every take would then be refused with nothing recorded, and nothing
-        else on this page would say why.
+        else on this page would say why. Unless a listed device is picked by
+        hand: that one is recorded from, whatever its name says.
 
         Naming the outputs is the half #195 was reported for: the dropdown can
         only ever offer input devices, so a user looking for "Speakers
@@ -3973,7 +3983,14 @@ class SettingsWindow(QDialog):
         """
         parts = [_SYSTEM_AUDIO_NOTE]
         none_found = self._sys_candidates == 0
-        if none_found:
+        picked = none_found and bool(
+            self._selected_system_device_name()
+            and self.sys_device_combo.currentIndex() != self._sys_absent_row
+        )
+        if picked:
+            parts.insert(0, "No loopback device was found on this system — a recording "
+                            "uses the input device selected above, whatever it captures.")
+        elif none_found:
             parts.insert(0, "⚠ No loopback device was found on this system, so a "
                             "recording would be refused with nothing captured.")
         missing = self._sys_missing_outputs
@@ -3996,7 +4013,9 @@ class SettingsWindow(QDialog):
                 "Then press “Refresh” next to the list — the new device shows up "
                 "there and “Automatic” picks it, no restart needed."
             )
-        set_status_feedback(self._sys_audio_hint, " ".join(parts), warning=none_found)
+        set_status_feedback(
+            self._sys_audio_hint, " ".join(parts), warning=none_found and not picked
+        )
 
     def _refresh_hotkey_error(self) -> None:
         """Show or clear the inline reason under the hotkey field. The modal in
@@ -4160,7 +4179,7 @@ class SettingsWindow(QDialog):
         # become a dropdown row) and from the dropdown on a refresh, which is
         # what keeps an unsaved on-screen choice — repopulating from the saved
         # config would silently revert the device the user just picked.
-        stored = self._selected_system_device()
+        stored, stored_name = self._selected_system_device(), self._selected_system_device_name()
         self._sys_devices_loaded = True
         try:
             from .audio import input_device_profiles, list_output_devices
@@ -4181,10 +4200,13 @@ class SettingsWindow(QDialog):
         self._sys_missing_outputs = outputs_without_loopback(outputs, candidates)
         combo = self.sys_device_combo
         combo.clear()
+        self._sys_absent_row = -1
         combo.addItem(_SYSTEM_AUDIO_AUTO)
         self._sys_add_group(_SYS_GROUP_LOOPBACK)
+        # Each row carries the device's own name, which its label may not show
+        # (a candidate is labelled with its output): Save stores it.
         for candidate in candidates:
-            combo.addItem(device_label(candidate))
+            combo.addItem(device_label(candidate), candidate["name"])
         if not candidates:
             self._sys_add_unselectable(
                 _SYS_NO_LOOPBACK_ROW, f"Not available. {_SYS_NO_LOOPBACK_ROW}"
@@ -4194,12 +4216,16 @@ class SettingsWindow(QDialog):
         if rest:
             self._sys_add_group(_SYS_GROUP_OTHER)
             for profile in rest:
-                combo.addItem(device_label(profile))
+                combo.addItem(device_label(profile), profile["name"])
         current = _SYSTEM_AUDIO_AUTO
         if stored is not None:
+            # The rule the take goes by, not the bare index: selecting whatever
+            # sits at the index now would show a pick no take records from, and
+            # the next Save would confirm a microphone nobody picked.
+            chosen = chosen_profile(stored, stored_name, profiles)
             for row in range(combo.count()):
                 text = combo.itemText(row)
-                if text and input_device_from_label(text) == stored:
+                if chosen and text and input_device_from_label(text) == chosen["index"]:
                     current = text
                     break
             else:
@@ -4209,7 +4235,8 @@ class SettingsWindow(QDialog):
                 # device that exists right now.
                 self._sys_add_group(_SYS_GROUP_ABSENT)
                 current = f"{stored}: (not available right now)"
-                combo.addItem(current)
+                combo.addItem(current, stored_name)
+                self._sys_absent_row = combo.count() - 1
         # Only ever "Automatic" or a row carrying an index prefix:
         # setCurrentText does NOT check selectability, so handing it a heading
         # would make one the current choice.
@@ -7924,6 +7951,17 @@ class SettingsWindow(QDialog):
             return stored
         return input_device_from_label(self.sys_device_combo.currentText())
 
+    def _selected_system_device_name(self) -> str:
+        """The name that goes with `_selected_system_device` — stored beside
+        the index, so a take can tell the picked device from another one at
+        its index (`system_audio.chosen_profile`). "" for "Automatic", and for
+        an index nobody has picked a listed device for since names are stored."""
+        if self._selected_system_device() is None:
+            return ""
+        if not self._sys_devices_loaded:
+            return self.cfg["system_audio"]["device_name"]
+        return self.sys_device_combo.currentData() or ""
+
     # -------------------------------------------------------- save / apply
 
     def _collect(self) -> dict:
@@ -7988,6 +8026,7 @@ class SettingsWindow(QDialog):
                 "hotkey": self.sys_hotkey_edit.text().strip(),
                 "hotkey_mode": "hold" if self.rb_sys_hold.isChecked() else "toggle",
                 "device": self._selected_system_device(),
+                "device_name": self._selected_system_device_name(),
                 "max_seconds": int(self.sys_max_seconds_spin.value()),
                 "insert_at_cursor": self.chk_sys_insert.isChecked(),
             },

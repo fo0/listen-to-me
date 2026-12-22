@@ -1875,7 +1875,7 @@ class App:
             # the transcript would give it away (system_audio.py). Read by
             # name, because the two functions have the identical signature and
             # only the flag cannot be mistaken for the sibling's meaning.
-            choice = resolve_loopback_device(configured)
+            choice = resolve_loopback_device(configured, name=scfg["device_name"])
             if choice.refuse:
                 note = choice.note or (
                     "No device for recording what the computer plays was found — "
