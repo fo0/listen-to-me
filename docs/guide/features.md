@@ -238,7 +238,7 @@ Everything Listen To Me does, in detail. The short version is in the
   The newest one is a single click away: **Copy last transcript** in the
   tray menu and in the floating icon's right-click menu puts it straight back
   on the clipboard (when the newest transcript was not stored — the history is
-  off — it says so instead of copying an older one) — and a **Recent transcripts** submenu in both of those
+  off, or its file could not be written — it says so instead of copying an older one) — and a **Recent transcripts** submenu in both of those
   menus lists the last five, so the one before last is a click away too,
   whichever of the two icons you work from, and ends with **Open history…**
   for everything older. The entries are numbered `1`–`5`, newest first: with

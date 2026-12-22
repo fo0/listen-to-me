@@ -2269,7 +2269,15 @@ class App:
                     # no transcript joins it).
                     take.settle(STATUS_OK)
                     self.last_transcript_unstored = not kept
-                    where = "It is in Settings → History." if kept else "It was discarded."
+                    if kept:
+                        where = "It is in Settings → History."
+                    elif self.cfg["history_enabled"]:
+                        where = (
+                            "It was discarded — it could not be saved to the history. "
+                            "See the log file."
+                        )
+                    else:
+                        where = "It was discarded."
                     self.notify(
                         "Transcript not inserted — it looks like a recognition error "
                         f"({reason}). {where}",

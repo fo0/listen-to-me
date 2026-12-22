@@ -742,10 +742,10 @@ def _history_inserts_a_retried_take_where_it_was_recorded():
     delivered twice, a stored time that is no number stops the walk instead
     of being jumped, and the default path (no timestamp) is untouched.
 
-    `strict` re-raises a failed write — the retry path relies on it before it
-    deletes a take's audio — while the default stays lenient, because a
-    dictation must never die on its history. And a hand-edited time too big
-    for a float (a 400-digit integer) neither raises nor redirects a retry."""
+    A failed write is re-raised, for the caller to say so (#534); `App._process`
+    catches it, because a dictation must never die on its history. And a
+    hand-edited time too big for a float (a 400-digit integer) neither raises
+    nor redirects a retry."""
     import json
 
     from listen_to_me import history as history_module
@@ -783,17 +783,17 @@ def _history_inserts_a_retried_take_where_it_was_recorded():
         real_write = history_module.atomic_write_json
         history_module.atomic_write_json = _full_disk
         try:
-            store.add("lenient")  # logged, never raised
-            try:
-                store.add("strict", timestamp=20.0, strict=True)
-            except OSError:
-                pass
-            else:
-                raise AssertionError("a strict add swallowed a failed write")
+            for unwritten in ({}, {"timestamp": 20.0}):
+                try:
+                    store.add("unwritten", **unwritten)
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError("add swallowed a failed write")
         finally:
             history_module.atomic_write_json = real_write
         texts = [e["text"] for e in store.entries()]
-        assert "lenient" not in texts and "strict" not in texts, texts
+        assert "unwritten" not in texts, texts
 
         store.path.write_text('[{"time": 1' + "0" * 400 + ', "text": "huge"}]', encoding="utf-8")
         assert store.add("after", timestamp=10.0) is True
@@ -959,6 +959,54 @@ def _same_words_twice_are_two_transcripts():
         assert app.rows() == ([loop] * 2 + ["Good night."] * 2, []), app.rows()
         assert len(app.inserted) == 2
         assert not [m for m, _ in app.messages if "failed" in m], app.messages
+
+
+@contextlib.contextmanager
+def _history_disk_full():
+    """No transcript reaches the disk; everything else is written as usual."""
+    from listen_to_me import history as history_module
+
+    def _full_disk(path, data):
+        raise OSError(28, "No space left on device")
+
+    real_write = history_module.atomic_write_json
+    history_module.atomic_write_json = _full_disk
+    try:
+        yield
+    finally:
+        history_module.atomic_write_json = real_write
+
+
+def _unwritten_transcript_is_not_reported_as_stored():
+    """A full disk or a locked history.json: the take is still inserted, and
+    nothing claims its transcript is in the history (#534).
+
+    The failed write was only logged, so the app said "it is in Settings →
+    History" about a transcript that is not, and "Copy last transcript"
+    handed over an older one with a "Copied" receipt."""
+    import threading
+
+    from listen_to_me.app import LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, notification_target
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.take("An older dictation.")
+        held = threading.Event()
+        held.set()
+        with _history_disk_full():
+            app.take("Words the disk refused.")
+            assert app.inserted[-1] == "Words the disk refused.", app.inserted
+            app._copy_last_transcript()
+            assert app.copied == [], "an older transcript was copied as the last one"
+            assert app.messages[-1] == (LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, True)
+            for says, withhold in (("Held back.", held), ("word " * 200, None)):
+                app.take(says, withhold=withhold)
+                message, force = app.messages[-1]
+                assert force and "could not be saved to the history" in message, message
+                assert notification_target(message) == ("log", ""), message
+        app.take("Written again.")
+        app._copy_last_transcript()
+        assert app.copied == ["Written again."], app.copied
 
 
 def _failed_takes_stay_on_this_machine():
@@ -22419,6 +22467,8 @@ _LIGHT_CHECKS = [
     ("history inserts a retried take where it was recorded",
      _history_inserts_a_retried_take_where_it_was_recorded),
     ("the same words twice are two transcripts", _same_words_twice_are_two_transcripts),
+    ("an unwritten transcript is not reported as stored",
+     _unwritten_transcript_is_not_reported_as_stored),
     ("failed takes are kept for a retry", _failed_takes_are_kept_for_a_retry),
     ("failed takes stay on this machine", _failed_takes_stay_on_this_machine),
     ("CLI flags", _cli_flags),
