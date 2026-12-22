@@ -105,7 +105,7 @@ flowchart TD
     App -->|"start/stop (microphone take)"| Recorder
     App -->|"system-audio take: which device?"| SysAudio
     App -->|"before a take: devices changed? where is the picked one now?"| Devices
-    SysAudio -->|"the picked device, by name"| Devices
+    SysAudio -->|"the picked device, by name; Automatic: which output is the Windows default?"| Devices
     Settings -->|"Refresh: list the devices anew"| Devices
     SysAudio -->|"loopback input index"| Recorder
     SysAudio -->|"no candidate → refuse: (None, the platform fix)"| App

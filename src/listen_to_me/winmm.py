@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 _failure_logged = False
 
-# MME cuts a device name to this many characters.
+# MME cuts a device name to this many UTF-16 units; an emoji is two.
 NAME_LIMIT = 31
 
 _WAVE_MAPPER = 0xFFFFFFFF
@@ -60,9 +60,14 @@ def recording_devices() -> tuple[str, ...] | None:
 
 def default_output() -> str | None:
     """The name of the output Windows plays through by default, cut to
-    `NAME_LIMIT` characters. None when it cannot be told, as above, and when
+    `NAME_LIMIT`. None when it cannot be told, as above, and when
     there is no output."""
     return _answer(_ask_default_output)
+
+
+def cut_name(name: str) -> str:
+    """`name` as MME has it, to compare one from elsewhere with one from here."""
+    return _decoded(name.encode("utf-16-le", "surrogatepass")[: 2 * NAME_LIMIT])
 
 
 def _answer(ask):
@@ -112,4 +117,9 @@ def _ask_default_output(winmm) -> str | None:
 
 
 def _name(caps) -> str:
-    return bytes(caps.szPname).decode("utf-16-le", "replace").split("\0", 1)[0]
+    return _decoded(bytes(caps.szPname))
+
+
+def _decoded(raw: bytes) -> str:
+    # "replace": the cut can fall into the middle of a character.
+    return raw.decode("utf-16-le", "replace").split("\0", 1)[0]

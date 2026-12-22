@@ -112,7 +112,9 @@ With several outputs, **Automatic** goes by the one that is the Windows default
 when a recording starts: switch the output in the taskbar's volume flyout and the
 next recording follows, without a restart or a **Refresh**. An output that an app
 was given in the Windows volume mixer is not the default one — pick it under
-**Device** to record it. On Linux and macOS **Automatic** goes by the device
+**Device** to record it. Windows hands the app only the first 31 characters of
+the default output's name, so two outputs that start with the same 31 cannot be
+told apart under **Automatic**: pick the device then. On Linux and macOS **Automatic** goes by the device
 names alone.
 
 The same hint also names individual outputs that no loopback device covers when

@@ -4962,6 +4962,7 @@ def _take_app(folder: Path, **config):
             self.cfg.data.update(config)
             self.recorder, self.state, self._recording_id = Recorder(), "idle", 0
             self._device_fallback_notified: dict = {}
+            self._output_not_found = None
             self._settings_window = self._wizard = None
             self.notes: list[str] = []
 
@@ -5653,18 +5654,22 @@ def _automatic_records_the_default_output():
     outputs it took the loopback device listed first, and the take was silent.
 
     Asked of WinMM at every take, because PortAudio's own default is as old as
-    its device list. WinMM cuts names at 31 characters. An output that came
+    its device list. WinMM cuts names at 31 UTF-16 units. An output that came
     after the last scan has no loopback device in the list yet: the take has it
-    read anew. Where nothing names a default the list's order stays, and a pick
-    of the user is not overruled."""
+    read anew, once per output, and the log says when there is none. Where
+    nothing names a default the list's order stays, and a pick of the user is not
+    overruled."""
     import ctypes
     import types
 
+    from listen_to_me import app as app_module
     from listen_to_me import winmm
     from listen_to_me.choices import SOURCE_SYSTEM
     from listen_to_me.system_audio import loopback_candidates, resolve_loopback_device
 
-    outputs = ["CABLE Input (VB-Audio Virtual C", "Speakers (USB) "]
+    emoji = "🎧 Kopfhörer (USB Audio Gerät 1) von Rand zu Rand"
+    split = "Kopfhörer am Schreibtisch neu 🎧 (USB)"  # cut in the middle of the emoji
+    outputs = ["CABLE Input (VB-Audio Virtual C", "Speakers (USB) ", emoji, split]
     now = types.SimpleNamespace(default=0, failed=0)
 
     def message(device, number, value, flags):
@@ -5674,7 +5679,7 @@ def _automatic_records_the_default_output():
 
     def details(number, pointer, size):
         assert size == ctypes.sizeof(winmm._WaveOutCaps) == 84
-        raw = outputs[number].encode("utf-16-le")
+        raw = outputs[number].encode("utf-16-le")[:62]
         ctypes.memmove(ctypes.addressof(pointer._obj) + 8, raw, len(raw))
         return 0
 
@@ -5686,6 +5691,8 @@ def _automatic_records_the_default_output():
         "Speakers (USB) [Loopback]",
         "CABLE Input (VB-Audio Virtual Cable) [Loopback]",
         "Stereo Mix (USB)",
+        f"{emoji} [Loopback]",
+        f"{split} [Loopback]",
     ]
     profiles = [{"index": index, "name": name} for index, name in enumerate(names)]
 
@@ -5693,15 +5700,18 @@ def _automatic_records_the_default_output():
         return [entry["index"] for entry in loopback_candidates(profiles)]
 
     with _win32(winmm=dll), _quiet("system_audio"):
-        assert order() == [4, 1, 2, 3, 5], order()
+        assert order() == [4, 1, 2, 3, 6, 7, 5], order()
         now.default = 1  # switched while the app runs
-        assert order() == [3, 1, 2, 4, 5], order()
+        assert order() == [3, 1, 2, 4, 6, 7, 5], order()
+        for now.default, twin in ((2, 6), (3, 7)):  # 31 UTF-16 units, not characters
+            assert len(winmm.default_output()) < 32 and order()[0] == twin, order()
+        now.default = 1
         assert resolve_loopback_device(None, profiles) == (3, None, False)
         assert resolve_loopback_device(2, profiles) == (2, None, False)
         assert resolve_loopback_device(9, profiles, "Gone [Loopback]", True).index == 3
         assert resolve_loopback_device(None, profiles[:1]).refuse
         for now.default, now.failed in ((0xFFFFFFFF, 0), (0, 2)):  # no output, no answer
-            assert winmm.default_output() is None and order() == [1, 2, 3, 4, 5], order()
+            assert winmm.default_output() is None and order() == [1, 2, 3, 4, 6, 7, 5]
 
     default, before = "Headset", winmm.default_output
     with tempfile.TemporaryDirectory() as tmp, _quiet("app", "system_audio"), _pluggable_devices(
@@ -5716,6 +5726,23 @@ def _automatic_records_the_default_output():
             default = "Speakers"
             assert app.take(SOURCE_SYSTEM) == ((1, "Speakers [Loopback]"), [])
             assert fake.scans == scans, "a listed output needs no new list"
+            # One that never gets a loopback device is looked for once, until
+            # the default changes.
+            warned, logged = [], app_module.log.warning
+            app_module.log.warning = lambda text, *args, **_kwargs: warned.append(args)
+            try:
+                for default, looks in (
+                    ("HDMI", 1), ("HDMI", 0), ("HDMI", 0), ("Line", 1), ("Line", 0),
+                    ("Speakers", 0), ("Line", 1),
+                ):
+                    scans = fake.scans
+                    assert app.take(SOURCE_SYSTEM) == ((1, "Speakers [Loopback]"), [])
+                    assert fake.scans - scans == looks, (default, fake.scans - scans)
+                # A re-scan for another reason does not say it again.
+                assert not app_module._look_for_default_output(app, rescanned=True)
+            finally:
+                app_module.log.warning = logged
+            assert warned == [("HDMI",), ("Line",), ("Line",)], warned
             # No loopback device per output on this build: nothing to look for.
             fake.plugged[:], default = ["Room", "Stereo Mix"], "Headset"
             app._rescan_devices()
@@ -8975,11 +9002,12 @@ def _tray_menu_gives_the_front_back():
     went to the taskbar and the text was nowhere to be seen.
 
     `App._poll` notes the window in front, the menu's entries that open no
-    window give the front back to it, not only the ones for a take — also when a flyout, Start or Task View was open in
-    between. Where that cannot be had — the window was closed, minimized or
-    cloaked, Windows refuses, the user came from the desktop — the taskbar
-    counts like an own window: clipboard and a notification. Not while it is in
-    front only for the click that changes to another window."""
+    window give the front back to it, not only the ones for a take — also when a
+    flyout, Start or Task View was open in between. Where that cannot be had —
+    the window was closed, minimized or cloaked, Windows refuses, the user came
+    from the desktop — the taskbar counts like an own window: clipboard and a
+    notification. Not while it is in front only for the click that changes to
+    another window."""
     import ctypes
     import types
 

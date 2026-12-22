@@ -105,7 +105,7 @@ from .injector import Injector, ModifierHeldError, sanitize_typed_text
 from .integrations import MuteIntegrations, modifier_hold_target
 from .livetype import LiveTyper
 from .playback import EVENT as PLAYBACK_DONE, Player
-from .system_audio import default_output_unlisted, resolve_loopback_device, system_audio_help
+from .system_audio import resolve_loopback_device, system_audio_help, unlisted_default_output
 from .transcriber import _PREVIEW_WINDOW_SECONDS, create_transcriber
 
 log = logging.getLogger(__name__)
@@ -1079,6 +1079,22 @@ def _devices_outdated(source: str, pick: device_picks.Pick, unusable: bool) -> b
     )
 
 
+def _look_for_default_output(app, rescanned: bool) -> bool:
+    """Whether a system-audio take on "Automatic" has to have the devices listed
+    anew to find the output Windows plays through. One that a re-scan did not
+    bring is looked for again only after the default has changed: an output
+    without a loopback device would cost a re-scan at every take."""
+    unlisted = unlisted_default_output()
+    if unlisted is None or rescanned:
+        if unlisted not in (None, app._output_not_found):
+            log.warning(
+                "system audio: no loopback device for %r, which Windows plays through — "
+                "recording another output", unlisted,
+            )
+        app._output_not_found = unlisted
+    return unlisted != app._output_not_found
+
+
 def _name_picked_device(app, source: str) -> None:
     """Store the name of the device a take just used, for a config that knows
     it by its index alone (from before names were stored)."""
@@ -1411,6 +1427,8 @@ class App:
         # and the loopback device are configured separately, and a take on one
         # must not swallow the other's notice.
         self._device_fallback_notified = {SOURCE_MIC: object(), SOURCE_SYSTEM: object()}
+        # The default output a re-scan found no loopback device for.
+        self._output_not_found: str | None = None
         # The system-audio combo the "same as the microphone hotkey" clash was
         # last reported for — _register_hotkey runs on every save, every
         # finished hotkey test and every closed key picker, and the complaint
@@ -2067,7 +2085,7 @@ class App:
         # After the resolution, whose reading of the list may be this session's
         # first scan. Once: what the new list does not have is not there.
         unusable = device_note is not None or (
-            system and pick.index is None and default_output_unlisted()
+            system and pick.index is None and _look_for_default_output(self, rescanned)
         )
         if not rescanned and _devices_outdated(source, pick, unusable):
             if self._rescan_devices():

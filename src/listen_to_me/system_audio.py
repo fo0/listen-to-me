@@ -163,27 +163,25 @@ def loopback_candidates(profiles: list[dict] | None = None) -> list[dict]:
 
 def _records_output(candidate: dict, output: str | None) -> bool:
     """Whether `candidate` is the loopback device of `output`, the default one
-    as `winmm` names it — by the first 31 characters, where MME cut it. Of two
-    outputs that share those, either may be meant; the first listed is taken."""
+    as `winmm` names it — by what MME leaves of a name (`winmm.cut_name`). Of two
+    outputs that share that, either may be meant; the first listed is taken."""
     name = loopback_output_name(candidate) if output else None
     if not name:
         return False
-    name, output = name.casefold(), output.casefold()
-    if len(output) >= winmm.NAME_LIMIT:
-        return name.startswith(output)
-    return name == output.strip()
+    return winmm.cut_name(name).strip().casefold() == output.strip().casefold()
 
 
-def default_output_unlisted() -> bool:
-    """Whether "Automatic" would record another output than the one Windows
-    plays through, because the device list is older than that one: the list has
-    loopback devices per output, and none is its. A take asks for a new list
-    then. Always False where Windows does not name its default output."""
+def unlisted_default_output() -> str | None:
+    """The output Windows plays through when "Automatic" would record another
+    one: the list has loopback devices per output, and none is its — the list is
+    older than that output, or it has no such device. A take asks for a new list
+    then, once per output (`App._start_recording`). Always None where Windows
+    does not name its default output."""
     output = winmm.default_output()
     if not output:
-        return False
+        return None
     twins = [entry for entry in loopback_candidates() if entry["hint"] == "[loopback]"]
-    return bool(twins) and not _records_output(twins[0], output)
+    return output if twins and not _records_output(twins[0], output) else None
 
 
 def loopback_output_name(candidate: dict) -> str | None:
