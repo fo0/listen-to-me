@@ -176,8 +176,9 @@ def a14(r):
     held = holder.stdout.readline().strip(); time.sleep(.3); mine = K.u32.OpenClipboard(None)
     if mine:
         K.u32.CloseClipboard()
-    K.tap("f9"); r.wait_idle(); time.sleep(1); out += [f"held {held}, free for others: {mine}, still held: {holder.poll() is None}", r.text(), r.msgs(), [x[-160:] for x in r.log().splitlines() if "lipboard" in x or "inserted" in x]]; holder.wait(20)
-    y = r.take("meeting"); return bool(out[1] or out[2]) and said(y["text"], "meeting"), brief([out, y])
+    was = K.fronts(1); K.focus(K.find("FIELD", r.fieldproc.pid)); time.sleep(.3); out += ["in front with the holder running", was, "then", K.fronts(1)]
+    K.tap("f9"); r.wait_idle(); time.sleep(1); out += ["after", K.fronts(1), f"held {held}, free for others: {mine}, still held: {holder.poll() is None}", r.text(), r.msgs(), [x[-160:] for x in r.log().splitlines() if "lipboard" in x or "inserted" in x]]; holder.wait(20)
+    y = r.take("meeting"); return bool(out[-3] or out[-2]) and said(y["text"], "meeting"), brief([out, y])
 
 
 def edit_text(top):
