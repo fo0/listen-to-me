@@ -6976,10 +6976,12 @@ def _failed_insertion_names_where_the_text_is():
     there (#534). With the history off and the clipboard copy off — or
     failing — the text is gone: the message says so and names the setting
     that keeps the next one, and "off" still writes nothing to the clipboard.
-    A text the failed paste itself left there is not called discarded."""
+    A text the failed paste itself left there is not called discarded, and
+    after a history write that failed the kept recording is named."""
     import types
 
     from listen_to_me.app import App, notification_target
+    from listen_to_me.failed_takes_text import UNWRITTEN_KEPT_NOTE, UNWRITTEN_NOTE
     from listen_to_me.injector import Injector, ModifierHeldError
 
     clipboard: list[str] = []
@@ -7047,12 +7049,20 @@ def _failed_insertion_names_where_the_text_is():
                 assert "discarded: the history and the clipboard copy are both off" in message
                 assert notification_target(message) == page, message
             for message in said(True, "off", full_disk=True):
-                assert "could not be saved to the history" in message, message
+                assert message.endswith(f"— and it {UNWRITTEN_KEPT_NOTE}"), message
+                assert notification_target(message) == page, message
+            app.failed_takes.keep = lambda *args, **kwargs: None
+            for message in said(True, "off", full_disk=True):
+                assert message.endswith(f"— and it {UNWRITTEN_NOTE}"), message
                 assert notification_target(message) == log_file, message
+            del app.failed_takes.keep
             assert writes == [], "the clipboard was written although the copy is off"
-            clipboard[:] = ["These are the words."]  # what a failed paste left behind
-            for message in said(False, "off")[:2]:
-                assert message.endswith("it is on the clipboard, press Ctrl+V."), message
+            # What a failed paste left behind, as the transcript or as inserted.
+            for space, left in ((False, "These are the words."), (True, "These are the words. ")):
+                app.cfg["append_space"], clipboard[:] = space, [left]
+                for message in said(False, "off")[:2]:
+                    assert message.endswith("it is on the clipboard, press Ctrl+V."), message
+            app.cfg["append_space"] = False
             clipboard.clear()
             refuse[0] = True
             for message in said(False, "on_failure"):

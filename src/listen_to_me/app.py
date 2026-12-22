@@ -932,15 +932,17 @@ def uninserted_text_place(app, text: str, kept: bool) -> str:
     `kept` is whether the transcript is in the history. "Copy it from
     Settings → History" was said whatever became of it (#534): with the
     history off and the clipboard copy off (or failing) the text is gone, and
-    the message says so and names the setting that keeps the next one.
-    Takes the app for the reason `_take_source` does: the self-test's stubs.
+    the message says so and names the setting that keeps the next one; after a
+    history write that failed, its kept recording still has the words. Takes
+    the app for the reason `_take_source` does: the self-test's stubs.
     """
     if kept:
         return "copy it from Settings → History."
     if app.injector.clipboard_has(text):  # left there by the paste that failed
         return "it is on the clipboard, press Ctrl+V."
     if app.cfg["history_enabled"]:
-        return "and it could not be saved to the history. See the log file."
+        # The recording of the take being processed, if it has one.
+        return f"and it {unwritten_note(app, getattr(app, 'running_take', None))}"
     why = (
         "the history and the clipboard copy are both off"
         if app.injector.clipboard_mode() == "off"
