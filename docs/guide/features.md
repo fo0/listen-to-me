@@ -206,7 +206,8 @@ Everything Listen To Me does, in detail. The short version is in the
   speech recognized_, _No text left_ (your replacement rules deleted all of
   it), _Transcribing…_ while it is being transcribed, or
   _Recording — its transcript is not in the history_ once **Transcripts to
-  keep** or **Delete transcripts after** dropped its transcript; each with the source, its length and the date it is kept until.
+  keep** or **Delete transcripts after** dropped its transcript, or when the
+  history file could not be written; each with the source, its length and the date it is kept until.
   **Retry** transcribes it again with the current engine settings (filler
   filter, assistant profile and replacement rules included) and adds the
   transcript to the history at the time it was recorded — nothing is inserted
