@@ -142,12 +142,14 @@ place to look when reporting a bug or cleaning up:
 | `instance.lock` _(Linux/macOS)_   | The single-instance lock; on Windows a named mutex does the same job without a file                                                                                                                  |
 | `cache/openvino-cache/`           | OpenVINO on a GPU or NPU only: the compiled model, so a restart on the same model, device and driver skips a recompile of up to minutes. A custom `model_dir` holds it instead. Safe to delete       |
 
-While `config.json` cannot be read (locked by a virus scanner at logon, or
-damaged), the app runs on the defaults but deletes nothing by them: the
-autostart entry stays, transcripts are not trimmed, and recordings are kept for
-the longest retention, 7 days. New transcripts are stored even if you had
-switched the history off — the app cannot know, and one too many can be
-deleted. Once a setting is saved, the values in the new file apply.
+When `config.json` cannot be read at start (locked by a virus scanner at logon,
+or damaged), the app runs on the defaults except for those that would delete
+something: **Transcripts to keep** is at its maximum with no age limit,
+recordings are kept for 7 days, and **Start with the system** follows the entry
+that is registered. Settings shows these values, and saving anything stores
+them, so they stay until you change them. New transcripts are stored even if you
+had switched the history off — the app cannot know, and one too many can be
+deleted.
 
 One thing lives elsewhere on purpose: while the history is on, the audio of
 every take (`.wav`) and its status and error (`.json`) are kept for the days set

@@ -394,15 +394,17 @@ def _unreadable_config_deletes_and_unregisters_nothing():
     delete by: the start used to remove the autostart entry ("off" is the
     default), purge recordings past the default day and trim the history to
     the default 200 — then told the user nothing was lost. Checked on the real
-    App at start, for the hourly purge and for the first dictation. A save the
-    user makes puts the values in the window in force; one that could not move
-    the unreadable file aside does not."""
+    App at start, for the hourly purge and for the first dictation — and after
+    a save of something else entirely (a tray toggle, Apply with one unrelated
+    change), which writes every value: applied at once and read back by the
+    next start, neither may bring the defaults in. A limit the user lowers
+    applies, and a factory reset still writes the real defaults."""
     import json
     import threading
     import time
 
     from listen_to_me import app as app_module
-    from listen_to_me.config import Config
+    from listen_to_me.config import DEFAULTS, Config
 
     _ensure_qapp()
     day, now = 86400.0, time.time()
@@ -413,7 +415,15 @@ def _unreadable_config_deletes_and_unregisters_nothing():
                 thread.join(10)
 
     synced: list = []
-    real = app_module.Config, app_module.failed_takes_dir, app_module.autostart.sync
+    autostart = app_module.autostart
+    entry: list = ["the registered command"]  # [] none, an exception: unreadable
+
+    def stored_command():
+        if entry and isinstance(entry[0], Exception):
+            raise entry[0]
+        return entry[0] if entry else None
+
+    real = app_module.Config, app_module.failed_takes_dir, autostart.sync, autostart.stored_command
     with tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp) / "config.json"
         config.write_text('{"autostart": true, "history_max": 5000, "langu', encoding="utf-8")
@@ -429,46 +439,61 @@ def _unreadable_config_deletes_and_unregisters_nothing():
 
         app_module.Config = lambda: Config(path=config)
         app_module.failed_takes_dir = lambda: takes
-        app_module.autostart.sync = lambda desired, repair_block=False: synced.append(desired)
-        try:
+        autostart.sync = lambda desired, repair_block=False: synced.append(desired)
+        autostart.stored_command = stored_command
+
+        def start():
             app = app_module.App()
             app._register_hotkey = lambda: None  # pynput; not what is checked here
+            app._sync_autostart()
+            return app
+
+        try:
+            app = start()
             assert app.cfg.load_failed is True
 
             def untouched(entries, when):
                 settle()
                 assert len(app.history.entries()) == entries, (when, len(app.history.entries()))
                 assert take.exists(), f"{when}: a recording was deleted by the default retention"
-                assert not synced, f"{when}: the autostart entry was synced to a default"
+                assert False not in synced, f"{when}: the autostart entry was removed"
 
-            app._sync_autostart()
             untouched(260, "at start")
             app_module.purge_when_due(app, now=time.monotonic() + 7200.0)
             untouched(260, "hourly")
             app.history.add("the first dictation")
             untouched(261, "first dictation")
 
-            # The file cannot be moved aside either (still locked): not saved,
-            # so its own values are back at the next start — nothing goes yet.
-            real_replace = os.replace
-            os.replace = lambda *_args: (_ for _ in ()).throw(PermissionError("locked"))
-            try:
-                assert app.cfg.save() is False
-            finally:
-                os.replace = real_replace
+            # A save of anything else writes the whole dict: the next start
+            # reads what stands in it as the user's settings.
+            app.cfg["overlay"]["enabled"] = False
+            assert app.cfg.save() is True and app.cfg.load_failed is False
             app.apply_settings()
-            untouched(261, "after a refused save")
+            untouched(261, "after an unrelated save")
+            app = start()
+            assert app.cfg.load_failed is False
+            app.history.add("a dictation after the restart")
+            untouched(262, "the start after an unrelated save")
 
-            app.cfg["history_max"], app.cfg["autostart"] = 100, True
+            app.cfg["history_max"], app.cfg["recording_retention_days"] = 100, 1
             assert app.cfg.save() is True
             app.apply_settings()
             settle()
-            assert synced == [True], synced
             assert not take.exists(), "the saved retention is not in force"
             app.history.add("the next dictation")
             assert len(app.history.entries()) == 100
+
+            # Autostart follows what is registered, not a fixed value; an entry
+            # that cannot be looked up is not taken for "none".
+            for entry[:], wanted in (([], False), ([OSError("access denied")], True)):
+                config.write_text("{", encoding="utf-8")
+                app = app_module.App()
+                assert app.cfg["autostart"] is wanted, (entry, app.cfg["autostart"])
+            assert app.cfg.reset() is True
+            assert json.loads(config.read_text(encoding="utf-8")) == DEFAULTS
         finally:
-            app_module.Config, app_module.failed_takes_dir, app_module.autostart.sync = real
+            app_module.Config, app_module.failed_takes_dir = real[:2]
+            autostart.sync, autostart.stored_command = real[2:]
 
 
 def _config_factory_reset():

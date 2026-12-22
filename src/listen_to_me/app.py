@@ -1050,35 +1050,34 @@ def _fallback_take_failed(app, exc: BaseException) -> None:
         log.exception("could not hand the failed take to the engine fallback")
 
 
-_HISTORY_MAX_LIMIT = 5000  # the most transcripts Settings offers to keep
+def _keep_everything_stored(cfg) -> None:
+    """Put values that delete nothing into a `cfg` that holds only the defaults
+    because config.json could not be read (`Config.load_failed`).
 
-
-def _history_limits(cfg) -> tuple[int, int]:
-    """The transcript history's (most entries, most days — 0 = no age limit),
-    held to the ranges Settings offers; for startup and every settings save.
-
-    While config.json could not be read, `cfg` holds only the defaults, and
-    trimming to them deletes transcripts the user's own settings keep. So the
-    widest limits apply then — nothing goes that any setting would have kept —
-    until a save makes the values in `cfg` the user's. Transcripts are also
-    still stored then, although the unreadable file may say otherwise: one
-    stored by mistake can be deleted, one not stored is gone."""
-    if cfg.load_failed:
-        return _HISTORY_MAX_LIMIT, 0
-    return (
-        clamp_setting("history_max", cfg["history_max"], 10, _HISTORY_MAX_LIMIT),
-        clamp_setting("history_days", cfg["history_days"], 0, 3650),
-    )
+    By the defaults, the start would remove the autostart entry, purge the
+    recordings past one day and trim the history to 200. Seeded into the
+    values themselves rather than checked where they are read: the first save
+    of anything — a tray toggle, a dragged icon — writes the whole dict, and
+    from then on whatever stands in it is the user's setting, which Settings
+    shows and the next start acts on. The history stays on for the same
+    reason: a transcript stored by mistake can be deleted, one not stored is
+    gone."""
+    cfg["history_max"] = 5000  # the most Settings offers
+    cfg["history_days"] = 0  # no age limit
+    cfg["recording_retention_days"] = MAX_RETENTION_DAYS
+    try:
+        cfg["autostart"] = autostart.stored_command() is not None
+    except Exception:
+        # "No entry" is an answer, not an error: something is there that cannot
+        # be looked at right now, so it is not taken for unwanted.
+        log.exception("could not look up the autostart entry — keeping autostart on")
+        cfg["autostart"] = True
 
 
 def _retention_days(cfg):
     """How many days a take's recording is kept: "recording_retention_days"
     held to the range Settings offers — for the store at startup and again
-    whenever the settings are applied. The longest it offers while config.json
-    could not be read (`Config.load_failed`): the default would delete audio
-    the user's own setting keeps."""
-    if cfg.load_failed:
-        return MAX_RETENTION_DAYS
+    whenever the settings are applied."""
     return clamp_setting(
         "recording_retention_days",
         cfg["recording_retention_days"],
@@ -1217,6 +1216,8 @@ def _apply_rules(text: str, rules: list[tuple[str, str]]) -> str:
 class App:
     def __init__(self):
         self.cfg = Config()
+        if self.cfg.load_failed:
+            _keep_everything_stored(self.cfg)
         # Before any component that talks to the network is created, so even
         # the first model download honours the corporate-proxy SSL opt-out.
         netutil.apply_insecure_ssl(bool(self.cfg["insecure_ssl"]))
@@ -1233,11 +1234,10 @@ class App:
         self.integrations = MuteIntegrations(
             self.cfg, notify=lambda message: self.notify(message, force=True)
         )
-        max_entries, max_age_days = _history_limits(self.cfg)
         self.history = TranscriptHistory(
             self.cfg.path.parent / "history.json",
-            max_entries=max_entries,
-            max_age_days=max_age_days,
+            max_entries=clamp_setting("history_max", self.cfg["history_max"], 10, 5000),
+            max_age_days=clamp_setting("history_days", self.cfg["history_days"], 0, 3650),
         )
         # Expired transcripts go off the startup path now and hourly from
         # _poll, together with the expired failed takes (purge_when_due).
@@ -1445,9 +1445,9 @@ class App:
             # setting was reset — say so instead of letting the user discover
             # it hotkey by hotkey. Save() preserves the file as config.json.bad.
             self.notify(
-                "The settings file could not be read — running on defaults. Nothing "
-                "stored is deleted, and new transcripts are kept in the history. "
-                "Saving any setting preserves the old file as config.json.bad.",
+                "The settings file could not be read — running on defaults. Stored "
+                "transcripts, recordings and autostart stay, and new transcripts "
+                "are kept too. Saving any setting preserves the old file as config.json.bad.",
                 force=True,
             )
         # The relaunch after an automatic update comes back in the tray, the
@@ -3168,14 +3168,7 @@ class App:
         """Match the OS autostart entry to the setting — and say so when that
         failed. A registration that silently doesn't take is indistinguishable
         from a working one until the machine is rebooted and the app isn't
-        there, so this never fails quietly.
-
-        Left alone while config.json could not be read: the "off" in `cfg` is
-        the default then, not the user's choice, and removing the entry would
-        keep the app from starting at the next logon."""
-        if self.cfg.load_failed:
-            log.warning("the settings are unreadable — leaving the autostart entry as it is")
-            return
+        there, so this never fails quietly."""
         problem = autostart.sync(bool(self.cfg["autostart"]), repair_block=repair_block)
         if problem:
             self.notify(f"“Start with the system” is not active: {problem}.", force=True)
@@ -3301,7 +3294,10 @@ class App:
         # repair_block: saving the settings is the explicit user action that
         # may switch a Windows-disabled entry back on (see autostart.sync).
         self._sync_autostart(repair_block=True)
-        self.history.max_entries, self.history.max_age_days = _history_limits(self.cfg)
+        self.history.max_entries = clamp_setting("history_max", self.cfg["history_max"], 10, 5000)
+        self.history.max_age_days = clamp_setting(
+            "history_days", self.cfg["history_days"], 0, 3650
+        )
         # Synchronously: the settings window re-renders its History page right
         # after this returns, and a shortened limit must show there at once.
         self.history.prune()

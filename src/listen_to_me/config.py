@@ -897,8 +897,8 @@ class Config:
         # True while the file on disk could not be read: the in-memory data is
         # just the defaults then, and save() must not overwrite what may still
         # be an intact config (e.g. an AV/indexer holding the file at logon).
-        # App deletes and unregisters nothing by these defaults meanwhile (see
-        # app._history_limits, _retention_days, _sync_autostart).
+        # App replaces the defaults that would delete something stored (see
+        # app._keep_everything_stored).
         self.load_failed = False
         self.data: dict = copy.deepcopy(DEFAULTS)
         self.load()
