@@ -390,7 +390,12 @@ class OnboardingWizard(QWizard):
             self.mic_test.cancel()
 
     def _load_devices(self) -> None:
-        values, current = input_device_choices(self.cfg["input_device"])
+        # Refresh keeps the microphone picked here, as Settings → Audio does:
+        # refilled from the config, Finish would store "System default".
+        stored = self.cfg["input_device"]
+        if self.input_combo.count():
+            stored = input_device_from_label(self.input_combo.currentText())
+        values, current = input_device_choices(stored)
         self.input_combo.clear()
         self.input_combo.addItems(values)
         self.input_combo.setCurrentText(current)

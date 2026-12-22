@@ -17990,6 +17990,50 @@ def _wizard_hotkey_error_follows_the_field():
             _delete_now(app, wizard)
 
 
+def _wizard_refresh_keeps_the_picked_microphone():
+    """Refresh on the setup wizard's Microphone page keeps the microphone
+    picked there, and Finish stores it. The list used to be refilled from the
+    config — still "System default" on a first launch — so pressing Refresh
+    after a pick silently undid it."""
+    from listen_to_me import onboarding
+    from listen_to_me.choices import SYSTEM_DEFAULT_DEVICE
+
+    app = _ensure_qapp()
+    listed = ["1: Laptop Microphone", "4: USB Headset"]
+
+    def _choices(current=None):
+        selected = [label for label in listed if label.startswith(f"{current}: ")]
+        return [SYSTEM_DEFAULT_DEVICE, *listed], (selected or [SYSTEM_DEFAULT_DEVICE])[0]
+
+    real = onboarding.input_device_choices
+    onboarding.input_device_choices = _choices
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["input_device"] = 1
+        wizard = onboarding.OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        try:
+            wizard.engine_page._probe_thread.join(5)
+            assert wizard.input_combo.currentText() == "1: Laptop Microphone"  # the stored one
+            wizard.input_combo.setCurrentText("4: USB Headset")
+            wizard._devices_refresh_button.click()
+            assert wizard.input_combo.currentText() == "4: USB Headset"
+            wizard._apply()
+            assert stub.cfg["input_device"] == 4, stub.cfg["input_device"]
+            # "System default" is a pick too, and a microphone that is gone
+            # from the new list falls back to it.
+            wizard.input_combo.setCurrentText(SYSTEM_DEFAULT_DEVICE)
+            wizard._devices_refresh_button.click()
+            assert wizard.input_combo.currentText() == SYSTEM_DEFAULT_DEVICE
+            wizard.input_combo.setCurrentText("4: USB Headset")
+            listed.pop()
+            wizard._devices_refresh_button.click()
+            assert wizard.input_combo.currentText() == SYSTEM_DEFAULT_DEVICE
+        finally:
+            onboarding.input_device_choices = real
+            wizard.mic_test.cancel()
+            _delete_now(app, wizard)
+
+
 def _wizard_asks_before_dropping_choices():
     """Cancel / Esc in the setup wizard asks first once something would be
     lost — past the first page, or with the hotkey changed on it — and
@@ -23502,6 +23546,7 @@ _LIGHT_CHECKS = [
     ("settings stay closed behind the setup wizard",
      _settings_stay_closed_behind_the_setup_wizard),
     ("wizard hotkey error follows the field", _wizard_hotkey_error_follows_the_field),
+    ("wizard refresh keeps the picked microphone", _wizard_refresh_keeps_the_picked_microphone),
     ("wizard asks before dropping choices", _wizard_asks_before_dropping_choices),
     ("system audio picker reads as an output picker",
      _system_audio_picker_reads_as_an_output_picker),
