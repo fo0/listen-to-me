@@ -8086,12 +8086,15 @@ def _own_window_gets_no_transcript():
             super().__init__(cfg)
             self.inserted: list[str] = []
             self.copied: list[str] = []
+            self.held_after: int | None = None  # characters typed before a modifier is held
 
         def insert(self, text):
             self.inserted.append(text)
             return False
 
         def type_plain_blocking(self, text):
+            if self.held_after is not None:
+                return text[self.held_after :]
             self.inserted.append(text)
             return ""
 
@@ -8107,7 +8110,7 @@ def _own_window_gets_no_transcript():
             return False
 
     qapp = _ensure_qapp()
-    window = QWidget()
+    window, bare = QWidget(), QWidget()
     layout = QVBoxLayout(window)
     button, field = QPushButton("Don't insert"), QLineEdit()
     prompt, log_view = QPlainTextEdit(), QPlainTextEdit()
@@ -8118,15 +8121,18 @@ def _own_window_gets_no_transcript():
         app = _StoringApp(Path(tmp))
         app.injector = _Injector(app.cfg)
         app._insert_transcript = App._insert_transcript.__get__(app)
-        note = app._note_focus  # connected as in App.run
-        qapp.focusChanged.connect(note)
-        qapp.focusWindowChanged.connect(note)
+        note = app._note_focus = app._note_focus
+        app.qapp = qapp
+        app._watch_focus()  # as App.run does
+        cues: list[str] = []
+        app._beep = cues.append
 
         def told(live=None) -> str:
             """Dictate "These words."; the one notification about it."""
             app.messages.clear()
             app.injector.inserted.clear()
             app.injector.copied.clear()
+            cues.clear()
             app.take("These words.", live)
             assert len(app.messages) <= 1, app.messages
             return app.messages[0][0] if app.messages else ""
@@ -8163,8 +8169,14 @@ def _own_window_gets_no_transcript():
                 app.cfg["append_space"] = False
             app.cfg["clipboard_copy"] = "off"
             for live in (None, typer()):
-                assert told(live).endswith("copy it from Settings → History.")
+                message = told(live)
+                assert message.endswith("copy it from Settings → History.")
+                # None of it was typed, so not "part of the transcript", and
+                # it sounds like every take that put nothing at the cursor.
+                assert "part of" not in message and cues == ["fail"], (message, cues)
                 assert not app.injector.copied and not app.injector.inserted
+            assert "part of the transcript was not typed" in told(typer("Said before"))
+            assert not cues, cues
             app.cfg["history_enabled"] = False
             assert "discarded: the history and the clipboard copy are both off" in told()
             app.cfg["history_enabled"], app.cfg["clipboard_copy"] = True, "on_failure"
@@ -8180,10 +8192,32 @@ def _own_window_gets_no_transcript():
                 live = typer("Said before", "and then")
                 live._flush_pending()
                 assert app.injector.inserted[-1] == " and then" and not live.pending
+            # A modifier held down over live typing's remainder: the same two.
+            for held_after, mode, says, cue in (
+                (0, "off", "— the transcript was not typed —", ["fail"]),
+                (0, "on_failure", "— the transcript is on the clipboard", ["fail"]),
+                (5, "off", "— part of the transcript was not typed —", []),
+                (5, "on_failure", "— the rest of the transcript is on the clipboard", []),
+            ):
+                app.injector.held_after, app.cfg["clipboard_copy"] = held_after, mode
+                # A missing end space alone does not count as "part of" it.
+                app.cfg["append_space"] = not app.cfg["append_space"]
+                message = told(typer())
+                assert message.startswith("A modifier key was held down") and says in message, (
+                    message
+                )
+                assert cues == cue, (message, cues)
+            # A window in which nothing has the focus counts too: only the
+            # second signal of App._watch_focus tells of that one.
+            bare.show()
+            bare.activateWindow()
+            qapp.processEvents()
+            assert qapp.focusWidget() is None and app.own_window_focused
         finally:
             qapp.focusChanged.disconnect(note)
             qapp.focusWindowChanged.disconnect(note)
             window.deleteLater()
+            bare.deleteLater()
             qapp.processEvents()
 
 
@@ -17752,7 +17786,27 @@ def _source_aware_controls_stop_their_take():
             window.set_app_state("recording")
             assert "insert" not in window.home.record_button.toolTip()
             assert "clipboard" in window.home.record_button.toolTip()
-            stub.cfg["system_audio"]["insert_at_cursor"] = True
+            # The line under the headline makes the same difference, and so
+            # does the one while the take is transcribed.
+            for state in ("recording", "processing"):
+                stub.cfg["system_audio"]["insert_at_cursor"] = False
+                window.set_app_state(state)
+                hint = window.home.hint_label.text()
+                assert "insert" not in hint and "clipboard" in hint, hint
+                stub.cfg["system_audio"]["insert_at_cursor"] = True
+                window.set_app_state(state)
+                hint = window.home.hint_label.text()
+                assert "inserted" in hint and "unless that is this one" in hint, hint
+            # And the idle line, which names what the second hotkey ends in.
+            modes = stub.cfg["hotkey_mode"], stub.cfg["system_audio"]["hotkey_mode"]
+            stub.cfg["hotkey_mode"], stub.cfg["system_audio"]["hotkey_mode"] = "hold", "toggle"
+            for inserts, end in ((False, "again to copy the text."), (True, "again to insert.")):
+                stub.cfg["system_audio"]["insert_at_cursor"] = inserts
+                window.set_app_state("idle")
+                hint = window.home.hint_label.text()
+                assert hint.endswith(end), hint
+            stub.cfg["hotkey_mode"], stub.cfg["system_audio"]["hotkey_mode"] = modes
+            window.set_app_state("recording")
             # "speak now" drops with the source: this take records what the
             # computer plays, so asking for speech would ask for the one thing
             # that is not being recorded.

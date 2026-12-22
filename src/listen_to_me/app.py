@@ -1439,8 +1439,7 @@ class App:
         # A tray app must survive with no open windows; otherwise closing the
         # settings window would quit it.
         self.qapp.setQuitOnLastWindowClosed(False)
-        self.qapp.focusChanged.connect(self._note_focus)
-        self.qapp.focusWindowChanged.connect(self._note_focus)
+        self._watch_focus()
         apply_theme(self.qapp)
 
         self.tray.start()
@@ -1490,6 +1489,12 @@ class App:
         self._poll_timer.start(100)
         log.info("%s %s started (hotkey: %s)", APP_NAME, __version__, self.cfg["hotkey"])
         self.qapp.exec()
+
+    def _watch_focus(self) -> None:
+        """Keep `own_window_focused` current: a focus that moves between the
+        app's widgets and one that enters or leaves the app are two signals."""
+        self.qapp.focusChanged.connect(self._note_focus)
+        self.qapp.focusWindowChanged.connect(self._note_focus)
 
     def _note_focus(self, *_args) -> None:
         """The keyboard focus moved, inside the app or to or from it."""
@@ -2610,19 +2615,25 @@ class App:
                     # Only the untyped remainder goes to the clipboard: pasting
                     # the whole transcript would duplicate what was typed.
                     why = f"{APP_NAME} has the focus" if own else "A modifier key was held down"
+                    # Whether any of it is at the cursor: from the take, or
+                    # just now, before the modifier was held down.
+                    some = typed_any or len(leftover) < len(owed.rstrip())
                     if self._copy_for_recovery(leftover):
-                        part = "" if own and not typed_any else "the rest of "
+                        part = "the rest of " if some else ""
                         paste = "press Ctrl+V where you want it" if own else "press Ctrl+V"
                         self.notify(
                             f"{why} — {part}the transcript is on the clipboard, {paste}.",
                             force=True,
                         )
                     else:
+                        part = "part of " if some else ""
                         self.notify(
-                            f"{why} — part of the transcript "
+                            f"{why} — {part}the transcript "
                             f"was not typed — {uninserted_text_place(self, leftover, kept)}",
                             force=True,
                         )
+                    if not some:
+                        self._beep("fail")
                 elif self.injector.clipboard_mode() == "always":
                     # Live typing never touches the clipboard by itself.
                     if self.injector.copy_to_clipboard(full_text):

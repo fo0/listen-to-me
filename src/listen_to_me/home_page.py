@@ -1016,7 +1016,8 @@ class HomePage(QWidget):
         elif system_mode == "hold":
             tail = f"{plays} while the keys are held."
         else:
-            tail = f"{plays} — press once to start, again to insert."
+            again = "insert" if inserts_system_audio(self.cfg) else "copy the text"
+            tail = f"{plays} — press once to start, again to {again}."
         return f"Press the {source_label(SOURCE_MIC)} hotkey in any app. {mode_hint} {tail}"
 
     def set_state(self, state: str) -> None:
@@ -1041,12 +1042,16 @@ class HomePage(QWidget):
             if self.cfg["hotkey_mode"] == "hold"
             else "Press once to start, press again to insert."
         )
+        source = self._source()
+        inserts = source == SOURCE_MIC or inserts_system_audio(self.cfg)
         if state == "recording":
-            source = self._source()
             name = source_label(source)
             self.state_label.setText(self._recording_state_text())
             self.hint_label.setText(
-                "Stop to transcribe — the text is inserted into the window in front by then."
+                "Stop to transcribe — the text is inserted into the window in front by "
+                "then, unless that is this one."
+                if inserts
+                else "Stop to transcribe — the text is copied to the clipboard."
             )
             # Which take this stops belongs on the button, not only in the
             # headline: the microphone's label stays what it was, the second
@@ -1059,7 +1064,7 @@ class HomePage(QWidget):
             where = (
                 "The text is inserted at the cursor of the window in front by then — if "
                 "that is still this window, a notification says where the text is."
-                if source == SOURCE_MIC or inserts_system_audio(self.cfg)
+                if inserts
                 else "The text is copied to the clipboard."
             )
             self.record_button.setToolTip(
@@ -1071,7 +1076,12 @@ class HomePage(QWidget):
             self.cancel_button.setVisible(True)
         elif state == "processing":
             self.state_label.setText(transcribing_label())
-            self.hint_label.setText("The text is inserted into the window in front in a moment.")
+            self.hint_label.setText(
+                "The text is inserted into the window in front in a moment, unless that is "
+                "this one."
+                if inserts
+                else "The text is copied to the clipboard in a moment."
+            )
             self.record_button.setText("Transcribing…")
             self.record_button.setToolTip(_START_TOOLTIP)
             self.record_button.setEnabled(False)
