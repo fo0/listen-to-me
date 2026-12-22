@@ -8165,6 +8165,8 @@ def _append_space_spaces_consecutive_takes():
     pynput.keyboard = keyboard
     saved = {name: sys.modules.get(name) for name in ("pynput", "pynput.keyboard")}
     sys.modules.update({"pynput": pynput, "pynput.keyboard": keyboard})
+    # Windows does not type through pynput ("typing on Windows sends characters").
+    platform, sys.platform = sys.platform, "linux"
     try:
         Injector(_cfg(True, "type"))._type("two\nlines  ", " ")
         assert keys == ["two lines "], keys
@@ -8173,6 +8175,7 @@ def _append_space_spaces_consecutive_takes():
         assert Injector(_cfg(True)).type_plain(" rest ") == ""
         assert "".join(keys) == " rest ", keys
     finally:
+        sys.platform = platform
         for name, module in saved.items():
             if module is None:
                 sys.modules.pop(name, None)
@@ -9034,6 +9037,61 @@ def _tray_menu_gives_the_front_back():
             foreground._worked_in = None
             popup.deleteLater()
             tray._icon.hide()
+
+
+def _typing_on_windows_sends_characters():
+    """On Windows every typed character goes out as the character it is (W2).
+    pynput pressed its key instead where the layout has one without Shift:
+    Caps Lock then turned a transcript to upper case, and a dead key swallowed
+    the space after it or made one letter of two. For "Simulate typing" and
+    live typing alike; an emoji is two UTF-16 units pressed in a row."""
+    import ctypes
+    import types
+
+    from listen_to_me import injector, unicode_input
+    from listen_to_me.injector import Injector
+
+    calls: list[list[tuple[int, int]]] = []
+    accepts = [True]
+
+    def send_input(count, array, size):
+        assert size == ctypes.sizeof(unicode_input._Input)
+        assert size == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28), size
+        assert all(array[at].type == 1 and not array[at].value.ki.wVk for at in range(count))
+        keys = [array[at].value.ki for at in range(count)]
+        calls.append([(key.wScan, key.dwFlags) for key in keys])
+        return count if accepts[0] else 0
+
+    def typed() -> str:
+        """The text of the presses; every unit has its release in the same call."""
+        units = []
+        for events in calls:
+            pressed = [unit for unit, flags in events if flags == 0x4]
+            assert pressed == [unit for unit, flags in events if flags == 0x6], events
+            assert len(pressed) * 2 == len(events), events
+            units += pressed
+        return b"".join(unit.to_bytes(2, "little") for unit in units).decode("utf-16-le")
+
+    cfg = {
+        "injection_mode": "type",
+        "clipboard_copy": "off",
+        "append_space": True,
+        "drop_final_period": False,
+    }
+    text = "The dogs' owner said 'em all: ^ ` ´ é ß ñ „so“ 9 😀"
+    down, injector.modifiers_down = injector.modifiers_down, lambda: False
+    try:
+        with _win32(user32=types.SimpleNamespace(SendInput=send_input)), _quiet("unicode_input"):
+            Injector(cfg).insert(text + "\nnext\tline")
+            assert typed() == text + " next line ", typed()
+            assert [0xD83D, 0xDE00] in [[unit for unit, _flags in events[:2]] for events in calls]
+            calls.clear()
+            assert Injector(cfg).type_plain(" " + text) == ""
+            assert typed() == " " + text, typed()
+            accepts[0] = False  # the lock screen: logged, no exception into the take
+            assert Injector(cfg).type_plain("lost") == ""
+    finally:
+        injector.modifiers_down = down
 
 
 def _contrast(a: str, b: str) -> float:
@@ -27714,6 +27772,7 @@ _LIGHT_CHECKS = [
     ("failed insertion names where the text is", _failed_insertion_names_where_the_text_is),
     ("own window gets no transcript", _own_window_gets_no_transcript),
     ("tray menu gives the front back", _tray_menu_gives_the_front_back),
+    ("typing on Windows sends characters", _typing_on_windows_sends_characters),
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
     ("theme accent text contrast", _theme_accent_text_contrast),

@@ -139,6 +139,19 @@ def wait_for_quiet_modifiers(timeout: float, poll: float = _SETTLE_POLL_S) -> bo
     return True
 
 
+def _type_text(text: str) -> None:
+    """Type plain characters into the focused window. Not through pynput on
+    Windows, where Caps Lock and dead keys would change them (`unicode_input`)."""
+    if sys.platform == "win32":
+        from .unicode_input import type_text
+
+        type_text(text)
+        return
+    from pynput.keyboard import Controller
+
+    Controller().type(text)
+
+
 class Injector:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -259,8 +272,6 @@ class Injector:
         return _clip_text_equal(stored, text) or _clip_text_equal(stored, pasted)
 
     def _type(self, text: str, suffix: str = "") -> None:
-        from pynput.keyboard import Controller
-
         # Typed under a held Ctrl/Alt/Win every character is a shortcut in the
         # focused window; the live-typing path (type_plain) pauses for the same
         # reason. Refusing is the only safe outcome once the wait runs out.
@@ -271,12 +282,13 @@ class Injector:
             )
             raise ModifierHeldError("a modifier key was held down")
         # pynput maps \n and \t to real Enter/Tab presses — in a chat box or a
-        # terminal that submits instead of typing. Whisper output is flat, but
+        # terminal that submits instead of typing (`unicode_input` sends them
+        # as characters, which is no better there). Whisper output is flat, but
         # assistant output arrives verbatim, so every simulated-typing path
         # gets the sanitized text; pasting is unaffected (a pasted newline
         # presses no key). The trailing space goes on after sanitizing, which
         # would otherwise strip it as trailing whitespace.
-        Controller().type(sanitize_typed_text(text) + suffix)
+        _type_text(sanitize_typed_text(text) + suffix)
 
     def type_plain(self, text: str) -> str:
         """Type already-sanitized plain text word by word, re-checking the
@@ -287,16 +299,13 @@ class Injector:
         """
         if not text:
             return ""
-        from pynput.keyboard import Controller
-
-        keyboard = Controller()
         words = text.split(" ")
         for i, word in enumerate(words):
             if modifiers_down():
                 rest = " ".join(words[i:])
                 log.info("typing paused (%d chars pending) — modifier key held", len(rest))
                 return rest
-            keyboard.type(word + (" " if i < len(words) - 1 else ""))
+            _type_text(word + (" " if i < len(words) - 1 else ""))
         return ""
 
     def type_plain_blocking(self, text: str, timeout: float = 10.0) -> str:
