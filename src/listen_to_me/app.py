@@ -20,7 +20,7 @@ import queue
 import sys
 import threading
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -4178,6 +4178,44 @@ def _closest_flag(arg: str) -> str | None:
     return matches[0] if matches else None
 
 
+def _end_process(code: int) -> NoReturn:
+    """End the process with the exit code `code`, without the interpreter's own
+    exit. The last step of a run of the app; `App._quit` came before.
+
+    The interpreter waits for the workers of every `ThreadPoolExecutor`, even
+    of one that a daemon thread uses, and `huggingface_hub` downloads a model's
+    files in one. A Quit during a download left a process without a window that
+    kept the single-instance lock, and the exe an update wants to replace,
+    until the model was complete (#534).
+
+    Of what the interpreter's exit did, the app needs two things, done here:
+
+    - Qt is taken down. That hands a text copied in one of our windows over to
+      Windows, or to an X11 clipboard manager; it would go with the process.
+    - The log and the std streams are flushed.
+
+    The rest is released by the system with the process: audio streams,
+    connections, file locks.
+
+    Always, not only while a download runs: its workers are daemon threads like
+    our own, which are always there, so nothing public tells them apart. And a
+    way out that every quit takes does not break unnoticed.
+    """
+    try:
+        qt_core = sys.modules.get("PySide6.QtCore")  # absent when it failed to import
+        qapp = None if qt_core is None else qt_core.QCoreApplication.instance()
+        if qapp is not None:
+            qapp.shutdown()
+    except Exception:
+        log.exception("could not take Qt down")
+    for flush in (logging.shutdown, sys.stdout.flush, sys.stderr.flush):
+        try:
+            flush()
+        except Exception:
+            pass  # a full disk, a closed pipe: nowhere left to say so
+    os._exit(code)
+
+
 def main(argv=None) -> int:
     # First statement of the process, deliberately ahead of the flag handling:
     # in a frozen build this prepends the bundle directory to PATH so that the
@@ -4238,9 +4276,10 @@ def main(argv=None) -> int:
         updater.cleanup_stale_update()
     except Exception:
         logging.getLogger(__name__).exception("stale update cleanup failed")
+    code = 0
     try:
         App().run()
     except Exception:
         logging.getLogger(__name__).exception("fatal error")
-        return 1
-    return 0
+        code = 1
+    _end_process(code)  # does not return

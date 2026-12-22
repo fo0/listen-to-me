@@ -6508,10 +6508,9 @@ class SettingsWindow(QDialog):
 
         The download runs beside dictation, so it can end in the middle of a
         take, and quitting then drops the recording. Until the take is recorded
-        *and* transcribed (or a test of this window is over: its model download
-        would keep the exe in use) the file waits and the page says so. No
-        quiet time on top, unlike the automatic update (ADR-0014): this restart
-        was asked for.
+        *and* transcribed (or a test of this window is over, its model download
+        included) the file waits and the page says so. No quiet time on top,
+        unlike the automatic update (ADR-0014): this restart was asked for.
         It also waits while a question or picker is open, whose answer the
         quit would take away — "Cancel the update and close?" first of all.
 

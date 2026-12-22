@@ -12,6 +12,8 @@ All modules referenced here live in `src/listen_to_me/`. The app is a **flat sin
 
 Main thread = Qt event loop + the 100 ms poll `QTimer`; **all** GUI/tray/overlay work happens here. Background threads (pynput hotkey listener, the `process`/`live-preview`/`model-warmup`/`update` workers) never touch Qt directly — they call `App.post(kind, payload)` (or `App.notify(...)`, which posts a `"notify"` event). Violating this from a worker thread crashes Qt.
 
+**The process ends in `app._end_process`, not in the interpreter's own exit.** Once `App.run` returned, `main()` takes Qt down, flushes the log and the std streams and calls `os._exit` with the exit code. The interpreter would first wait for the workers of every `ThreadPoolExecutor`, daemon or not — a model download runs in one, and the process outlived Quit by minutes with the single-instance lock in its hands (#534). So no `atexit` handler, ours or a dependency's, runs after the app: what has to happen at the end belongs into `App._quit`. `--version`, `--help`, `--selftest` and a refused second start still exit normally.
+
 ## Lazy heavy imports
 
 Qt, `sounddevice`, `pynput`, `faster_whisper`, `numpy` are imported **inside** functions/methods, not at module top, so `--version`/`--selftest` stay fast and headless. Preserve this — do not hoist heavy imports to module scope.

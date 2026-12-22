@@ -6704,6 +6704,83 @@ def _quit_asks_while_a_take_would_be_lost():
             overlay.destroy()
 
 
+# What `_quit_ends_the_process_during_a_download` runs: the real `app.main()`
+# with an App whose run ends like one that was quit while a model downloads.
+_QUIT_DURING_A_DOWNLOAD = """
+import concurrent.futures, sys, threading, time
+from PySide6.QtCore import QCoreApplication
+from listen_to_me import app, singleinstance
+
+started = threading.Event()
+
+def download():  # snapshot_download: a pool, used from a daemon thread
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        pool.submit(lambda: (started.set(), time.sleep(60)))
+
+class QuitApp:
+    def run(self):
+        self.qapp = QCoreApplication([])
+        self.qapp.destroyed.connect(lambda: app.log.info("Qt is down"))
+        threading.Thread(target=download, daemon=True).start()
+        assert started.wait(20)
+        print("printed without a flush")
+        if sys.argv[1] == "fails":
+            raise RuntimeError("the run failed")
+
+app.App = QuitApp
+singleinstance.acquire = lambda: object()  # a running app is none of this check's business
+sys.exit(app.main([]))
+"""
+
+
+def _quit_ends_the_process_during_a_download():
+    """Quit ends the process at once although a model download goes on
+    (BACKLOG 103): the interpreter's exit waits for the workers of a
+    `ThreadPoolExecutor`, daemon or not, and until then a process without a
+    window kept the single-instance lock. In processes of their own, one that
+    was quit and one whose run failed: the exit code is the right one, Qt is
+    taken down (a text copied in one of our windows is handed to the system
+    there), and what was logged and printed last arrives."""
+    import subprocess
+
+    if getattr(sys, "frozen", False):
+        return "SKIPPED: a frozen build has no Python to run a script with"
+    # This process's own path: the changed HOME would hide a user's site-packages.
+    path = [str(Path(__file__).resolve().parents[1]), *filter(None, sys.path)]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(path))
+    with tempfile.TemporaryDirectory() as tmp:
+        runs = {}
+        for case in ("quits", "fails"):
+            home = str(Path(tmp) / case)
+            env.update(APPDATA=home, XDG_CONFIG_HOME=home, HOME=home)
+            runs[case] = home, subprocess.Popen(
+                [sys.executable, "-c", _QUIT_DURING_A_DOWNLOAD, case],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8",
+            )
+        try:
+            for case, (home, process) in runs.items():
+                try:
+                    out, err = process.communicate(timeout=40)
+                except subprocess.TimeoutExpired:
+                    raise AssertionError(f"{case}: the process outlived its app") from None
+                assert process.returncode == (1 if case == "fails" else 0), (
+                    case, process.returncode, err,
+                )
+                assert "printed without a flush" in out, (case, out)
+                files = list(Path(home).rglob("listen-to-me.log"))
+                assert files, f"{case}: no log file"
+                logged = files[0].read_text(encoding="utf-8")
+                assert logged.rstrip().endswith("Qt is down"), (case, logged)
+                if case == "fails":
+                    assert "Traceback" in logged and "the run failed" in logged, logged
+        finally:
+            for _home, process in runs.values():
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+
+
 def _silence_stops_a_toggle_take():
     """Settings → Audio → "Stop after silence": a toggle-mode microphone take
     ends by itself once it has been quiet for the configured seconds after
@@ -27070,6 +27147,7 @@ _LIGHT_CHECKS = [
     ("microphone silence is reported while recording",
      _microphone_silence_is_reported_while_recording),
     ("quit asks while a take would be lost", _quit_asks_while_a_take_would_be_lost),
+    ("quit ends the process during a download", _quit_ends_the_process_during_a_download),
     ("silence stops a toggle take", _silence_stops_a_toggle_take),
     ("no-speech report names its own source", _no_speech_report_names_its_own_source),
     ("recorder events carry their take", _recorder_events_carry_their_take),
