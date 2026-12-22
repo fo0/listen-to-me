@@ -2373,19 +2373,30 @@ def _rules_that_delete_everything_say_so():
     """A replacement rule that deletes the whole transcript is reported like
     a take without text, with the rules as the reason (#534): the take used
     to end without a word, or to insert the lone "." the rule left behind.
-    What a rule writes itself — an emoji, a full stop — is wanted output."""
-    from listen_to_me.app import apply_replacements, notification_target, preview_replacements
-    from listen_to_me.app import replacements_left_nothing
+    What a rule writes for a word — an emoji, a full stop — is wanted output,
+    a rule that only restyles punctuation writes nothing. And the rules are
+    parsed once: the parser logs a warning per malformed line."""
+    from listen_to_me import app as app_module
+    from listen_to_me.app import (
+        apply_replacements,
+        notification_target,
+        parse_replacements,
+        preview_replacements,
+        replacements_left_nothing,
+    )
     from listen_to_me.failed_takes_text import (
         EMPTY_REPLACED,
         REPLACED_NOTE,
         RETRY_REPLACED,
         STAYS_NOTE,
         TRANSCRIPT_STAYS_NOTE,
+        row_status,
         with_note,
     )
 
     for text, rules, nothing in (
+        ("Thank you...", "thank you =>\n... => …", True),
+        ("Danke - danke.", "danke =>\n- => –", True),
         ("Thank you.", "thank you. =>", True),
         ("Thank you.", "thank you =>", True),
         ("Thank you — thank you!", "thank you =>\nsmiley => 🙂", True),
@@ -2398,18 +2409,36 @@ def _rules_that_delete_everything_say_so():
         ("...", "... =>", True),
     ):
         result = apply_replacements(text, rules)
-        assert replacements_left_nothing(text, result, rules) is nothing, (text, rules, result)
+        parsed = parse_replacements(rules)
+        assert replacements_left_nothing(text, result, parsed) is nothing, (text, rules, result)
         assert preview_replacements(text, rules).startswith("Result: nothing") is nothing
 
     with tempfile.TemporaryDirectory() as tmp:
         app = _StoringApp(Path(tmp))
         app.cfg["replacements"] = "thank you =>\nsmiley => 🙂\nword =>"
-        for says in ("Thank you.", "word " * 200):  # the second is a repetition loop too
-            app.take(says)
-            assert app.messages.pop() == (REPLACED_NOTE, False), says
+        parses: list[str] = []
+
+        def _count(spec, *args):
+            parses.append(spec)
+            return parse_replacements(spec, *args)
+
+        app_module.parse_replacements = _count
+        try:
+            preview_replacements("Thank you.", app.cfg["replacements"])
+            assert len(parses) == 1, "the preview parsed the rules twice"
+            for says in ("Thank you.", "word " * 200):  # the second is a repetition loop too
+                parses.clear()
+                app.take(says)
+                assert app.messages.pop() == (REPLACED_NOTE, False), says
+                assert len(parses) == 1, says
+        finally:
+            app_module.parse_replacements = parse_replacements
         assert notification_target(REPLACED_NOTE) == ("page", "Engine")
         assert app.inserted == [] and app.no_speech == 0
         assert app.rows() == ([], [("empty", EMPTY_REPLACED)] * 2), app.rows()
+        # Not "No speech recognized": the reason under it says there was some.
+        row = row_status(app.failed_takes.entries()[0])
+        assert row == ("No text left", "hint", EMPTY_REPLACED), row
         app.take("Smiley.")
         assert app.inserted == ["🙂."] and app.rows()[0] == ["🙂."] and app.messages == []
         # The retry goes through the same rules: the row stays, or — for a

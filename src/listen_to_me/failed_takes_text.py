@@ -171,6 +171,7 @@ def delete_prompt(entry: dict) -> str:
 # (`row_status`), and the line under it when the take stored no error.
 ROW_FAILED = "Transcription failed"
 ROW_EMPTY = "No speech recognized"
+ROW_EMPTIED = "No text left"  # speech was recognized; the user's rules deleted it
 ROW_TRANSCRIBING = "Transcribing…"
 ROW_NO_TRANSCRIPT = "Recording — its transcript is not in the history"
 NO_ERROR_RECORDED = "No error message was recorded."
@@ -193,7 +194,7 @@ def row_status(entry: dict, transcribing: bool = False) -> tuple[str, str, str]:
     if status == STATUS_OK:
         return ROW_NO_TRANSCRIPT, "hint", ""
     if status == STATUS_EMPTY:
-        return ROW_EMPTY, "hint", error
+        return ROW_EMPTIED if error == EMPTY_REPLACED else ROW_EMPTY, "hint", error
     if status == STATUS_PENDING:
         if transcribing:
             return ROW_TRANSCRIBING, "hint", ""

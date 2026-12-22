@@ -727,7 +727,7 @@ def preview_replacements(sample: str, spec: str) -> str:
     result = _apply_rules(sample, rules)
     if result == sample:
         return "Unchanged — no rule changes this sentence."
-    if replacements_left_nothing(sample, result, spec):
+    if replacements_left_nothing(sample, result, rules):
         return "Result: nothing — the rules delete every word of it."
     return f"Result: {result}"
 
@@ -1121,14 +1121,17 @@ def apply_replacements(text: str, spec: str) -> str:
     return _apply_rules(text, parse_replacements(spec))
 
 
-def replacements_left_nothing(text: str, result: str, spec: str) -> bool:
-    """Whether the rules in `spec` deleted everything that was said in `text`,
-    so `result` is empty or only the punctuation around it — "Thank you." with
-    the rule ``thank you =>`` is a lone ".", which nobody dictated.
+def replacements_left_nothing(text: str, result: str, rules: list[tuple[str, str]]) -> bool:
+    """Whether `rules` deleted everything that was said in `text`, so `result`
+    (what `_apply_rules` made of it) is empty or only the punctuation around
+    it — "Thank you." with the rule ``thank you =>`` is a lone ".", which
+    nobody dictated.
 
     A transcript that had no words to begin with is not the rules' doing, and
-    punctuation a rule puts there itself (``punkt => .``) is wanted output.
+    punctuation a rule writes for a word (``punkt => .``) is wanted output —
+    one that only restyles punctuation (``... => …``) puts nothing there.
     Only punctuation counts: an emoji or a symbol is kept, whoever wrote it.
+    Takes the parsed rules for the reason `_apply_rules` does.
     """
     import unicodedata
 
@@ -1139,9 +1142,9 @@ def replacements_left_nothing(text: str, result: str, spec: str) -> bool:
         return bool(text.strip())
     if bare(text) or not bare(result):
         return False
-    for rule in parse_replacements(spec):
-        changed = _apply_rules(text, [rule])
-        if changed != text and rule[1] and bare(rule[1]):
+    for find, replace in rules:
+        changed = _apply_rules(text, [(find, replace)])
+        if changed != text and replace and bare(replace) and not bare(find):
             return False
         text = changed
     return True
@@ -1153,7 +1156,8 @@ def _apply_rules(text: str, rules: list[tuple[str, str]]) -> str:
     Split out for `preview_replacements`, which parses the rules itself to
     tell "no rule is active" from "no rule changes this" and must not parse
     them a second time: the parser logs a warning for every malformed line,
-    and the preview re-runs on every keystroke in either field. The regex
+    and the preview re-runs on every keystroke in either field. `App._process`
+    needs the rules more than once per take as well. The regex
     construction stays in this one place, so the preview can never apply a
     rule differently from a dictation.
     """
@@ -2338,8 +2342,8 @@ class App:
                         # Stored as the normal path stores a transcript, with
                         # the user's replacement rules applied (not after live
                         # typing, which skips them as well).
-                        rules = self.cfg["replacements"]
-                        corrected = apply_replacements(full_text, rules)
+                        rules = parse_replacements(self.cfg["replacements"])
+                        corrected = _apply_rules(full_text, rules)
                         if replacements_left_nothing(full_text, corrected, rules):
                             emptied_by_rules(self, retry, take)
                             return
@@ -2400,8 +2404,8 @@ class App:
                 # append-only typing cannot take it back, so a correction here
                 # would only reach the tail and leave history disagreeing with
                 # what was actually typed.
-                rules = self.cfg["replacements"]
-                corrected = apply_replacements(full_text, rules)
+                rules = parse_replacements(self.cfg["replacements"])
+                corrected = _apply_rules(full_text, rules)
                 if replacements_left_nothing(full_text, corrected, rules):
                     emptied_by_rules(self, retry, take)
                     return
@@ -2428,7 +2432,7 @@ class App:
             if kept and original is not None:
                 # Same replacement rules as the rewrite, so the two differ
                 # only by what the assistant did.
-                original = apply_replacements(original, self.cfg["replacements"])
+                original = _apply_rules(original, rules)
             self.assistant_original = (
                 (full_text, original) if kept and original and original != full_text else None
             )

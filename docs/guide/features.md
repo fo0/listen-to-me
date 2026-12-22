@@ -203,7 +203,8 @@ Everything Listen To Me does, in detail. The short version is in the
   that says why: _Transcription failed_ with the error (selectable, from the
   keyboard too) — a failed transcription is tried once more by itself first,
   unless **Retry a failed transcription once automatically** is off — _No
-  speech recognized_, _Transcribing…_ while it is being transcribed, or
+  speech recognized_, _No text left_ (your replacement rules deleted all of
+  it), _Transcribing…_ while it is being transcribed, or
   _Recording — its transcript is not in the history_ once **Transcripts to
   keep** or **Delete transcripts after** dropped its transcript; each with the source, its length and the date it is kept until.
   **Retry** transcribes it again with the current engine settings (filler
