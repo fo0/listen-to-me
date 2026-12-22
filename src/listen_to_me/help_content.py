@@ -525,10 +525,12 @@ installed.</li>
 <li><b>Nothing is lost:</b> a transcript that could not be inserted is placed on
 the clipboard so <b>Ctrl+V</b> recovers it. Configure when that happens under
 <b>Settings → General → Copy the transcript to the clipboard</b> (only on
-failure, always, or never).</li>
+failure, always, or never). With <i>never</i> it is only in <b>Settings →
+History</b>, and nowhere at all when the history is off too.</li>
 <li>If no field had focus, set the option above to <b>Always</b> so every
 transcript stays on the clipboard with a &ldquo;Copied to the clipboard: …&rdquo;
-notification. Every transcript is also kept under <b>Settings → History</b>.</li>
+notification. While the history is on, every transcript is also kept under
+<b>Settings → History</b>.</li>
 </ul>
 """,
     },

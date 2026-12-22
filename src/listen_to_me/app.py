@@ -922,6 +922,33 @@ def withheld_message(kept: bool, *, done: bool, history_enabled: bool = True) ->
     return "Transcript not inserted, as requested — the history is off, so it was discarded."
 
 
+def uninserted_text_place(app, text: str, kept: bool) -> str:
+    """Where the `text` of a failed insertion is when no recovery copy went to
+    the clipboard — the rest of the sentence that reports the failure.
+
+    `kept` is whether the transcript is in the history. "Copy it from
+    Settings → History" was said whatever became of it (#534): with the
+    history off and the clipboard copy off (or failing) the text is gone, and
+    the message says so and names the setting that keeps the next one.
+    Takes the app for the reason `_take_source` does: the self-test's stubs.
+    """
+    if kept:
+        return "copy it from Settings → History."
+    if app.injector.clipboard_has(text):  # left there by the paste that failed
+        return "it is on the clipboard, press Ctrl+V."
+    if app.cfg["history_enabled"]:
+        return "and it could not be saved to the history. See the log file."
+    why = (
+        "the history and the clipboard copy are both off"
+        if app.injector.clipboard_mode() == "off"
+        else "the history is off and the clipboard could not be written"
+    )
+    return (
+        f"it was discarded: {why}. Turn on “Keep a history of transcribed text” in "
+        "Settings → History to keep the next one."
+    )
+
+
 def quit_question(state: str, retrying: bool = False, kept: bool = False) -> str | None:
     """What to ask before Quit from a menu ends the app, or None when nothing
     would be lost.
@@ -2403,7 +2430,7 @@ class App:
                     else:
                         self.notify(
                             "A modifier key was held down — part of the transcript "
-                            "was not typed. Copy it from Settings → History.",
+                            f"was not typed — {uninserted_text_place(self, leftover, kept)}",
                             force=True,
                         )
                 elif self.injector.clipboard_mode() == "always":
@@ -2491,6 +2518,8 @@ class App:
         At most one notification per recording: a failed insertion has its own
         (forced) message and returns instead of also confirming the copy.
         """
+        # What `_process` just noted about this very transcript.
+        kept = not getattr(self, "last_transcript_unstored", False)
         try:
             on_clipboard = self.injector.insert(text)
         except ModifierHeldError:
@@ -2499,12 +2528,12 @@ class App:
             # traceback — and the message names the cause the user can fix.
             log.warning("transcript not inserted — a modifier key was held down")
             where = (
-                "it is on the clipboard, press Ctrl+V"
+                "it is on the clipboard, press Ctrl+V."
                 if self._copy_for_recovery(text)
-                else "copy it from Settings → History"
+                else uninserted_text_place(self, text, kept)
             )
             self.notify(
-                f"A modifier key was held down, so the text was not inserted — {where}.",
+                f"A modifier key was held down, so the text was not inserted — {where}",
                 force=True,
             )
             self._beep("fail")
@@ -2521,11 +2550,8 @@ class App:
                     force=True,
                 )
             else:
-                self.notify(
-                    f"Could not insert the text ({exc}) — copy it from "
-                    "Settings → History.",
-                    force=True,
-                )
+                where = uninserted_text_place(self, text, kept)
+                self.notify(f"Could not insert the text ({exc}) — {where}", force=True)
             self._beep("fail")
             return
         if on_clipboard:

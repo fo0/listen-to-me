@@ -237,6 +237,21 @@ class Injector:
             return False
         return True
 
+    def clipboard_has(self, text: str) -> bool:
+        """Whether `text`, or what `insert` made of it, is on the clipboard —
+        reads only, so it is no breach of `clipboard_copy = "off"`: a paste
+        that failed half-way leaves the transcript there under every policy
+        unless there was old content to restore. False when unreadable."""
+        try:
+            import pyperclip
+
+            stored = pyperclip.paste()
+        except Exception:
+            log.debug("could not read the clipboard", exc_info=True)
+            return False
+        pasted = self.cursor_text(text) + self.trailing_space()
+        return _clip_text_equal(stored, text) or _clip_text_equal(stored, pasted)
+
     def _type(self, text: str, suffix: str = "") -> None:
         from pynput.keyboard import Controller
 

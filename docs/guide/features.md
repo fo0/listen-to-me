@@ -50,7 +50,9 @@ Everything Listen To Me does, in detail. The short version is in the
 - **Clipboard safety net** — when the text cannot be inserted into the focused
   window, it is put on the clipboard so one Ctrl+V recovers it. Optionally
   **always** (every transcript stays on the clipboard) or **never**
-  (Settings → General → _Copy the transcript to the clipboard_). Whenever a
+  (Settings → General → _Copy the transcript to the clipboard_) — then a text
+  that could not be inserted is only in the history, and with the history
+  switched off as well it is gone, which the notification says. Whenever a
   transcript is left on the clipboard, a notification says so and shows the
   first few words — so a recording made with no text field focused (the paste
   lands nowhere and the app cannot tell) still ends with a visible

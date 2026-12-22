@@ -6778,6 +6778,100 @@ def _clipboard_copy_is_announced():
     assert injector.recovered == [] and "Settings → History" in app.messages[0][0]
 
 
+def _failed_insertion_names_where_the_text_is():
+    """A failed insertion points at the history only when the transcript is
+    there (#534). With the history off and the clipboard copy off — or
+    failing — the text is gone: the message says so and names the setting
+    that keeps the next one, and "off" still writes nothing to the clipboard.
+    A text the failed paste itself left there is not called discarded."""
+    import types
+
+    from listen_to_me.app import App, notification_target
+    from listen_to_me.injector import Injector, ModifierHeldError
+
+    clipboard: list[str] = []
+    writes: list[str] = []
+    refuse = [False]
+
+    def _copy(text):
+        writes.append(text)
+        if refuse[0]:
+            raise RuntimeError("no clipboard backend")
+        clipboard[:] = [text]
+
+    class _Injector(Injector):
+        failure: Exception = RuntimeError("blocked")
+
+        def insert(self, text):
+            raise self.failure
+
+        def type_plain_blocking(self, text):
+            return "words"  # a modifier stayed down: the end was not typed
+
+    class _Live:
+        committed_text, committed_frames = "Already typed", 0
+
+        def join(self, timeout=None):
+            pass
+
+        def is_alive(self):
+            return False
+
+        def hand_over(self):
+            return ("", True)
+
+    real = sys.modules.get("pyperclip")
+    sys.modules["pyperclip"] = types.SimpleNamespace(
+        copy=_copy, paste=lambda: clipboard[0] if clipboard else ""
+    )
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _StoringApp(Path(tmp))
+            app.injector = _Injector(app.cfg)
+            app._insert_transcript = App._insert_transcript.__get__(app)
+
+            def said(history: bool, mode: str, full_disk: bool = False) -> list[str]:
+                app.cfg["history_enabled"], app.cfg["clipboard_copy"] = history, mode
+                messages = []
+                for failure, live in (
+                    (ModifierHeldError("held"), None),
+                    (RuntimeError("blocked"), None),
+                    (None, _Live()),
+                ):
+                    app.injector.failure = failure
+                    with _history_disk_full() if full_disk else contextlib.nullcontext():
+                        app.take("These are the words.", live)
+                    message, force = app.messages[-1]
+                    assert force and "Transcription failed" not in message, message
+                    messages.append(message)
+                return messages
+
+            page, log_file = ("page", "History"), ("log", "")
+            for message in said(True, "off"):
+                assert message.lower().endswith("copy it from settings → history."), message
+            for message in said(False, "off"):
+                assert "copy it from" not in message.lower(), message
+                assert "discarded: the history and the clipboard copy are both off" in message
+                assert notification_target(message) == page, message
+            for message in said(True, "off", full_disk=True):
+                assert "could not be saved to the history" in message, message
+                assert notification_target(message) == log_file, message
+            assert writes == [], "the clipboard was written although the copy is off"
+            clipboard[:] = ["These are the words."]  # what a failed paste left behind
+            for message in said(False, "off")[:2]:
+                assert message.endswith("it is on the clipboard, press Ctrl+V."), message
+            clipboard.clear()
+            refuse[0] = True
+            for message in said(False, "on_failure"):
+                assert "the clipboard could not be written" in message, message
+                assert notification_target(message) == page, message
+    finally:
+        if real is None:
+            del sys.modules["pyperclip"]
+        else:
+            sys.modules["pyperclip"] = real
+
+
 def _contrast(a: str, b: str) -> float:
     """WCAG contrast ratio between two "#rrggbb" palette tokens."""
 
@@ -22557,6 +22651,7 @@ _LIGHT_CHECKS = [
     ("drop final period reaches only the cursor", _drop_final_period_reaches_only_the_cursor),
     ("history word becomes a replacement rule", _history_word_becomes_replacement_rule),
     ("clipboard copy is announced", _clipboard_copy_is_announced),
+    ("failed insertion names where the text is", _failed_insertion_names_where_the_text_is),
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
     ("theme accent text contrast", _theme_accent_text_contrast),
