@@ -55,7 +55,7 @@ def g12(r):
         covered(r); vis = tray_choose(r, "Settings"); time.sleep(1.2); out[label] = [seen(r, "win()"), vis, r.c("win().isMaximized()")]; r.shot("g12-" + label.replace(" ", "-"))
     tray("behind"); r.c("win().showMinimized()"); time.sleep(.6); tray("minimized")
     r.c("win().showMaximized()"); time.sleep(.6); r.c("win().showMinimized()"); time.sleep(.6); tray("maximized then minimized"); r.c("win().showNormal()"); time.sleep(.5)
-    r.c("win().showMinimized()"); time.sleep(.6); r.c("app.post('open_history')"); time.sleep(1); out["minimized, open History"] = [{**seen(r, "win()"), "keyboard": True}]
+    r.c("win().showMinimized()"); time.sleep(.6); r.c("app.post('history')"); time.sleep(1); out["minimized, open History"] = [seen(r, "win()"), r.c("win().stack.currentIndex() == win()._history_index")]
     r.c("later(win().close)"); time.sleep(.8); tray("closed")
     return all(visible(v[0]) for v in out.values()) and out["maximized then minimized"][2] == "True" and out["minimized"][2] == "False", brief(out)
 

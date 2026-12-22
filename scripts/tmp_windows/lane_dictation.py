@@ -313,10 +313,10 @@ def tray_choose(r, word, shot="tray", at=None):
 def tray_take(r, click_field=False, at=None):
     """Start and Stop in the tray menu; the text, the clipboard, who is in front."""
     r.field(); r.clear(); r.mark(); pyperclip.copy("OLD CLIP")
-    v1 = tray_choose(r, "Start recording", "tray-start", at and at()); f0 = K.fronts(3, .1); st = r.wait("app.state", "recording", 5, .1)
+    v1 = tray_choose(r, "Start recording", "tray-start", at and at()); f0 = K.fronts(2, .1); st = r.wait("app.state", "recording", 5, .1)
     if click_field:
         K.click(200, 150); time.sleep(.4)
-    f1 = K.fronts(3); A.play(speech("fox")); time.sleep(.3)
+    f1 = K.fronts(2, .1); A.play(speech("fox")); time.sleep(.3)
     v2 = tray_choose(r, "Stop", "tray-stop", at and at()); f2 = K.fronts(12); r.wait_idle(); t, m, clip = r.text(), r.msgs(), pyperclip.paste(); r.shot("tray-after")
     good = {"menu": v1 and v2, "started": st, "text in FIELD": said(t, "fox") and t == r.hist()[-1], "no message": not m, "FIELD in front after Start": f0[-1][1] == "FIELD", "after Stop": f2[-1][1] == "FIELD", "clipboard restored": clip == "OLD CLIP"}
     return all(good.values()), brief([good, f0, f1, f2, t, m, clip])

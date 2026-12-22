@@ -1,5 +1,5 @@
 """TEMPORARY (#534): microphones and loopback devices that come and go (c)."""
-import json, time
+import shutil, json, time
 
 import winaudio as A
 import winkeys as K
@@ -226,7 +226,7 @@ def c14(r):
 def c18(r):
     ready(); out = []; ok = True
     for render, cable, wav in (("CABLE Input", "CABLE Input", "report"), ("Hi-Fi Cable Input", "Hi-Fi Cable Input", "meeting")):
-        d = A.set_default_by(render, "render"); r.start(**SYS); x = r.take(wav, "f10", cable=cable); good = said(x["text"], wav); ok &= good
+        d = A.set_default_by(render, "render"); r.start(**SYS); x = r.take(wav, "f10", cable=cable); good = said(x["text"], "report" if wav == "report" else "tomorrow") and render in str([l for l in r.log().splitlines() if "auto-selected" in l]); ok &= good
         out.append((good, d, A.defaults()["render"], x["text"], x["msgs"], device_line(r), [l[-140:] for l in r.log().splitlines() if "auto-selected" in l]))
     A.set_default_by("CABLE Input", "render"); return ok, brief(out)
 
@@ -318,3 +318,21 @@ def c25(r):
         finally:
             A.show_endpoint("Hi-Fi Cable Input", True, "render"); plug("hifi", True); A.set_default_by("CABLE Input", "render")
     return ok, brief(out)
+
+
+def lost(r, latency=None):
+    """How much of the speech is missing in the first system-audio take after a
+    start and in the second one: length of the speech in the kept recording."""
+    import numpy as np
+    shutil.rmtree(r.takes, ignore_errors=True); r.start(**SYS, recording_retention_days=1)
+    if latency:
+        r.c(f"import functools, sounddevice as sd; sd.InputStream = functools.partial(sd.InputStream, latency={latency})")
+    got = [r.take("report", "f10")["text"] for _ in range(2)]; ms = []
+    for f in sorted(r.takes.glob("*.wav"), key=lambda f: f.stat().st_mtime):
+        x, rate = A.load(f); on = np.flatnonzero(abs(x) > .01); ms.append(round((on[-1] - on[0]) / rate * 1000))
+    r.stop(); return ms + got + [r.logfile.read_text(encoding="utf-8", errors="replace").count("overflow")]
+
+
+@case("C26 the first system-audio take after a start is complete (nothing lost while the model loads)", repeat=1)
+def c26(r):
+    ready(); out = {k: [lost(r, k) for _ in range(4)] for k in (None, .5)}; return all(x[1] - x[0] < 20 for x in out[None]), "speech in ms, first and second take, texts, overflow lines; by latency given to PortAudio: " + brief(out)

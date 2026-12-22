@@ -71,6 +71,6 @@ def e12(r):
 def e13(r):
     out = []; ok = True; r.start()
     for what, name in (("desktop", "the desktop has the focus"), ("taskbar", "the taskbar has the focus")):
-        r.field(); r.clear(); r.mark(); pyperclip.copy("OLD CLIP"); down = K.minimize_all() if what == "desktop" else K.click(4, 1070) and None; time.sleep(.6); f0 = K.fronts(2)
+        r.field(); r.clear(); r.mark(); pyperclip.copy("OLD CLIP"); (K.minimize_all(), time.sleep(.6), K.click(1500, 800)) if what == "desktop" else K.click(4, 1070); time.sleep(.6); f0 = K.fronts(2)
         K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("fox")); time.sleep(.3); K.tap("f9"); r.wait_idle(); m, clip = r.msgs(), pyperclip.paste(); good = any(name in x.lower() for x in m) and said(clip, "fox") and r.text() == ""; ok &= good; out.append((good, what, f0, m, clip, r.text()))
     return ok, brief(out)

@@ -28,7 +28,7 @@ def h1(r):
     out, good = [], {}
     r.start(hotkey=SPACE); r.c("spy()")
     for widget in ("record_button", "card_model"):
-        w = home(r, widget); K.tap("ctrl+alt+space"); time.sleep(1); st, ev, page = r.state(), events(r), r.c("win().stack.currentWidget() is win().stack.widget(win()._page_index['Home'])"); out.append((widget, w, st, ev, "still Home " + page)); good[widget] = st == "recording" and len(ev) == 1 and page == "True"; finish(r)
+        w = home(r, widget); K.tap("ctrl+alt+space"); time.sleep(1); st, ev, page = r.state(), events(r), r.c("win().stack.currentWidget() is win().stack.widget(win()._page_index['Home'])"); out.append((widget, w, st, ev, "still Home " + page)); good[widget] = st == "recording" and [e[0] for e in ev] == ["hotkey_press", "toggle"] and page == "True"; finish(r)
     home(r, "record_button"); K.tap("space"); time.sleep(.8); a, e1 = r.state(), events(r); r.c("win().home.record_button.setFocus()"); K.tap("space"); time.sleep(.8); b, e2 = r.state(), events(r); out.append(("Space alone on Start, again on Stop", a, e1, b, e2)); good["Space alone, Start"] = a == "recording" and b != "recording"; finish(r); r.wait_idle()
     home(r, "card_model"); K.tap("space"); time.sleep(.6); page = r.c("win().stack.currentWidget() is win().stack.widget(win()._page_index['Engine'])"); out.append(("Space alone on the card opens Engine", page)); good["Space alone, card"] = page == "True"
     return all(good.values()), brief([good, out])
@@ -124,9 +124,9 @@ def quit_in_download(r, how, exe=False):
         if how == "dictation":
             r.field(); K.tap("f9"); r.wait("app.state", "recording", 6, .1); A.play(speech("fox")); K.tap("f9"); settings(r)
         else:
-            settings(r); r.c("win()._show_page('Engine')"); out.append(r.c("pick(win().model_combo, 'large-v3')")); r.c("win().apply_button.click()"); time.sleep(.5); r.c("later(win()._download_model)")
+            settings(r); r.c("win()._show_page('Engine')"); out.append(r.c("pick(win().model_combo, 'large-v3')")); r.c("later(win()._apply)"); r.wait("dlg() is not None", timeout=8); out.append(r.c("dlg()")); r.c("press('Yes')")
         end = time.time() + 60
-        while time.time() < end and sum(partials(hf).values()) < 40:
+        while time.time() < end and px.bytes < 60e6:
             time.sleep(.5)
         before = partials(hf); pyperclip.copy("OLD"); r.c("go(win().replacements_try_edit)"); r.c(f"e = win().replacements_try_edit; e.setText('copied in the app, {how}'); e.selectAll()"); K.focus(int(r.c("int(win().winId())"))); K.tap("ctrl+c"); time.sleep(.3)
         st = (r.state(), r.c("win()._diag_busy")); t = time.time(); d = ask_quit(r); g = r.gone(20); took = round(time.time() - t, 1); code = r.proc.returncode if g else None

@@ -150,28 +150,12 @@ jobs:
         run: |
           python -m pip install --quiet --upgrade pip
           pip install --quiet -r requirements.txt "openvino-genai>=2025.2" "huggingface_hub>=2.5.0" "onnx-asr[cpu,hub]>=0.12"
-      - name: gui_smoke, offscreen
+      - name: On a small and on a large screen
         continue-on-error: true
         shell: bash
-        env:
-          QT_QPA_PLATFORM: offscreen
-          PYTHONPATH: src
-        run: time python -c "import sys; from listen_to_me.selftest import gui_smoke; sys.exit(gui_smoke())"
-      - name: gui_smoke, on the real desktop
-        continue-on-error: true
-        shell: bash
-        env:
-          PYTHONPATH: src
-        run: time python -c "import sys; from listen_to_me.selftest import gui_smoke; sys.exit(gui_smoke())"
-      - name: Complete self-test, with the release DLL on PATH
-        continue-on-error: true
-        shell: bash
-        env:
-          PYTHONPATH: src
         run: |
-          export PATH="$(pwd -W)/portaudio/out/bin:$PATH"
-          time python -m listen_to_me --selftest; echo "exit code $?"
-          cat "$TEMP/listen-to-me-selftest.log" | tail -60
+          pip install --quiet psutil
+          python scripts/tmp_windows/size.py src
 
   lanes:
     name: Lane ${{ matrix.lane }}
@@ -389,6 +373,12 @@ jobs:
         timeout-minutes: 20
         shell: pwsh
         run: python scripts/tmp_windows/exe_e2e.py dist/ListenToMe.exe
+      - name: Self-test of the exe with sound devices, on a large screen
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 12
+        shell: pwsh
+        run: python scripts/tmp_windows/size.py dist/ListenToMe.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

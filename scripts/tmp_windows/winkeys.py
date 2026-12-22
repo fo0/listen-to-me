@@ -208,3 +208,11 @@ def minimize_all(but=()):
         if h not in but and cls(h) not in ("Progman", "WorkerW", "Shell_TrayWnd") and not u32.IsIconic(h):
             u32.ShowWindow(h, 6); done.append(t[:40])
     return done
+
+
+def screen(w, h):
+    import struct
+    mode = ctypes.create_string_buffer(220); struct.pack_into("<H", mode, 68, 220)
+    if u32.EnumDisplaySettingsW(None, -1, mode):
+        struct.pack_into("<I", mode, 72, 0x180000); struct.pack_into("<II", mode, 172, w, h); u32.ChangeDisplaySettingsW(mode, 0)
+    return [u32.GetSystemMetrics(i) for i in (0, 1)]
