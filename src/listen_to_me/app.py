@@ -2740,9 +2740,9 @@ class App:
                 if leftover:
                     # Only the untyped remainder goes to the clipboard: pasting
                     # the whole transcript would duplicate what was typed.
-                    why = f"{front} has the focus" if front else "A modifier key was held down"
+                    why = f"{front} has the focus" if front else self.injector.blocked_by
                     # Whether any of it is at the cursor: from the take, or
-                    # just now, before the modifier was held down.
+                    # just now, before the typing stopped.
                     some = typed_any or len(leftover) < len(owed.rstrip())
                     if self._copy_for_recovery(leftover):
                         part = "the rest of " if some else ""

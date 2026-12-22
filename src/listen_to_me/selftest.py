@@ -8210,6 +8210,7 @@ def _append_space_spaces_consecutive_takes():
     """
     import types
 
+    from listen_to_me import injector as injector_module
     from listen_to_me.app import App
     from listen_to_me.audio import SAMPLE_RATE
     from listen_to_me.choices import SOURCE_MIC
@@ -8285,6 +8286,13 @@ def _append_space_spaces_consecutive_takes():
         # One controller for all the words: on X11 each is a new connection.
         controllers.clear()
         assert Injector(_cfg(True)).type_plain("one two three") == "" and len(controllers) == 1
+        # None at all while a modifier is held, which the end of a take polls.
+        controllers.clear()
+        down, injector_module.modifiers_down = injector_module.modifiers_down, lambda: True
+        try:
+            assert Injector(_cfg(True)).type_plain("one two") == "one two" and not controllers
+        finally:
+            injector_module.modifiers_down = down
     finally:
         sys.platform = platform
         for name, module in saved.items():
@@ -9196,14 +9204,16 @@ def _tray_menu_gives_the_front_back():
                     assert choose(tray._act_toggle) == editor
                     screen.front = taskbar
                     assert told().startswith("The taskbar has the focus")
-                # Changing windows during the transcription: up after 0.2 s.
+                # Changing windows during the transcription: up after 0.2 s, and
+                # with nothing in front at all between the two.
                 typed = types.SimpleNamespace(  # a live take with nothing typed yet
                     committed_text="", committed_frames=0, join=lambda timeout: None,
                     is_alive=lambda: False, hand_over=lambda: ("", False),
                 )
-                for live_take in (None, typed):
-                    screen.front, clock.at = taskbar, clock.now + 0.2
-                    assert told(live=live_take) == "" and app.inserted, live_take
+                for live_take, between in ((None, taskbar), (typed, taskbar), (None, None)):
+                    screen.front, clock.at = between, clock.now + 0.2
+                    assert told(live=live_take) == "" and app.inserted, (live_take, between)
+                    assert screen.front == editor, "inserted before the window was up"
                 # Never up, and an own window, which nothing waits for.
                 screen.front, since = taskbar, clock.now
                 assert told() and 0.3 <= clock.now - since < 0.4, clock.now - since
@@ -9247,6 +9257,7 @@ def _typing_on_windows_sends_characters():
     from listen_to_me import injector, unicode_input
     from listen_to_me.app import App
     from listen_to_me.injector import Injector
+    from listen_to_me.livetype import LiveTyper
 
     calls: list[list[tuple[int, int]]] = []
     accepts = [True]
@@ -9291,8 +9302,8 @@ def _typing_on_windows_sends_characters():
             calls.clear()
             assert Injector(cfg).type_plain(" " + text) == ""
             assert typed() == " " + text, typed()
-            accepts[0] = False  # the lock screen: logged, no exception into live typing
-            assert Injector(cfg).type_plain("lost") == ""
+            accepts[0] = False  # the lock screen: no exception into live typing, and no loss
+            assert Injector(cfg).type_plain(" kept") == " kept"
             with tempfile.TemporaryDirectory() as tmp, _quiet("app"):
                 app = _StoringApp(Path(tmp))
                 app.injector = Injector({**cfg, "clipboard_copy": "on_failure"})
@@ -9304,6 +9315,23 @@ def _typing_on_windows_sends_characters():
                      "prompt had the keyboard) — it is on the clipboard, press Ctrl+V.", True)
                 ], app.messages
                 assert app.clipboard == ["These words."], app.clipboard
+                # Live typing keeps its words for the next try, and what the end
+                # of the take cannot type either goes to the clipboard.
+                blocking = app.injector.type_plain_blocking
+                app.injector.type_plain_blocking = lambda owed: blocking(owed, timeout=0)
+                live = LiveTyper(app, 1, post_preview=False)
+                live.join, live.is_alive = lambda timeout=None: None, lambda: False
+                live.committed_text = live.pending = "Said before"
+                live._flush_pending()
+                assert live.pending == "Said before" and not live.typed_any
+                app.messages.clear()
+                app.clipboard.clear()
+                app.take("These words.", live)
+                assert app.messages == [
+                    ("Windows took no typing: the lock screen or a prompt had the keyboard — "
+                     "the transcript is on the clipboard, press Ctrl+V.", True)
+                ], app.messages
+                assert app.clipboard == ["Said before These words."], app.clipboard
                 # One character refused is a text that is there; the reason is
                 # read before the next call replaces it.
                 accepts[0], ctypes.get_last_error = True, lambda: error[0]

@@ -154,7 +154,15 @@ def _typist():
     return Controller().type
 
 
+# Why typing stopped, as a message to the user puts it.
+_MODIFIER_HELD = "A modifier key was held down"
+_REFUSED = "Windows took no typing: the lock screen or a prompt had the keyboard"
+
+
 class Injector:
+    # What made type_plain() stop short the last time.
+    blocked_by = _MODIFIER_HELD
+
     def __init__(self, cfg: Config):
         self.cfg = cfg
 
@@ -294,33 +302,38 @@ class Injector:
         typed = sanitize_typed_text(text) + suffix
         if typed and _typist()(typed) == len(typed):
             # Windows refused every character (off Windows nothing is counted).
-            raise RuntimeError(
-                "Windows took no typing: the lock screen or a prompt had the keyboard"
-            )
+            raise RuntimeError(_REFUSED)
 
     def type_plain(self, text: str) -> str:
         """Type already-sanitized plain text word by word, re-checking the
         physical modifier state between words. Stops as soon as a modifier is
-        held and returns the untyped remainder ("" when everything went out) —
-        the caller retries later. This is the only insertion path live typing
-        uses: no clipboard, no chords, only printable characters.
+        held, or Windows takes no typing, and returns the untyped remainder (""
+        when everything went out) — the caller retries later, and `blocked_by`
+        says what it was. This is the only insertion path live typing uses: no
+        clipboard, no chords, only printable characters.
         """
         if not text:
             return ""
-        type_text = _typist()
+        type_text = None  # not before the first word: the caller may be polling
         words = text.split(" ")
         for i, word in enumerate(words):
             if modifiers_down():
                 rest = " ".join(words[i:])
                 log.info("typing paused (%d chars pending) — modifier key held", len(rest))
+                self.blocked_by = _MODIFIER_HELD
                 return rest
-            type_text(word + (" " if i < len(words) - 1 else ""))
+            type_text = type_text or _typist()
+            chunk = word + (" " if i < len(words) - 1 else "")
+            if chunk and type_text(chunk) == len(chunk):
+                self.blocked_by = _REFUSED  # logged with the error code there
+                return " ".join(words[i:])
         return ""
 
     def type_plain_blocking(self, text: str, timeout: float = 10.0) -> str:
-        """type_plain(), but wait for held modifiers to be released — used for
-        the final flush after a recording, where the user may still hold the
-        stop-hotkey chord for a moment. Gives up after `timeout` seconds and
+        """type_plain(), but wait for held modifiers to be released, or for a
+        prompt to give the keyboard back — used for the final flush after a
+        recording, where the user may still hold the stop-hotkey chord for a
+        moment. Gives up after `timeout` seconds and
         returns the untyped remainder: typing despite a held modifier could
         fire shortcuts in whatever has focus by then (a modifier held that
         long means the user is doing something else entirely), so the caller
@@ -334,7 +347,7 @@ class Injector:
                 return ""
             if time.monotonic() >= deadline:
                 log.warning(
-                    "modifier still held after %.0fs — %d chars left untyped", timeout, len(rest)
+                    "%d chars left untyped after %.0fs — %s", len(rest), timeout, self.blocked_by
                 )
                 return rest
             time.sleep(0.05)

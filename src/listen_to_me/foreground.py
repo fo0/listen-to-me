@@ -210,9 +210,13 @@ def give_back(user32) -> bool:
 
 
 @_guarded("")
-def _shell_in_front(user32) -> str:
+def _shell_in_front(user32) -> str | None:
+    """The taskbar or the desktop as a message names it, "" when neither is in
+    front, and None when no window is: the front is just being handed on."""
     window = user32.GetForegroundWindow()
-    name = _class_name(user32, window) if window else ""
+    if not window:
+        return None
+    name = _class_name(user32, window)
     if name not in _TASKBAR and name not in _DESKTOP:
         return ""
     # A file being renamed on the desktop, or a toolbar with an address field.
@@ -238,6 +242,6 @@ def textless_front(app, patience: float = 0.0) -> str:
         if getattr(app, "own_window_focused", False):
             return APP_NAME
         front = _shell_in_front()
-        if not front or time.monotonic() >= deadline:
-            return front
+        if front == "" or time.monotonic() >= deadline:
+            return front or ""
         time.sleep(_PASSING_POLL_S)
