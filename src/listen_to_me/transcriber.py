@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 
+from . import netutil
 from .audio import SAMPLE_RATE
 from .cpuinfo import resolve_cpu_threads
 from .hallucination import segment_drop_reason, strip_foreign_runs
@@ -363,6 +364,8 @@ class Transcriber:
                     f"Downloading Whisper model '{model_name}' — "
                     "one-time setup, this can take a few minutes."
                 )
+        if not cached:
+            netutil.bound_hub_requests()
         from faster_whisper import WhisperModel
 
         extra = {} if threads is None else {"cpu_threads": threads}

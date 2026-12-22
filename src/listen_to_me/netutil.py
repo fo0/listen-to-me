@@ -19,22 +19,36 @@ checks that do not depend on the certificate — the HTTPS/GitHub host allowlist
 and the size/sha256 verification — logs every unverified request, and the
 Settings confirmation says so before the download starts.
 
+The same client factory is where a model download gets its timeouts, switch on
+or off: see :func:`bound_hub_requests`.
+
 Qt-free, and ``urllib3``/``huggingface_hub``/``httpx(2)`` are only imported once
-the switch is actually enabled, so ``--version`` and the headless smoke test
-stay fast.
+the switch is actually enabled or a model has to be downloaded, so ``--version``
+and the headless smoke test stay fast.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 
 log = logging.getLogger(__name__)
+
+# Seconds a Hugging Face server (or the proxy in front of it) may stay silent
+# before a request is given up: the hub's own limit for its file requests
+# (HF_HUB_DOWNLOAD_TIMEOUT), which its metadata requests lack.
+_HUB_TIMEOUT_S = 10.0
 
 _insecure = False
 # Whether the huggingface_hub client factory currently matches _insecure. A
 # failed reconfiguration leaves it False so the next apply_insecure_ssl call
 # (every settings save) retries instead of no-opping until restart.
 _hub_synced = True
+# Whether a client factory of this module — the one with the timeouts — is
+# installed in huggingface_hub, and the lock around installing one: downloads
+# start on worker threads, the switch is applied on the main thread.
+_hub_bounded = False
+_hub_lock = threading.Lock()
 
 
 def verify() -> bool:
@@ -118,7 +132,8 @@ def apply_insecure_ssl(enabled: bool) -> None:
         except Exception:
             log.debug("could not silence urllib3 InsecureRequestWarning", exc_info=True)
     try:
-        _configure_huggingface(enabled)
+        with _hub_lock:
+            _configure_huggingface(enabled)
     except ImportError:
         # huggingface_hub not installed (stripped dev/CI environment): the
         # requests call sites still honour the switch; nothing to reconfigure.
@@ -152,9 +167,35 @@ def apply_insecure_ssl(enabled: bool) -> None:
         log.info("insecure_ssl disabled — TLS certificate verification restored")
 
 
+def bound_hub_requests() -> None:
+    """Give up on a Hugging Face server that accepts the connection and never
+    answers. Called by every backend right before it downloads a model.
+
+    huggingface_hub sends its metadata requests with no timeout at all, and a
+    proxy, captive portal or stalled hub then holds the model load — with it
+    the running take, and every later one — forever. The limit is on silence
+    (connect, each read, each write), never on how long a download takes.
+
+    Out of reach: the file transfers hf-xet does in its own Rust HTTP stack.
+
+    Not done at startup, because it imports huggingface_hub. Never raises: a
+    client that cannot be built costs the timeout, not the download.
+    """
+    try:
+        with _hub_lock:
+            if not _hub_bounded:
+                _configure_huggingface(_insecure)
+    except ImportError:
+        log.debug("huggingface_hub not available — no download timeouts to set")
+    except Exception:
+        log.exception("could not set the timeouts of model downloads")
+
+
 def _configure_huggingface(enabled: bool) -> None:
-    """Route huggingface_hub (the model downloads of both backends) through
-    clients without certificate verification — or back to its default.
+    """Route huggingface_hub (the model downloads of all backends) through
+    this module's clients, with certificate verification off (`enabled`) or on.
+    Both have the timeouts of :func:`bound_hub_requests`. Caller holds
+    _hub_lock.
 
     huggingface_hub >= 1.0 is httpx-based (``httpx2`` since 2.0) and
     configured via ``set_client_factory``; older versions are requests-based
@@ -162,29 +203,25 @@ def _configure_huggingface(enabled: bool) -> None:
     internally, so a toggle takes effect immediately. Raises ImportError only
     when huggingface_hub is not installed at all.
     """
+    global _hub_bounded
     try:
         from huggingface_hub import set_client_factory  # >= 1.0 (httpx/httpx2)
     except ImportError:
         _configure_huggingface_legacy(enabled)
+        _hub_bounded = True
         return
-    if enabled:
-        # Built once now, not first when the hub calls the factory: a client
-        # that cannot be built then fails this settings save (logged,
-        # downloads keep verifying) instead of every later model download
-        # (#312). RuntimeError, because apply_insecure_ssl reads an
-        # ImportError as "huggingface_hub not installed".
-        try:
-            _insecure_hub_client().close()
-        except ImportError as exc:
-            raise RuntimeError(f"no HTTP client package for huggingface_hub: {exc}") from exc
-        set_client_factory(_insecure_hub_client)
-        return
+    factory = _insecure_hub_client if enabled else _default_hub_client
+    # Built once now, not first when the hub calls the factory: a client
+    # that cannot be built then fails this call (logged, the hub keeps the
+    # factory it has) instead of every later model download (#312).
+    # RuntimeError, because the callers read an ImportError as
+    # "huggingface_hub not installed".
     try:
-        from huggingface_hub.utils._http import default_client_factory
-    except ImportError:  # private location moved — use an equivalent client
-        set_client_factory(_default_hub_client)
-    else:
-        set_client_factory(default_client_factory)
+        factory().close()
+    except ImportError as exc:
+        raise RuntimeError(f"no HTTP client package for huggingface_hub: {exc}") from exc
+    set_client_factory(factory)
+    _hub_bounded = True
 
 
 def _insecure_hub_client():
@@ -193,8 +230,7 @@ def _insecure_hub_client():
 
 
 def _default_hub_client():
-    """Client factory for huggingface_hub >= 1.0: default-equivalent client,
-    used to restore verification when the hub's own factory can't be found."""
+    """Client factory for huggingface_hub >= 1.0: verification on."""
     return _build_hub_client(verify=True)
 
 
@@ -225,29 +261,41 @@ def _hub_http_module():
 
 
 def _build_hub_client(verify: bool):
-    """A client mirroring huggingface_hub's default factory (redirects on, no
-    timeout, the hub's request event hook when importable) with an explicit
-    ``verify`` — httpx pins the TLS settings at client creation, so toggling
-    always needs a fresh client."""
+    """A client mirroring huggingface_hub's default factory (redirects on, the
+    hub's request event hook when importable) with an explicit ``verify`` —
+    httpx pins the TLS settings at client creation, so toggling always needs a
+    fresh client — and _bound_hub_request for the timeouts."""
     http = _hub_http_module()
-    kwargs: dict = {"verify": verify, "follow_redirects": True, "timeout": None}
+    hooks = [_bound_hub_request]
     try:
         from huggingface_hub.utils._http import hf_request_event_hook
 
-        kwargs["event_hooks"] = {"request": [hf_request_event_hook]}
+        hooks.append(hf_request_event_hook)
     except ImportError:
         pass
-    return http.Client(**kwargs)
+    return http.Client(
+        verify=verify, follow_redirects=True, timeout=None, event_hooks={"request": hooks}
+    )
+
+
+def _bound_hub_request(request) -> None:
+    """httpx request hook: _HUB_TIMEOUT_S wherever `request` has no timeout.
+
+    A hook, because the client's own ``timeout=`` cannot do it: the hub's
+    metadata calls pass an explicit ``timeout=None``, which overrides it. A
+    limit the hub did set (its file requests) stays as it is."""
+    timeout = dict(request.extensions.get("timeout") or {})
+    for phase in ("connect", "read", "write"):
+        if timeout.get(phase) is None:
+            timeout[phase] = _HUB_TIMEOUT_S
+    request.extensions = {**request.extensions, "timeout": timeout}
 
 
 def _configure_huggingface_legacy(enabled: bool) -> None:
     """huggingface_hub < 1.0 (requests-based): configure_http_backend."""
     from huggingface_hub import configure_http_backend
 
-    if enabled:
-        configure_http_backend(backend_factory=_insecure_session)
-    else:
-        configure_http_backend()  # restore the default session factory
+    configure_http_backend(backend_factory=_insecure_session if enabled else _default_session)
 
 
 def _insecure_session():
@@ -256,4 +304,28 @@ def _insecure_session():
 
     session = requests.Session()
     session.verify = False
+    return _bounded_session(session)
+
+
+def _default_session():
+    """Session factory for huggingface_hub < 1.0: verification on — the hub's
+    own session where its factory can be found."""
+    try:
+        from huggingface_hub.utils._http import _default_backend_factory as factory
+    except ImportError:  # private location moved
+        from requests import Session as factory
+    return _bounded_session(factory())
+
+
+def _bounded_session(session):
+    """`session` with _HUB_TIMEOUT_S on every request sent without a timeout —
+    what _bound_hub_request does for the httpx-based hub."""
+    send = session.send
+
+    def bounded(request, **kwargs):
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = _HUB_TIMEOUT_S  # connect and each read
+        return send(request, **kwargs)
+
+    session.send = bounded
     return session

@@ -20,6 +20,7 @@ import math
 import os
 import threading
 
+from . import netutil
 from .audio import SAMPLE_RATE
 from .hallucination import strip_foreign_runs
 from .openvino_decode import (
@@ -173,6 +174,8 @@ class OpenVinoTranscriber:
             raise RuntimeError(_INSTALL_HINT) from exc
 
         cached = _model_is_cached(repo, model_dir)
+        if not cached:
+            netutil.bound_hub_requests()
         # Only custom ids can carry the wrong format — the mapped presets are
         # known OpenVINO repos — and only the first (downloading) load pays for
         # the remote listing; "cached" only proves the files were downloaded

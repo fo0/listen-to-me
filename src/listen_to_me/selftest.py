@@ -8839,12 +8839,13 @@ def _insecure_ssl_switch():
 def _insecure_ssl_hub_httpx():
     """netutil drives huggingface_hub >= 1.0 (httpx-based) through
     set_client_factory: enabling installs the insecure client factory,
-    disabling restores the hub's own default factory. The hub is faked at the
-    module boundary — the real package is absent in the light CI env, and the
-    v0.x code path silently doing nothing on v1.x is exactly the bug this
-    guards against. The client package is whichever one the hub's own module
-    binds — httpx on 1.x, httpx2 on 2.x, httpx2 first should both be bound —
-    and enabling builds one client up front, with verification off (#312)."""
+    disabling the verifying one, which keeps the timeouts the hub's own default
+    factory lacks (#534). The hub is faked at the module boundary — the real
+    package is absent in the light CI env, and the v0.x code path silently
+    doing nothing on v1.x is exactly the bug this guards against. The client
+    package is whichever one the hub's own module binds — httpx on 1.x, httpx2
+    on 2.x, httpx2 first should both be bound —
+    and each switch builds one client up front (#312)."""
     import types
 
     from listen_to_me import netutil
@@ -8865,7 +8866,7 @@ def _insecure_ssl_hub_httpx():
         return module
 
     def default_client_factory():
-        raise AssertionError("factory is only installed, never called here")
+        raise AssertionError("the hub's own factory has no timeouts")
 
     names = ("huggingface_hub", "huggingface_hub.utils", "huggingface_hub.utils._http")
     saved = {name: sys.modules.get(name) for name in names}
@@ -8887,11 +8888,101 @@ def _insecure_ssl_hub_httpx():
             assert netutil._hub_http_module() is getattr(hub_http, expected), bound
             netutil.apply_insecure_ssl(True)
             netutil.apply_insecure_ssl(False)
-            assert calls == [netutil._insecure_hub_client, default_client_factory], bound
-            assert built == [(expected, False)], (bound, built)
+            assert calls == [netutil._insecure_hub_client, netutil._default_hub_client], bound
+            assert built == [(expected, False), (expected, True)], (bound, built)
+            # With the switch off from the start, the first download installs it.
+            netutil._hub_bounded = False
+            netutil.bound_hub_requests()
+            netutil.bound_hub_requests()
+            assert calls[2:] == [netutil._default_hub_client], bound
     finally:
         netutil.apply_insecure_ssl(False)
         for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+def _hub_requests_time_out():
+    """A Hugging Face server that accepts the connection and never answers must
+    not hold the app in "processing" (#534): the hub's metadata request passes
+    an explicit ``timeout=None``, so the limit is filled in per request — by
+    the httpx hook, or around ``send`` on the requests-based hub — and only
+    where the hub set none itself. Every backend asks for it before the first
+    network call of a load that is not cached, and never for a cached one."""
+    from types import ModuleType, SimpleNamespace
+
+    from listen_to_me import (
+        netutil,
+        transcriber,
+        transcriber_openvino,
+        transcriber_parakeet,
+    )
+    from listen_to_me.config import DEFAULTS
+
+    limit = netutil._HUB_TIMEOUT_S
+    assert 0 < limit <= 30
+    request = SimpleNamespace(
+        extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool")), "sni": "x"}
+    )
+    netutil._bound_hub_request(request)
+    # Silence is limited; waiting for a free connection of the pool is not.
+    assert request.extensions == {
+        "timeout": {"connect": limit, "read": limit, "write": limit, "pool": None},
+        "sni": "x",
+    }, request.extensions
+    own = {"connect": 3, "read": 3, "write": 3, "pool": 3}
+    request = SimpleNamespace(extensions={"timeout": own})
+    netutil._bound_hub_request(request)
+    assert request.extensions == {"timeout": own}  # the hub's own limit stays
+
+    sent: list = []
+    session = netutil._bounded_session(
+        SimpleNamespace(send=lambda request, **kwargs: sent.append(kwargs["timeout"]))
+    )
+    session.send("r", timeout=None, stream=True)
+    session.send("r", timeout=3)
+    assert sent == [limit, 3], sent
+
+    class _Reached(Exception):
+        pass
+
+    def reached():
+        raise _Reached
+
+    # The optional packages, so the loads get as far as the download.
+    fakes = {name: ModuleType(name) for name in ("openvino_genai", "onnx_asr", "faster_whisper")}
+    saved_modules = {name: sys.modules.get(name) for name in fakes}
+    saved_bound = netutil.bound_hub_requests
+    backends = (
+        (transcriber, transcriber.Transcriber),
+        (transcriber_openvino, transcriber_openvino.OpenVinoTranscriber),
+        (transcriber_parakeet, transcriber_parakeet.ParakeetTranscriber),
+    )
+    saved_probes = [module._model_is_cached for module, _cls in backends]
+    empty = tempfile.TemporaryDirectory()
+    try:
+        sys.modules.update(fakes)
+        netutil.bound_hub_requests = reached
+        for module, cls in backends:
+            for cached in (False, True):
+                module._model_is_cached = lambda *_args, answer=cached: answer
+                try:
+                    # Cached, the load goes on and dies on the empty fake package.
+                    cls(dict(DEFAULTS, model_dir=empty.name)).ensure_loaded()
+                except _Reached:
+                    assert not cached, f"{cls.__name__}: cached, no hub client needed"
+                except Exception as exc:
+                    assert cached, f"{cls.__name__} downloads without a timeout: {exc!r}"
+                else:
+                    raise AssertionError(cls.__name__)
+    finally:
+        empty.cleanup()
+        netutil.bound_hub_requests = saved_bound
+        for (module, _cls), probe in zip(backends, saved_probes, strict=True):
+            module._model_is_cached = probe
+        for name, module in saved_modules.items():
             if module is None:
                 sys.modules.pop(name, None)
             else:
@@ -23235,6 +23326,7 @@ _LIGHT_CHECKS = [
     ("updater follows the insecure-SSL switch", _updater_follows_insecure_ssl_switch),
     ("insecure SSL switch", _insecure_ssl_switch),
     ("insecure SSL huggingface httpx API", _insecure_ssl_hub_httpx),
+    ("model download requests time out", _hub_requests_time_out),
     ("std stream stub (windowed build)", _std_stream_stub),
     ("download progress logic", _download_progress_logic),
     ("transcriber cache probe", _transcriber_cache_probe),
@@ -23359,7 +23451,12 @@ def _insecure_hub_client_builds():
     own factory builds (catches kwargs drift and an httpx/httpx2 mismatch at
     release time). Skipped by version only — hub < 1.0 is requests-based — and
     said so; an ImportError past that point fails the check: skipping on a
-    missing ``httpx`` is how #312 got through, and hub 2.x installs none."""
+    missing ``httpx`` is how #312 got through, and hub 2.x installs none.
+    Both also give up on a server that never answers (#534), asked the way the
+    hub's metadata calls ask: with an explicit ``timeout=None``."""
+    import socket
+    import threading
+
     try:
         import huggingface_hub
     except ImportError:
@@ -23372,7 +23469,15 @@ def _insecure_hub_client_builds():
     from listen_to_me import netutil
 
     reference = default_client_factory()
+    limit = netutil._HUB_TIMEOUT_S
+    silent = socket.create_server(("127.0.0.1", 0))  # accepts, never answers
+    # Without the timeout the request ends here — as a reset, not a timeout.
+    watchdog = threading.Timer(10.0, silent.close)
+    watchdog.daemon = True
+    port = silent.getsockname()[1]
     try:
+        watchdog.start()
+        netutil._HUB_TIMEOUT_S = 0.3
         for verify in (False, True):
             client = netutil._build_hub_client(verify=verify)
             try:
@@ -23380,9 +23485,18 @@ def _insecure_hub_client_builds():
                     f"{type(client).__module__}.{type(client).__name__} is not the hub's "
                     f"{type(reference).__module__}.{type(reference).__name__}"
                 )
+                try:
+                    client.get(f"http://127.0.0.1:{port}/", timeout=None)
+                except netutil._hub_http_module().TimeoutException:
+                    pass
+                else:
+                    raise AssertionError("a silent server answered")
             finally:
                 client.close()
     finally:
+        netutil._HUB_TIMEOUT_S = limit
+        watchdog.cancel()
+        silent.close()
         reference.close()
 
 

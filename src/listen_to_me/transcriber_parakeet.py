@@ -28,6 +28,7 @@ import logging
 import os
 import threading
 
+from . import netutil
 from .audio import SAMPLE_RATE
 from .parakeet_models import (
     MODELS,
@@ -239,6 +240,8 @@ class ParakeetTranscriber:
             raise RuntimeError(_INSTALL_HINT) from exc
 
         cached = _model_is_cached(spec, quantization, model_dir)
+        if not cached:
+            netutil.bound_hub_requests()
         if notify is not None:
             if cached:
                 notify(f"Loading the Parakeet model '{spec.title}'…")
