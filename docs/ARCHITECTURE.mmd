@@ -48,6 +48,7 @@ flowchart TD
         Assistant("Assistant — LLM post-process (one profile per source)"):::backend
         Injector("Injector — paste/type at cursor"):::backend
         LiveType("LiveTyper — live typing while recording"):::backend
+        Foreground("foreground — window in front, given back after the tray menu"):::backend
         Mute("MuteIntegrations — mute other apps"):::backend
         Diag("DiagnosticsEngine — settings self-tests"):::backend
         Progress("DownloadWatcher — model download byte progress"):::backend
@@ -166,6 +167,8 @@ flowchart TD
     Diag -->|"snapshot transcriber"| TranscriberPK
 
     Injector -->|"insert at cursor"| OS
+    App -->|"which window is in front"| Foreground
+    Tray -->|"give the front back"| Foreground
     Mute -->|"synthesize mute keybind"| OS
     Transcriber -->|"first-use download"| HF
     TranscriberOV -->|"first-use download (OpenVINO IR)"| HF
@@ -229,6 +232,7 @@ flowchart TD
     click Assistant "src/listen_to_me/assistant.py"
     click Injector "src/listen_to_me/injector.py"
     click LiveType "src/listen_to_me/livetype.py"
+    click Foreground "src/listen_to_me/foreground.py"
     click Mute "src/listen_to_me/integrations.py"
     click History "src/listen_to_me/history.py"
     click FailedTakes "src/listen_to_me/failed_takes.py"

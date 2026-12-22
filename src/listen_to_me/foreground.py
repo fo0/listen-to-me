@@ -1,0 +1,191 @@
+"""Which window is in front, and handing the front back to the one the user
+worked in.
+
+Two things in front take no transcript: one of the app's own windows, unless a
+text field in it has the focus (`App.own_window_focused`), and on Windows the
+taskbar or the desktop. A paste there goes nowhere, and nobody is told — which
+is what became of every take stopped from the tray menu (#534): the click on
+the icon puts the taskbar in front, and Windows leaves it there when the menu
+closes. So the app notes which window is in front ten times a second (`App._poll`),
+the menu's take entries give that one the front back, and where that fails
+`textless_front` says who has it, for the caller to use the clipboard instead.
+
+By the time the menu opens it is too late to look: the click that opens it has
+already moved the front. Qt-free, stdlib only. Off Windows nothing is asked:
+no window manager there hands the focus to its panel for a menu.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import functools
+import logging
+import sys
+
+from . import APP_NAME
+
+log = logging.getLogger(__name__)
+
+# Window classes of the taskbar — of the first and of any further monitor — and
+# of the flyout behind its arrow with the icons that do not fit (Windows 10, 11).
+_TASKBAR = frozenset(
+    {
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+    }
+)
+# …and of the desktop: which of the two is in front depends on the wallpaper.
+_DESKTOP = frozenset({"Progman", "WorkerW"})
+
+# The window the user worked in and its process, or None. The process because
+# Windows gives the number of a closed window to a new one.
+# Qt main thread only.
+_worked_in: tuple[int, int] | None = None
+
+_failure_logged = False
+
+
+class _Rect(ctypes.Structure):
+    """RECT (windef.h)."""
+
+    _fields_ = [(side, ctypes.c_int32) for side in ("left", "top", "right", "bottom")]
+
+
+class _GuiThreadInfo(ctypes.Structure):
+    """GUITHREADINFO (winuser.h)."""
+
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("hwndActive", ctypes.c_void_p),
+        ("hwndFocus", ctypes.c_void_p),
+        ("hwndCapture", ctypes.c_void_p),
+        ("hwndMenuOwner", ctypes.c_void_p),
+        ("hwndMoveSize", ctypes.c_void_p),
+        ("hwndCaret", ctypes.c_void_p),
+        ("rcCaret", _Rect),
+    ]
+
+
+@functools.lru_cache(maxsize=1)
+def _user32():
+    user32 = ctypes.WinDLL("user32")
+    hwnd, dword, flag = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
+    for name, restype, *argtypes in (
+        ("GetForegroundWindow", hwnd),
+        ("SetForegroundWindow", flag, hwnd),
+        ("IsWindowVisible", flag, hwnd),
+        ("IsIconic", flag, hwnd),
+        ("GetClassNameW", flag, hwnd, ctypes.c_wchar_p, flag),
+        ("GetWindowThreadProcessId", dword, hwnd, ctypes.c_void_p),
+        ("GetGUIThreadInfo", flag, dword, ctypes.c_void_p),
+    ):
+        function = getattr(user32, name)
+        function.restype, function.argtypes = restype, argtypes
+    return user32
+
+
+def _guarded(fallback):
+    """Answer `fallback` off Windows and when a call fails — logged once, for
+    `remember` runs all the time."""
+
+    def wrap(function):
+        @functools.wraps(function)
+        def guarded():
+            global _failure_logged
+            if sys.platform != "win32":
+                return fallback
+            try:
+                return function(_user32())
+            except Exception:
+                if not _failure_logged:
+                    _failure_logged = True
+                    log.warning("could not ask Windows for the window in front", exc_info=True)
+                return fallback
+
+        return guarded
+
+    return wrap
+
+
+def _class_name(user32, window) -> str:
+    name = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(window, name, len(name))
+    return name.value
+
+
+def _process(user32, window) -> int:
+    """The process `window` belongs to, 0 when there is no such window."""
+    pid = ctypes.c_uint32()
+    user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+    return pid.value
+
+
+@_guarded(None)
+def remember(user32) -> None:
+    """Note the window in front as the one the user works in. Not to be called
+    while a menu of the app is open: that is not where anybody works.
+
+    The taskbar is passed over, it is the way to the tray menu. The desktop is
+    not: whoever clicked on it has left the window before, and text that turns
+    up there would be a surprise."""
+    global _worked_in
+    window = user32.GetForegroundWindow()
+    if not window or not user32.IsWindowVisible(window):
+        return
+    name = _class_name(user32, window)
+    if name in _TASKBAR:
+        return
+    _worked_in = None if name in _DESKTOP else (window, _process(user32, window))
+
+
+@_guarded(False)
+def give_back(user32) -> bool:
+    """Put the window the user worked in back in front; whether Windows agreed.
+
+    Only from the click that chose a menu entry: Windows lets a process move
+    the front as long as the last input went to it. A window that has been
+    closed or minimized meanwhile stays as it is."""
+    if _worked_in is None:
+        return False
+    window, process = _worked_in
+    if (
+        _process(user32, window) != process
+        or not user32.IsWindowVisible(window)
+        or user32.IsIconic(window)
+    ):
+        log.info("the window in front before the tray menu is gone — the taskbar keeps the focus")
+        return False
+    if user32.SetForegroundWindow(window):
+        return True
+    log.info("Windows did not put the window before the tray menu back in front")
+    return False
+
+
+@_guarded("")
+def _shell_in_front(user32) -> str:
+    window = user32.GetForegroundWindow()
+    name = _class_name(user32, window) if window else ""
+    if name not in _TASKBAR and name not in _DESKTOP:
+        return ""
+    # A file being renamed on the desktop, or a toolbar with an address field.
+    info = _GuiThreadInfo(cbSize=ctypes.sizeof(_GuiThreadInfo))
+    thread = user32.GetWindowThreadProcessId(window, None)
+    if (
+        user32.GetGUIThreadInfo(thread, ctypes.byref(info))
+        and info.hwndFocus
+        and _class_name(user32, info.hwndFocus) == "Edit"
+    ):
+        return ""
+    return "The taskbar" if name in _TASKBAR else "The desktop"
+
+
+def textless_front(app) -> str:
+    """Who has the focus where text inserted now would be lost, as a message
+    names it; "" when there is nothing to say against inserting. Any thread.
+    getattr for the self-test's stubs."""
+    if getattr(app, "own_window_focused", False):
+        return APP_NAME
+    return _shell_in_front()

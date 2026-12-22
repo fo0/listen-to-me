@@ -32,6 +32,7 @@ from . import (
     autostart,
     device_picks,
     device_scan,
+    foreground,
     netutil,
     portaudio,
     singleinstance,
@@ -96,6 +97,7 @@ from .failed_takes_text import (
     UNWRITTEN_KEPT_NOTE,
 )
 from .fillers import EMPTY_TRANSCRIPT, is_filler
+from .foreground import textless_front
 from .hallucination import implausible_reason
 from .history import TranscriptHistory, start_prune
 from .hotkeys import Hotkeys
@@ -958,9 +960,13 @@ def withheld_message(kept: bool, *, done: bool, history_enabled: bool = True) ->
     return "Transcript not inserted, as requested — the history is off, so it was discarded."
 
 
-def _own_window_focused(app) -> bool:
-    """`App.own_window_focused`; getattr for the self-test's stubs."""
-    return getattr(app, "own_window_focused", False)
+def _note_foreground() -> None:
+    """Remember the window the user works in, for the tray menu to give the
+    front back to (`foreground`) — a menu or an open list of the app is not one."""
+    from PySide6.QtWidgets import QApplication
+
+    if QApplication.activePopupWidget() is None:
+        foreground.remember()
 
 
 def uninserted_text_place(app, text: str, kept: bool) -> str:
@@ -1568,9 +1574,11 @@ class App:
     # ------------------------------------------------------------- events
 
     def _poll(self) -> None:
-        # Invoked every 100 ms by the QTimer, which re-arms itself. What is
-        # still queued behind a quit is dropped: a hotkey press there would
-        # start a take in an app that is already torn down. getattr: stubs.
+        # Invoked every 100 ms by the QTimer, which re-arms itself.
+        if sys.platform == "win32":
+            _note_foreground()
+        # What is still queued behind a quit is dropped: a hotkey press there
+        # would start a take in an app that is already torn down. getattr: stubs.
         try:
             while not getattr(self, "_quitting", False):
                 kind, payload = self.events.get_nowait()
@@ -2695,22 +2703,22 @@ class App:
                 owed = ((" " if typed_any else "") + rest if rest else "") + tail
                 leftover = ""
                 # As in _insert_transcript: a take stopped on the Home page.
-                own = _own_window_focused(self)
+                front = textless_front(self)
                 if owed:
-                    leftover = owed if own else self.injector.type_plain_blocking(owed)
+                    leftover = owed if front else self.injector.type_plain_blocking(owed)
                     if tail:
                         # A space that could not go out is nothing to recover.
                         leftover = leftover.rstrip()
                 if leftover:
                     # Only the untyped remainder goes to the clipboard: pasting
                     # the whole transcript would duplicate what was typed.
-                    why = f"{APP_NAME} has the focus" if own else "A modifier key was held down"
+                    why = f"{front} has the focus" if front else "A modifier key was held down"
                     # Whether any of it is at the cursor: from the take, or
                     # just now, before the modifier was held down.
                     some = typed_any or len(leftover) < len(owed.rstrip())
                     if self._copy_for_recovery(leftover):
                         part = "the rest of " if some else ""
-                        paste = "press Ctrl+V where you want it" if own else "press Ctrl+V"
+                        paste = "press Ctrl+V where you want it" if front else "press Ctrl+V"
                         self.notify(
                             f"{why} — {part}the transcript is on the clipboard, {paste}.",
                             force=True,
@@ -2810,21 +2818,23 @@ class App:
         (forced) message and returns instead of also confirming the copy.
 
         With one of the app's own windows in front — a take stopped with the
-        Home page's button — the target window is not known, so the text goes
-        to the clipboard. Decided now, not when the take was stopped: whoever
-        changed to the target meanwhile gets the insertion.
+        Home page's button — or the Windows taskbar, the target window is not
+        known, so the text goes to the clipboard. Decided now, not when the
+        take was stopped: whoever changed to the target meanwhile gets the
+        insertion.
         """
         # What `_process` just noted about this very transcript.
         kept = not getattr(self, "last_transcript_unstored", False)
-        if _own_window_focused(self):
-            log.info("transcript not inserted — the app's own window has the focus")
+        front = textless_front(self)
+        if front:
+            log.info("transcript not inserted — %s has the focus", front)
             where = (
                 "it is on the clipboard, press Ctrl+V where you want it."
                 if self._copy_for_recovery(text)
                 else uninserted_text_place(self, text, kept)
             )
             self.notify(
-                f"{APP_NAME} has the focus, so the text was not inserted — {where}", force=True
+                f"{front} has the focus, so the text was not inserted — {where}", force=True
             )
             self._beep("fail")
             return

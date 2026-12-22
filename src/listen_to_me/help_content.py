@@ -528,7 +528,8 @@ method set in <b>Settings → General → Insert text by</b>.</p>
 <li><b>Recorded from the Home page?</b> While this app itself is in front, there is
 no field to insert into: the text goes to the clipboard and a notification says
 so. Change to the target window while it is transcribed, or press
-<b>Ctrl+V</b> there.</li>
+<b>Ctrl+V</b> there. The same happens while the Windows taskbar or desktop has
+the focus.</li>
 <li>Some apps block programmatic paste. Switch <b>Insert text by</b> from
 <b>Paste via clipboard</b> to <b>Simulate typing</b>.</li>
 <li><b>Spacing &amp; punctuation helpers:</b> under the same section you can

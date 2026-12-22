@@ -9,7 +9,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import APP_NAME, REPO_URL, device_picks
+from . import APP_NAME, REPO_URL, device_picks, foreground
 from .assistant import profile as assistant_profile
 from .choices import (
     LANGUAGES,
@@ -434,7 +434,7 @@ class Tray:
 
         self._act_toggle = QAction("Start recording", menu)
         self._act_toggle.setToolTip("Start a microphone recording.")
-        self._act_toggle.triggered.connect(lambda: app.post("toggle"))
+        self._act_toggle.triggered.connect(lambda: self._post_take_event("toggle"))
         menu.addAction(self._act_toggle)
 
         # The second recording source (#191): what the computer plays — a call,
@@ -456,11 +456,13 @@ class Tray:
             "the microphone, through the device chosen under Settings → Audio "
             "(automatic by default). No hotkey needed for this entry."
         )
-        self._act_system.triggered.connect(lambda: app.post("toggle", SOURCE_SYSTEM))
+        self._act_system.triggered.connect(
+            lambda: self._post_take_event("toggle", SOURCE_SYSTEM)
+        )
         menu.addAction(self._act_system)
 
         self._act_cancel = QAction(_CANCEL_LABEL, menu)
-        self._act_cancel.triggered.connect(lambda: app.post("cancel"))
+        self._act_cancel.triggered.connect(lambda: self._post_take_event("cancel"))
         self._act_cancel.setVisible(False)
         menu.addAction(self._act_cancel)
 
@@ -681,6 +683,14 @@ class Tray:
             self._retry_timer = QTimer()
             self._retry_timer.timeout.connect(self._retry_show)
             self._retry_timer.start(_RETRY_MS)
+
+    def _post_take_event(self, *event) -> None:
+        """Start or end a take from the menu, with the window the user works in
+        back in front: the click on the icon left the taskbar there, where the
+        transcript of a "Stop recording (insert text)" got lost (#534). Now and
+        not once the event is handled — Windows allows it for the click only."""
+        foreground.give_back()
+        self.app.post(*event)
 
     def _fill_recent_menu(self) -> None:
         """(Re-)build the "Recent transcripts" submenu from the history file.

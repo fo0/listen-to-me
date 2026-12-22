@@ -4987,6 +4987,29 @@ def _take_app(folder: Path, **config):
 
 
 @contextlib.contextmanager
+def _win32(**dlls):
+    """As on Windows, with stand-ins for its DLLs, by name."""
+    import ctypes
+
+    missing = object()
+    fakes = {"WinDLL": lambda name, **_kwargs: dlls[name], "get_last_error": lambda: 5}
+    platform = sys.platform
+    before = {name: getattr(ctypes, name, missing) for name in fakes}
+    try:
+        for name, fake in fakes.items():
+            setattr(ctypes, name, fake)
+        sys.platform = "win32"
+        yield
+    finally:
+        sys.platform = platform
+        for name, real in before.items():
+            if real is missing:
+                delattr(ctypes, name)
+            else:
+                setattr(ctypes, name, real)
+
+
+@contextlib.contextmanager
 def _quiet(*modules):
     """Without the log lines of a failure a check provokes on purpose."""
     import logging
@@ -8856,6 +8879,161 @@ def _own_window_gets_no_transcript():
             for widget in (window, bare, tray_icon):
                 widget.deleteLater()
             qapp.processEvents()
+
+
+def _tray_menu_gives_the_front_back():
+    """A take started or stopped from the tray menu puts its text into the
+    window the user came from (W1). The click on the tray icon leaves the
+    Windows taskbar in front, also when the menu is closed again: the paste
+    went to the taskbar and the text was nowhere to be seen.
+
+    `App._poll` notes the window in front, the menu's take entries give the
+    front back to it. Where that cannot be had — the window was closed or
+    minimized, Windows refuses, the user came from the desktop — the taskbar
+    counts like an own window: clipboard and a notification."""
+    import ctypes
+    import types
+
+    from PySide6.QtWidgets import QMenu
+
+    from listen_to_me import foreground
+    from listen_to_me import tray as tray_module
+    from listen_to_me.app import App
+    from listen_to_me.livetype import LiveTyper
+
+    taskbar, editor, desktop, closed, focus = 1, 2, 3, set(), {}
+    classes = {taskbar: "Shell_TrayWnd", editor: "Notepad", desktop: "Progman", 9: "Edit"}
+    screen = types.SimpleNamespace(front=editor, minimized=False, refuses=False, owner=700)
+
+    def class_name(window, name, _size):
+        name.value = classes[window]
+
+    def process(window, pid):
+        if pid is not None:
+            pid._obj.value = 0 if window in closed else screen.owner
+        return window
+
+    def to_front(window):
+        if screen.refuses:
+            return 0
+        screen.front = window
+        return 1
+
+    def gui_info(thread, info):
+        assert info._obj.cbSize == ctypes.sizeof(foreground._GuiThreadInfo)
+        info._obj.hwndFocus = focus.get(thread)
+        return 1
+
+    user32 = types.SimpleNamespace(
+        GetForegroundWindow=lambda: screen.front,
+        SetForegroundWindow=to_front,
+        IsWindowVisible=lambda window: window not in closed,
+        IsIconic=lambda _window: screen.minimized,
+        GetClassNameW=class_name,
+        GetWindowThreadProcessId=process,
+        GetGUIThreadInfo=gui_info,
+    )
+    poll = types.SimpleNamespace(_quitting=True)  # nothing but the look at the front
+    qapp = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.insert = lambda text: app.inserted.append(text)
+        app.type_plain = lambda text: app.inserted.append(text) or ""
+        app.clipboard_mode = lambda: "on_failure"
+        app._insert_transcript, app._beep = App._insert_transcript.__get__(app), lambda _cue: None
+        stub = _StubApp(Path(tmp))
+        tray = tray_module.Tray(stub)
+        tray.start()
+        popup = QMenu()
+        popup.addAction("Start recording")
+
+        def choose(action, came_from=editor):
+            """Right-click on the tray icon, then `action`; what is in front."""
+            screen.front = came_from
+            App._poll(poll)
+            screen.front = taskbar
+            App._poll(poll)
+            action.trigger()
+            return screen.front
+
+        def told() -> str:
+            app.messages.clear()
+            app.inserted.clear()
+            app.clipboard.clear()
+            app.take("These words.")
+            assert bool(app.inserted) != bool(app.messages), (app.inserted, app.messages)
+            return app.messages[0][0] if app.messages else ""
+
+        try:
+            with _win32(user32=user32):
+                foreground._user32.cache_clear()
+                for action, event in (
+                    (tray._act_toggle, ("toggle",)),
+                    (tray._act_system, ("toggle", "system")),
+                    (tray._act_cancel, ("cancel",)),
+                ):
+                    stub.posts.clear()
+                    assert choose(action) == editor and stub.posts == [event], stub.posts
+                    assert told() == "" and app.inserted == ["These words."]
+                # The app's own menu is no window anybody works in.
+                popup.popup(popup.pos())
+                qapp.processEvents()
+                screen.front = desktop
+                App._poll(poll)
+                popup.close()
+                screen.front = taskbar
+                assert foreground.give_back() and screen.front == editor
+
+                for change, undo in (
+                    (lambda: closed.add(editor), closed.clear),
+                    # Its number belongs to a window of another program by now.
+                    (lambda: setattr(screen, "owner", 701), lambda: setattr(screen, "owner", 700)),
+                    (lambda: setattr(screen, "minimized", True),
+                     lambda: setattr(screen, "minimized", False)),
+                    (lambda: setattr(screen, "refuses", True),
+                     lambda: setattr(screen, "refuses", False)),
+                ):
+                    screen.front = editor
+                    App._poll(poll)
+                    screen.front = taskbar
+                    change()
+                    tray._act_toggle.trigger()
+                    assert screen.front == taskbar
+                    message = told()
+                    assert message.startswith("The taskbar has the focus"), message
+                    assert "on the clipboard, press Ctrl+V" in message, message
+                    assert app.clipboard == ["These words."], app.clipboard
+                    undo()
+                # Live typing waits for a window that takes text.
+                live = LiveTyper(app, 1, post_preview=False)
+                live.pending = "and then"
+                live._flush_pending()
+                assert live.pending == "and then" and not app.inserted
+                for name in (
+                    "Shell_SecondaryTrayWnd",
+                    "NotifyIconOverflowWindow",
+                    "TopLevelWindowForOverflowXamlIsland",
+                ):
+                    classes[taskbar] = name
+                    assert choose(tray._act_toggle) == editor
+                    screen.front = taskbar
+                    assert told().startswith("The taskbar has the focus")
+                # From the desktop no window is brought up that was left before.
+                for classes[desktop] in ("Progman", "WorkerW"):
+                    assert choose(tray._act_toggle, desktop) == taskbar
+                    screen.front = desktop
+                    assert told().startswith("The desktop has the focus")
+                focus[desktop] = 9  # a file is being renamed there
+                assert told() == ""
+                screen.front = editor
+                live._flush_pending()
+                assert app.inserted[-1] == "and then" and not live.pending
+            assert foreground.textless_front(app) == "" or sys.platform == "win32"
+        finally:
+            foreground._user32.cache_clear()
+            foreground._worked_in = None
+            popup.deleteLater()
+            tray._icon.hide()
 
 
 def _contrast(a: str, b: str) -> float:
@@ -27535,6 +27713,7 @@ _LIGHT_CHECKS = [
     ("clipboard copy is announced", _clipboard_copy_is_announced),
     ("failed insertion names where the text is", _failed_insertion_names_where_the_text_is),
     ("own window gets no transcript", _own_window_gets_no_transcript),
+    ("tray menu gives the front back", _tray_menu_gives_the_front_back),
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
     ("theme accent text contrast", _theme_accent_text_contrast),
