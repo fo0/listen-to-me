@@ -6434,6 +6434,8 @@ class SettingsWindow(QDialog):
         *and* transcribed (or a test of this window has let go of the
         microphone) the file waits and the page says so. No quiet time on top,
         unlike the automatic update (ADR-0014): this restart was asked for.
+        It also waits while a question or picker is open, whose answer the
+        quit would take away — "Cancel the update and close?" first of all.
 
         The check, the swap and the quit are one step on the main thread:
         _app_busy drains the event queue first, so a hotkey press already made
@@ -6443,16 +6445,25 @@ class SettingsWindow(QDialog):
         busy = self._app_busy()
         if self._ready_update is None:
             return  # cancelled, or the app quit, by an event drained just now
-        if busy or (self._diag_busy and self._diag_kind in ("tx", "mic")):
+        testing = self._diag_busy and self._diag_kind in ("tx", "mic")
+        if busy or testing or QApplication.activeModalWidget() is not None:
             if not self._update_wait_timer.isActive():
                 self._update_wait_timer.start()
                 self._set_update_banner_headline(
                     "Update ready — installs after this recording"
                 )
-                self._set_update_status(
-                    f"{self._update_download_label} is downloaded. "
-                    f"{APP_NAME} restarts as soon as the recording is transcribed."
-                )
+            status = (
+                f"{self._update_download_label} is downloaded. "
+                f"{APP_NAME} restarts as soon as the recording is transcribed."
+            )
+            # Asked about before the download, but edited since: the restart
+            # closes the window without a question.
+            if self._is_dirty():
+                status += " Unsaved changes in this window are lost then — Apply keeps them."
+            # Every tick comes through here; a repeated line would be read out
+            # again and again.
+            if self.update_status.text() != status:
+                self._set_update_status(status)
             return
         self._update_wait_timer.stop()
         path, self._ready_update = self._ready_update, None

@@ -9434,11 +9434,16 @@ def _manual_update_waits_for_a_running_take():
     ended: a recording that ran then was dropped in mid-sentence. While
     anything records or transcribes — a hotkey press still in App's queue and
     a recording test of the window included — the file waits, the page says
-    so, and neither the swap nor the quit has started. Cancel and closing the
-    window drop the file."""
+    so, and neither the swap nor the quit has started. The page also names
+    unsaved changes, which the restart drops. An open question holds the
+    install back until it is answered, even when the take has ended: "Cancel
+    the update and close?" must not be overtaken by the update. Cancel and
+    closing the window drop the file."""
     import threading
 
-    from listen_to_me import updater
+    from PySide6.QtWidgets import QMessageBox
+
+    from listen_to_me import settings_ui, updater
     from listen_to_me.settings_ui import SettingsWindow
 
     app = _ensure_qapp()
@@ -9485,6 +9490,42 @@ def _manual_update_waits_for_a_running_take():
                 window._install_ready_update()
                 assert waiting(), (kind, done)
             window._diag_busy, window._diag_kind = False, None
+
+            # Edits made while it waits are named, and no longer once applied.
+            stub.state = "recording"
+            assert "Unsaved changes" not in window.update_status.text()
+            window.chk_beep.toggle()
+            window._install_ready_update()
+            assert "Unsaved changes" in window.update_status.text()
+            window.chk_beep.toggle()
+            window._install_ready_update()
+            assert "Unsaved changes" not in window.update_status.text()
+
+            # The close question is open when the take ends; answered No.
+            asked: list[str] = []
+
+            class _Box(QMessageBox):
+                @staticmethod
+                def question(parent, title, text, *_args):
+                    asked.append(text)
+                    box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=parent)
+                    box.open()
+                    try:
+                        stub.state = "idle"
+                        window._install_ready_update()  # what the timer does
+                        assert waiting(), ("overtook the question", done)
+                    finally:
+                        box.done(0)
+                        box.deleteLater()
+                    return QMessageBox.StandardButton.No
+
+            settings_ui.QMessageBox = _Box
+            try:
+                window.reject()
+            finally:
+                settings_ui.QMessageBox = QMessageBox
+            assert len(asked) == 1 and "Cancel the update" in asked[0], asked
+            assert waiting(), "No on the question dropped the update"
             window._install_ready_update()
             assert done == [("swap", "idle", new_exe), ("quit", "idle")], done
             assert not window._update_wait_timer.isActive()
