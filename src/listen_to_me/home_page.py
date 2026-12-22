@@ -48,6 +48,7 @@ from .choices import (
     source_label,
 )
 from .config import inserts_system_audio
+from .engine_fallback import running_config
 from .glyphs import glyph_icon
 from .history import preview_text
 from .keymap import pretty_keys
@@ -651,6 +652,13 @@ class HomePage(QWidget):
         self._refresh_recent()
         self.set_state(getattr(self._app, "state", "idle"))
 
+    def refresh_engine(self) -> None:
+        """The app switched engines by itself (the VRAM fallback): only the
+        parts that name the engine. A full `refresh` would rebuild the recent
+        transcripts under a user who did nothing."""
+        self._refresh_stats()
+        self._refresh_active_features()
+
     @staticmethod
     def _clear_layout(layout) -> None:
         """Remove and delete every widget in `layout`. Detach + hide first:
@@ -708,9 +716,10 @@ class HomePage(QWidget):
         self._fill_caps(self._sys_chips_row, system, sys_caption)
         self._sys_chips_wrap.setVisible(bool(system))
 
-    def _cfg_str(self, key: str, default: str) -> str:
+    def _engine_str(self, key: str, default: str) -> str:
+        """One setting of the running engine, as text."""
         try:
-            val = self.cfg[key]
+            val = running_config(self._app)[key]
         except Exception:
             return default
         return str(val).strip() if val is not None else default
@@ -725,33 +734,36 @@ class HomePage(QWidget):
             prec = str(runtime[1]).strip() if len(runtime) >= 2 and runtime[1] else ""
             return f"{short_backend} · {dev} ({prec})" if prec else f"{short_backend} · {dev}"
         if backend == "parakeet":
-            dev = self._cfg_str("device", "auto")
-            quant = self._cfg_str("parakeet_quantization", "int8")
+            dev = self._engine_str("device", "auto")
+            quant = self._engine_str("parakeet_quantization", "int8")
             dev_label = "Auto" if dev.lower() == "auto" else dev.upper()
             return f"{short_backend} · {dev_label} ({quant})" if quant else f"{short_backend} · {dev_label}"
         if backend == "openvino":
-            dev = self._cfg_str("openvino_device", "auto")
-            prec = self._cfg_str("openvino_precision", "int8")
+            dev = self._engine_str("openvino_device", "auto")
+            prec = self._engine_str("openvino_precision", "int8")
             dev_label = "Auto" if dev.lower() == "auto" else dev.upper()
             return f"{short_backend} · {dev_label} ({prec})" if prec else f"{short_backend} · {dev_label}"
-        dev = self._cfg_str("device", "auto")
-        ct = self._cfg_str("compute_type", "auto")
+        dev = self._engine_str("device", "auto")
+        ct = self._engine_str("compute_type", "auto")
         dev_label = "Auto" if dev.lower() == "auto" else dev.upper()
         if ct and ct.lower() != "auto":
             return f"{short_backend} · {dev_label} ({ct})"
         return f"{short_backend} · {dev_label}"
 
     def _refresh_stats(self) -> None:
-        backend = self.cfg["backend"]
+        # The engine that is running, which is not the one on the Engine page
+        # while the VRAM fallback transcribes.
+        cfg = running_config(self._app)
+        backend = cfg["backend"]
         parakeet = None
         if backend == "parakeet":
             from .parakeet_models import parakeet_model
 
-            parakeet = parakeet_model(self.cfg["parakeet_model"])
+            parakeet = parakeet_model(cfg["parakeet_model"])
             self.card_model.value.setText(parakeet.title)
             self.card_model.detail.setText(self._format_runtime_detail(backend))
         else:
-            model = str(self.cfg["model"])
+            model = str(cfg["model"])
             self.card_model.value.setText(model.rsplit("/", 1)[-1])
             self.card_model.detail.setText(self._format_runtime_detail(backend))
         if parakeet is not None and parakeet.language:
@@ -809,7 +821,8 @@ class HomePage(QWidget):
         except Exception:
             pass
         try:
-            if bool(self.cfg["live_typing"]) and self.cfg["backend"] == "faster-whisper":
+            backend = running_config(self._app)["backend"]
+            if bool(self.cfg["live_typing"]) and backend == "faster-whisper":
                 parts.append("Live typing: On")
         except Exception:
             pass

@@ -24,6 +24,7 @@ from .choices import (
     source_label,
 )
 from .config import inserts_system_audio
+from .engine_fallback import running_config
 from .history import entry_timestamp
 from .keymap import hotkey_label
 from .qtutil import busy_cursor, tray_icon
@@ -114,7 +115,7 @@ _LANGUAGE_TITLE = "Dictation language"
 # _sync_mic_title, which names it without asking PortAudio.
 _MIC_TITLE = "Microphone"
 
-# Shown instead of the language list while the Parakeet backend is selected:
+# Shown instead of the language list while the Parakeet backend is running:
 # it detects the language itself and ignores the setting, exactly as the Home
 # page and the Engine page already say. Thirty-five entries that change
 # nothing would be the silent no-op this menu exists to avoid.
@@ -711,7 +712,7 @@ class Tray:
             return
         menu.clear()
         try:
-            backend = self.app.cfg["backend"]
+            backend = running_config(self.app)["backend"]
             current = str(self.app.cfg["language"])
             parakeet_language = self._parakeet_language() if backend == "parakeet" else None
         except Exception:
@@ -728,10 +729,12 @@ class Tray:
                 text = _LANGUAGE_PARAKEET_NOTE
             note = menu.addAction(text)
             note.setEnabled(False)
-            note.setToolTip(
-                "Parakeet ignores the dictation language setting. Switch the "
-                "backend in Settings → Engine to pick a fixed language."
-            )
+            tip = "Parakeet ignores the dictation language setting. "
+            if self.app.cfg["backend"] == "parakeet":
+                tip += "Switch the backend in Settings → Engine to pick a fixed language."
+            else:
+                tip += "It is the fallback engine, running until the graphics memory frees up."
+            note.setToolTip(tip)
             return
         for code, _name in LANGUAGES:
             # language_label, not the bare name: the Engine page's combo lists
@@ -796,11 +799,11 @@ class Tray:
             )
 
     def _parakeet_language(self) -> str | None:
-        """The one language the selected Parakeet model knows — None for the
+        """The one language the running Parakeet model knows — None for the
         multilingual one, which detects the language itself."""
         from .parakeet_models import parakeet_model
 
-        return parakeet_model(self.app.cfg["parakeet_model"]).language
+        return parakeet_model(running_config(self.app)["parakeet_model"]).language
 
     def _sync_language_title(self) -> None:
         """Name the language in use on the "Dictation language" entry itself.
@@ -819,7 +822,7 @@ class Tray:
         if menu is None:
             return
         try:
-            if self.app.cfg["backend"] == "parakeet":
+            if running_config(self.app)["backend"] == "parakeet":
                 current = language_label(self._parakeet_language() or "auto")
             else:
                 current = language_label(str(self.app.cfg["language"]))

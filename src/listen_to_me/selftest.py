@@ -25374,6 +25374,115 @@ def _engine_fallback_swaps_the_transcriber():
         engine_fallback.create_transcriber = real_create
 
 
+def _fallback_app(tmp: Path, **fallback):
+    """A `_StubApp` whose main engine is faster-whisper large-v3 on CUDA and
+    whose real `EngineFallback` runs without its thread: `usage["percent"]` is
+    the card's usage, `check()` one reading plus the switch it asks for."""
+    import types
+
+    from listen_to_me import vram
+    from listen_to_me.app import App
+    from listen_to_me.engine_fallback import EngineFallback
+    from listen_to_me.transcriber import create_transcriber
+
+    stub = _StubApp(tmp)
+    stub.cfg.data.update(backend="faster-whisper", model="large-v3", device="cuda")
+    stub.cfg["vram_fallback"].update(enabled=True, **fallback)
+    stub.transcriber = create_transcriber(stub.cfg)
+    stub.notes = []
+    stub.notify = lambda message, force=False: stub.notes.append(str(message))
+    stub._settings_window = None
+    stub._show_running_engine = types.MethodType(App._show_running_engine, stub)
+    stub.usage = {"percent": 90.0}
+    stub.engine_fallback = EngineFallback(
+        stub, read=lambda: vram.Reading(used=int(stub.usage["percent"] * 100), total=10000)
+    )
+    stub.engine_fallback._start_thread = lambda: None
+    stub.engine_fallback.sync()
+
+    def check():
+        stub.posts.clear()
+        stub.engine_fallback.tick()
+        for event in list(stub.posts):
+            App._handle(stub, *event)
+
+    stub.check = check
+    return stub
+
+
+def _running_engine_is_named():
+    """Home, the Engine page's "Running on" line and the tray's language entry
+    name the engine that transcribes, not the configured main one (#534): while
+    the VRAM fallback ran, Home read "large-v3 … NPU". A window that is open
+    during the switch follows it, both ways."""
+    from listen_to_me import tray as tray_module
+    from listen_to_me.choices import language_label
+    from listen_to_me.engine_fallback import RETURN_READINGS
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _fallback_app(
+            Path(tmp), backend="openvino", model="small", openvino_device="npu"
+        )
+        stub.cfg["language"] = "de"
+        window = stub._settings_window = SettingsWindow(stub)
+        # Not before: building the Engine page with it on asks pynput, which
+        # the light gate has not installed.
+        stub.cfg["live_typing"] = True
+        window.home.refresh()
+        tray = tray_module.Tray(stub)
+        tray.start()
+        try:
+            home = window.home
+
+            def shown():
+                return (
+                    home.card_model.value.text(),
+                    home.card_model.detail.text(),
+                    home.card_language.value.text(),
+                    "Live typing" in home._active_features_label.text(),
+                )
+
+            main = ("large-v3", "faster-whisper · CUDA", language_label("de"), True)
+            assert shown() == main, shown()
+            stub.check()
+            engine = stub.transcriber
+            assert engine.backend == "openvino" and stub.engine_fallback.active
+            assert shown()[0] == "small" and "NPU (int8)" in shown()[1], shown()
+            assert shown()[3] is False, "OpenVINO has no live typing"
+            running = window.hw_runtime_label.text()
+            assert running.startswith("fallback engine (openvino · small · npu)"), running
+            engine._pipe, engine._key, engine._device = object(), engine._current_key(), "NPU"
+            window._refresh_runtime_status()
+            running = window.hw_runtime_label.text()
+            assert running == "fallback engine (openvino · small · npu) — NPU · int8", running
+            assert window._collect()["model"] == "large-v3", "the form is the main engine"
+
+            # Back on the main engine.
+            stub.usage["percent"] = 10.0
+            for _ in range(RETURN_READINGS):
+                stub.check()
+            assert not stub.engine_fallback.active and shown() == main, shown()
+            assert "nothing loaded yet" in window.hw_runtime_label.text()
+
+            # A Parakeet fallback detects the language: so say Home and tray.
+            stub.cfg["vram_fallback"].update(backend="parakeet", device="cpu")
+            stub.engine_fallback.sync()
+            stub.usage["percent"] = 90.0
+            stub.check()
+            assert "Parakeet" in shown()[0] and shown()[2] == "Auto-detect", shown()
+            tray._menu.aboutToShow.emit()
+            assert tray._language_menu.title() == "Dictation language: Auto-detect"
+            tray._fill_language_menu()
+            (note,) = tray._language_menu.actions()
+            assert note.text() == tray_module._LANGUAGE_PARAKEET_NOTE
+            assert "fallback engine" in note.toolTip(), note.toolTip()
+        finally:
+            tray.stop()
+            window.force_close()
+
+
 def _engine_fallback_card():
     """The fallback card on the Engine page answers the whole `vram_fallback`
     section, re-lists model and device for the chosen backend, and its
@@ -25657,6 +25766,7 @@ _LIGHT_CHECKS = [
     ("VRAM reading through NVML", _vram_reading_through_nvml),
     ("VRAM switch does not flip-flop", _vram_switch_does_not_flip_flop),
     ("engine fallback swaps the transcriber", _engine_fallback_swaps_the_transcriber),
+    ("engine fallback: the running engine is named", _running_engine_is_named),
     ("engine fallback card", _engine_fallback_card),
     ("foreign-script runs are stripped", _hallucination_script_filter),
     ("segment drop reasons", _hallucination_segment_drop_reason),

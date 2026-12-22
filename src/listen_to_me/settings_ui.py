@@ -175,6 +175,7 @@ from .system_audio import (
     outputs_without_loopback,
     system_audio_help,
 )
+from .engine_fallback import FallbackConfig, describe_engine, running_config
 from .engine_fallback_card import EngineFallbackCard
 from .update_switches import AutoUpdateSwitches
 from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info
@@ -1136,6 +1137,14 @@ class SettingsWindow(QDialog):
     def model_unloaded(self) -> None:
         """A model was unloaded: the Engine page's "Running on" line named it."""
         self._refresh_runtime_status()
+
+    def engine_switched(self) -> None:
+        """The VRAM fallback swapped the engine (called by
+        App._show_running_engine on the Qt main thread): Home, "Running on"
+        and the fallback card's status line name the running one."""
+        self.home.refresh_engine()
+        self._refresh_runtime_status()
+        self.fallback_card.refresh_status()
 
     def history_changed(self) -> None:
         """The stored transcripts or failed takes changed: re-render the
@@ -5312,11 +5321,19 @@ class SettingsWindow(QDialog):
         and "Test transcription" load their own from the values entered, and
         after pressing one the resolved pair is the answer the user was after
         — labelled as such, because the app still loads its own copy on the
-        first recording.
+        first recording. While the VRAM fallback runs the line names that
+        engine: everything around it is about the main one.
         """
         runtime = self._runtime_of(getattr(self.app, "transcriber", None))
-        if runtime is not None:
-            text = self._format_runtime_status(runtime, self._configured_runtime(self.cfg))
+        running = running_config(self.app)
+        if isinstance(running, FallbackConfig):
+            text = f"fallback engine ({describe_engine(running)}) — " + (
+                "the model loads on the next recording"
+                if runtime is None
+                else self._format_runtime_status(runtime, self._configured_runtime(running))
+            )
+        elif runtime is not None:
+            text = self._format_runtime_status(runtime, self._configured_runtime(running))
         else:
             # DiagnosticsEngine.runtime mirrors the transcribers' property, so
             # the same reader serves both.

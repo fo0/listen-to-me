@@ -1871,7 +1871,8 @@ class App:
                     f"Update available: {self.available_update.tag} — open Updates to review and install."
                 )
         elif kind == ENGINE_FALLBACK_EVENT:
-            self.engine_fallback.apply(bool(payload))
+            if self.engine_fallback.apply(bool(payload)):
+                self._show_running_engine()
         elif kind == AUTO_UPDATE_EVENT:
             self.auto_updater.handle(payload)
         elif kind == "help":
@@ -3696,6 +3697,19 @@ class App:
             self.notify(OVERLAY_HIDDEN_MESSAGE)
         else:
             self.notify("Could not save the settings — see the log file.", force=True)
+
+    def _show_running_engine(self) -> None:
+        """The VRAM fallback switched the engine: an open settings window
+        still names the one that was running before."""
+        window = self._settings_window
+        if window is None:
+            return
+        try:
+            window.engine_switched()
+        except RuntimeError:
+            self._settings_window = None
+        except Exception:
+            log.exception("could not show the engine switch in the settings window")
 
     def _unload_model(self) -> None:
         """Free the memory the transcription models hold: the app's own and the

@@ -74,6 +74,8 @@ memory goes to the program that filled the card. It switches back once the
 usage, with the main model counted back in, has stayed 5 points below the
 threshold for three readings in a row. A switch waits until no take is being
 recorded or transcribed, and each one is announced in a notification.
+While the fallback engine is active, Home and the **Running on** line name it
+instead of the main engine.
 **Recommend a fallback for this PC** fills in the NPU when OpenVINO lists one,
 else the CPU, for the spoken language and _Focus_ selected above. The card
 edits the fallback backend, model and device; its precision keys change only

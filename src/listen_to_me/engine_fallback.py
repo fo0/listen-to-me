@@ -74,6 +74,16 @@ class FallbackConfig:
         return self._cfg[key]
 
 
+def running_config(app):
+    """The config as the engine transcribing right now reads it: `app.cfg`, or
+    its `FallbackConfig` while the fallback engine runs. Whatever names or
+    describes the *running* engine asks here — `app.cfg["backend"]` and
+    `app.cfg["model"]` are the main engine, running or not (#534). getattr:
+    the tray and the settings window run on stubs without a transcriber."""
+    cfg = getattr(getattr(app, "transcriber", None), "cfg", None)
+    return app.cfg if cfg is None else cfg
+
+
 def enabled(cfg) -> bool:
     return bool(cfg["vram_fallback"]["enabled"])
 
@@ -242,24 +252,25 @@ class EngineFallback:
         self._start_thread()
         self._poke.set()  # a changed interval or threshold counts from now
 
-    def apply(self, want_fallback: bool) -> None:
+    def apply(self, want_fallback: bool) -> bool:
         """Make the fallback engine (or the primary one) the active engine —
-        the handler of `EVENT`. Does nothing while a take is recording or
-        being transcribed: the check thread asks again on its next reading."""
+        the handler of `EVENT`; returns whether it switched. Does nothing
+        while a take is recording or being transcribed: the check thread asks
+        again on its next reading."""
         with self._swap:
-            self._apply(want_fallback)
+            return self._apply(want_fallback)
 
-    def _apply(self, want_fallback: bool) -> None:
+    def _apply(self, want_fallback: bool) -> bool:
         if self.fallback is None or want_fallback == self._active:
-            return
+            return False
         if self.app.state != _STATE_IDLE:
-            return
+            return False
         with self._lock:
             reading, broken = self.reading, self._broken is not None
         if want_fallback and broken:
-            return
+            return False
         if want_fallback and (reading is None or reading.percent < threshold(self.app.cfg)):
-            return  # asked for at a usage that is gone by now
+            return False  # asked for at a usage that is gone by now
         old, new = (
             (self.primary, self.fallback) if want_fallback else (self.fallback, self.primary)
         )
@@ -277,7 +288,7 @@ class EngineFallback:
                 "until it frees up."
             )
         elif broken:
-            return  # `take_failed` said why already
+            return True  # `take_failed` said why already
         elif reading:
             message = "Graphics memory is free again — back on the main engine."
         else:
@@ -286,6 +297,7 @@ class EngineFallback:
         self.app.notify(message)
         # The new engine is not loaded here: its model loads when the next
         # recording starts, like any model — a switch only frees memory.
+        return True
 
     def take_failed(self, exc: BaseException, transcriber=None) -> None:
         """A take failed on `transcriber` (default: the active one, which a
