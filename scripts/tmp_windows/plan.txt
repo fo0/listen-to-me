@@ -1,3 +1,3 @@
 jobs: lanes
-lanes: ["dictation", "devices", "start"]
-only: A14 E6 E8 C15 C16 C18 C21 C22 C23 G1 G2 G11
+lanes: ["dictation", "start"]
+only: A14 A15 G1 G2

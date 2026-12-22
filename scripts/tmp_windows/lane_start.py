@@ -63,7 +63,7 @@ def locked_start(r, how):
     elif how == "bom":
         (r.confdir / "config.json").write_bytes(cfg0[: len(cfg0) // 2])
     try:
-        r.start(write=False, fresh=False); time.sleep(3); msgs = r.msgs() or json.loads(r.c("print(json.dumps([m for t, m in MSGS]))"))
+        r.start(write=False, fresh=False); time.sleep(3); msgs = json.loads(r.c("print(json.dumps([m for t, m in MSGS]))"))
         x = r.take("meeting", "ctrl+alt+space"); time.sleep(1); reg1 = run_entries(); hist = len(r.hist()); wavs1 = len(list(r.takes.glob("*.wav")))
         upd = r.c("from listen_to_me import updater, autoupdate; s = updater.can_self_update; updater.can_self_update = lambda: True; print(autoupdate.checks_enabled(app.cfg)); updater.can_self_update = s")
     finally:

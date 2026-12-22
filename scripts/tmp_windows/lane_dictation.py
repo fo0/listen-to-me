@@ -101,9 +101,14 @@ def lay(h):
     return hex((K.u32.GetKeyboardLayout(K.u32.GetWindowThreadProcessId(h, None)) or 0) & 0xffffffff)
 
 
-def exact(r, text, before=None):
+FIX = "import pynput.keyboard._win32 as w; w.VkKeyScan = lambda c: 0x100"  # every character as KEYEVENTF_UNICODE
+
+
+def exact(r, text, before=None, fix=False):
     """`text` typed by the app; compared character by character."""
     r.start(injection_mode="type", replacements=f"fox => {text}"); text = f"The quick brown {text} jumps over the lazy dog."; extra = before(r) if before else None
+    if fix:
+        r.c(FIX)
     x = r.take("fox"); got = x["text"]
     return got == text, brief({"want": text, "got": got, "app layout": r.c("import ctypes; print(hex(ctypes.windll.user32.GetKeyboardLayout(0) & 0xffffffff))"), "field layout": lay(K.foreground()[0]), "note": extra, "msgs": x["msgs"]})
 
@@ -148,11 +153,27 @@ def a13(r):
         back()
 
 
+@case("A15 A6, A10 and A11 again with every character sent as Unicode input (is that the fix?)", repeat=1)
+def a15(r):
+    out = []
+    def caps(r):
+        r.field(); K.key("caps", True); K.key("caps", False); time.sleep(.2); return K.u32.GetKeyState(0x14) & 1
+    try:
+        swap_layout("de-DE", "0407:00000407", "00000407"); out.append(exact(r, "Größe ^ ` ´ é @ [ ] { } € \\\\ | ~ 'so' „x“ 😀", fix=True))
+        swap_layout("en-US", "0409:00020409", "00020409"); out.append(exact(r, "The dogs' owner said 'em all, dell'amico, 'a' and \"and\" ~ ^ done.", fix=True))
+        back(); out.append(exact(r, "Please call me at 9, thank you.", caps, fix=True))
+        return all(ok for ok, _ in out), brief(out)
+    finally:
+        if K.u32.GetKeyState(0x14) & 1 or r.c("import ctypes; print(ctypes.windll.user32.GetKeyState(0x14) & 1)") == "1":
+            K.key("caps", True); K.key("caps", False)
+        back()
+
+
 @case("A14 another program holds the clipboard open during the insertion")
 def a14(r):
     r.start(); r.field(); r.clear(); r.mark(); K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("fox")); out = []
-    holder = subprocess.Popen([sys.executable, "-c", "import ctypes, time; u = ctypes.windll.user32; print(u.OpenClipboard(None), flush=True); time.sleep(9); u.CloseClipboard()"], stdout=subprocess.PIPE, text=True)
-    held = holder.stdout.readline().strip(); mine = K.u32.OpenClipboard(None)
+    holder = subprocess.Popen([sys.executable, "-c", "import ctypes, time, tkinter; w = tkinter.Tk(); w.withdraw(); w.update(); u = ctypes.windll.user32; u.OpenClipboard.argtypes = [ctypes.c_void_p]; print(u.OpenClipboard(w.winfo_id()), flush=True); time.sleep(9); u.CloseClipboard()"], stdout=subprocess.PIPE, text=True)
+    held = holder.stdout.readline().strip(); time.sleep(.3); mine = K.u32.OpenClipboard(None)
     if mine:
         K.u32.CloseClipboard()
     K.tap("f9"); r.wait_idle(); time.sleep(1); out += [f"held {held}, free for others: {mine}, still held: {holder.poll() is None}", r.text(), r.msgs(), [x[-160:] for x in r.log().splitlines() if "lipboard" in x or "inserted" in x]]; holder.wait(20)
