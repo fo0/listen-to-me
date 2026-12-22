@@ -7,7 +7,7 @@ user's keyboard — and leaves it on every key the app itself sends."""
 import ctypes, time
 from ctypes import wintypes
 
-MARK = 0x4C544D01
+MARK, LOST = 0x4C544D01, 0x4C544D02
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 VK = {"ctrl": 0xA2, "rctrl": 0xA3, "alt": 0xA4, "shift": 0xA0, "rshift": 0xA1, "win": 0x5B, "space": 0x20, "enter": 0x0D, "esc": 0x1B,

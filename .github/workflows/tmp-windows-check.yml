@@ -170,6 +170,137 @@ jobs:
           time python -m listen_to_me --selftest; echo "exit code $?"
           cat "$TEMP/listen-to-me-selftest.log" | tail -60
 
+  lanes:
+    name: Lane ${{ matrix.lane }}
+    needs: [plan, portaudio]
+    if: contains(needs.plan.outputs.jobs, 'lanes')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.plan.outputs.lanes) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tmp-portaudio-dll
+          path: portaudio/out/bin
+          digest-mismatch: error
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 389c09b25b6f7e0074d57ef867312a0ec84cb048 # before the fixes
+          path: base
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet -r requirements.txt pycaw psutil py-spy
+      - name: Set up audio
+        continue-on-error: true
+        shell: pwsh
+        run: scripts/tmp_windows/audio.ps1
+      - name: Fetch models
+        run: python scripts/tmp_windows/models.py tiny base small
+      - name: With the fixes
+        continue-on-error: true
+        timeout-minutes: 24
+        shell: pwsh
+        run: python scripts/tmp_windows/drive.py ${{ matrix.lane }} head
+      - name: Before the fixes (389c09b)
+        continue-on-error: true
+        timeout-minutes: 14
+        shell: pwsh
+        env:
+          LTM_BASE: ${{ github.workspace }}/base
+        run: python scripts/tmp_windows/drive.py ${{ matrix.lane }} base
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tmp-lane-${{ matrix.lane }}
+          path: |
+            out/
+            !out/hf*/**
+            !out/speech/**
+          if-no-files-found: ignore
+          retention-days: 3
+
+  update:
+    name: Lane update (real exe swap)
+    needs: [plan, portaudio]
+    if: contains(needs.plan.outputs.jobs, 'update')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tmp-portaudio-dll
+          path: portaudio/out/bin
+          digest-mismatch: error
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet -r requirements.txt pyinstaller pycaw psutil py-spy
+      - name: Set up audio
+        continue-on-error: true
+        shell: pwsh
+        run: scripts/tmp_windows/audio.ps1
+      - name: Build two test executables
+        shell: bash
+        run: |
+          python scripts/make_icon.py build/icon.ico
+          for v in 2026.12.22.901 2026.12.22.902; do
+            mkdir -p "ver/$v"; echo "$v" > "ver/$v/fakever.txt"
+            pyinstaller --noconfirm --onefile --windowed --name "Test-$v" --specpath build \
+              --icon "$PWD/build/icon.ico" --paths src \
+              --add-binary "$PWD/portaudio/out/bin/portaudio.dll;." \
+              --add-data "$PWD/CHANGELOG.md;." --add-data "$PWD/ver/$v/fakever.txt;." \
+              --collect-all faster_whisper --collect-all ctranslate2 \
+              --collect-all onnxruntime --collect-all av \
+              scripts/tmp_windows/launcher.py 2>&1 | tail -3
+          done
+          ls -l dist
+      - name: Fetch models
+        run: python scripts/tmp_windows/models.py tiny
+      - name: Update lane
+        continue-on-error: true
+        timeout-minutes: 28
+        shell: pwsh
+        env:
+          LTM_V1: ${{ github.workspace }}/dist/Test-2026.12.22.901.exe
+          LTM_V2: ${{ github.workspace }}/dist/Test-2026.12.22.902.exe
+        run: python scripts/tmp_windows/drive.py update head
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tmp-lane-update
+          path: |
+            out/
+            !out/hf*/**
+            !out/upd/**
+            !out/speech/**
+          if-no-files-found: ignore
+          retention-days: 3
+
   exe:
     name: Build and self-test the exe
     needs: [plan, portaudio]
@@ -232,6 +363,29 @@ jobs:
           Write-Output $log
           if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) { exit 1 }
           if ($log -notmatch "RESULT: PASS") { exit 1 }
+      - name: Set up audio
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          pip install --quiet pycaw psutil py-spy
+          scripts/tmp_windows/audio.ps1
+      - name: Dictate with the exe
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 12
+        shell: pwsh
+        run: python scripts/tmp_windows/exe_e2e.py dist/ListenToMe.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tmp-lane-exe
+          path: |
+            out/
+            !out/hf*/**
+            !out/speech/**
+          if-no-files-found: ignore
+          retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
