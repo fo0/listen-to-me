@@ -1353,7 +1353,8 @@ class App:
         # Deliberately not a config key — see _toggle_hotkey_pause.
         self.hotkey_paused = False
         # Settings changed the hotkey while it was held; the listener for the
-        # new one starts once the app is idle — see _register_hotkey.
+        # new one starts once it is let go and the app is idle — see
+        # _register_hotkey.
         self._hotkey_waiting = False
         # (rewrite, recognized text) of the newest transcript when the
         # assistant changed it — memory only, for "Copy last transcript
@@ -1762,16 +1763,17 @@ class App:
         elif kind == "hotkey_release":
             source = event_source(payload)
             if (
-                # A change saved during the take may have turned hold mode off;
-                # the listener that started it still ends it on the release.
-                (hotkey_mode(self.cfg, source) == "hold" or getattr(self, "_hotkey_waiting", False))
-                and self.state == STATE_RECORDING
+                # Whatever the mode says now: only a hold-mode listener reports
+                # a release, and Save may have come between it and this event.
+                self.state == STATE_RECORDING
                 # Only the source that started this take may stop it: releasing
                 # the *other* hotkey mid-take would insert a recorded meeting
                 # into whatever window the dictation was meant for.
                 and _take_source(self) == source
             ):
                 self._finish_recording()
+            elif self.state == STATE_IDLE and getattr(self, "_hotkey_waiting", False):
+                self._register_hotkey()
         elif kind == "preview_text":
             if self.overlay is not None and self.state == STATE_RECORDING:
                 self.overlay.show_live(str(payload))
@@ -3247,11 +3249,13 @@ class App:
             # hotkey over it. The window re-registers when it is done.
             log.info("hotkey in use by the settings window — not registering")
             return
-        if self.state == STATE_RECORDING and _hotkey_held(self):
-            # A new listener never saw the key go down and would miss the
-            # release, so the take would run on to its length cap.
+        if _hotkey_held(self):
+            # A new listener never saw the key go down: it would miss the
+            # release, so the take would run on to its length cap, and once a
+            # take has ended otherwise (cap, Cancel, a click) it would read the
+            # next repeat of the held key as a press.
             self._hotkey_waiting = True
-            log.info("hotkey is held for the running take — registering once it is over")
+            log.info("hotkey is held — registering once it is released")
             return
         combo = self.cfg["hotkey"]
         try:

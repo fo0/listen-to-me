@@ -6375,10 +6375,12 @@ def _hotkeys_route_to_their_own_source():
     app._handle("hotkey_press", SOURCE_SYSTEM)
     assert app.started == [SOURCE_SYSTEM]
     app.state, app._source = STATE_RECORDING, SOURCE_SYSTEM
-    app._handle("hotkey_release", SOURCE_SYSTEM)
-    assert app.finished == 0, "a toggle-mode release must not end the take"
-    app._handle("hotkey_press", SOURCE_SYSTEM)  # …the next press does
+    app._handle("hotkey_press", SOURCE_SYSTEM)  # …the next press ends it
     assert app.finished == 1
+    # A release is honoured whatever the mode says by now: only a hold-mode
+    # listener reports one, so Save has switched the mode since (B24).
+    app._handle("hotkey_release", SOURCE_SYSTEM)
+    assert app.finished == 2, "the release of a hold-mode take was ignored"
     # The other way round in the same config: the microphone is push-to-talk.
     app = _App()
     app.cfg["hotkey_mode"], app.cfg["system_audio"]["hotkey_mode"] = "hold", "toggle"
@@ -9138,11 +9140,13 @@ def _larger_hotkey_wins():
 
 def _hotkey_change_waits_for_the_release():
     """Settings saved while a hold-mode hotkey is down leave its listener alone
-    until the take is over (B24): a new one never saw the key go down, missed
-    the release, and the take ran on to its length cap. And saved during a
-    Settings test that records, they do not arm the hotkey the test paused."""
+    until the key is up and the take is over (B24): a new one never saw the key
+    go down, missed the release, and the take ran on to its length cap — or it
+    took the next repeat of the key for a press. And saved during a Settings
+    test that records, they do not arm the hotkey the test paused."""
     import types
 
+    from listen_to_me import hotkeys
     from listen_to_me.app import STATE_IDLE, STATE_PROCESSING, STATE_RECORDING, App
     from listen_to_me.hotkeys import Hotkeys
     from listen_to_me.settings_ui import SettingsWindow
@@ -9214,6 +9218,41 @@ def _hotkey_change_waits_for_the_release():
             assert app.takes == ["start", "stop", "start"], "the new hotkey was never registered"
             press("-f8", *(("+f8", "-f8") if mode == "toggle" else ()))
             assert app.takes[3:] == ["stop"], (mode, app.takes)
+            app.hotkeys.stop()
+
+        # The take ends while the key is still down (length cap, Cancel, a
+        # click on the icon): its repeats start no ghost take, the release
+        # registers the new combination.
+        for combo in ("<f9>", "<f8>"):
+            app = _App(Path(tmp), "hold")
+            press("+f9")
+            app.save(combo, "hold")
+            app._finish_recording()
+            app._set_state(STATE_IDLE)
+            press("+f9", "-f9", "+f9")  # X11 repeats in pairs, Windows in presses
+            press("+f9")
+            assert app.takes == ["start", "stop"], (combo, "a ghost take", app.takes)
+            press("-f9")
+            assert app.takes == ["start", "stop"], (combo, app.takes)
+            press(f"+{combo[1:-1]}")
+            assert app.takes[2:] == ["start"], (combo, app.takes)
+            press(f"-{combo[1:-1]}")
+            assert app.takes[3:] == ["stop"], (combo, app.takes)
+            app.hotkeys.stop()
+        # Windows never reported that release (the lock screen came up): the
+        # key is known to be up, and nothing waits for it.
+        app = _App(Path(tmp), "hold")
+        press("+f9")
+        real = hotkeys.held_keys, hotkeys._RECHECK_AFTER_S
+        hotkeys.held_keys, hotkeys._RECHECK_AFTER_S = lambda vks: set(), 0.0
+        try:
+            app._finish_recording()
+            app._set_state(STATE_IDLE)
+            app.save("<f8>", "toggle")
+            press("+f8", "-f8")
+            assert app.takes == ["start", "stop", "start"], app.takes
+        finally:
+            hotkeys.held_keys, hotkeys._RECHECK_AFTER_S = real
             app.hotkeys.stop()
 
         # A toggle take needs no release: the new combination is live at once,

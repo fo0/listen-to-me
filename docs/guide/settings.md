@@ -111,7 +111,8 @@ are worth knowing:
   go. It still stops when you click the floating icon or the tray _Stop
   recording_ entry, or automatically at the _maximum recording length_.
 - **A new hotkey waits for the take you are holding.** Saved while the old
-  combination is down, it takes over as soon as that recording is finished.
+  combination is down, it takes over once you let go and the recording is
+  finished.
 - **Before the maximum recording length ends a take**, a notification says how
   many seconds are left, so a long dictation can be wrapped up instead of being
   cut off mid-sentence. (Only when the configured cap is comfortably longer
