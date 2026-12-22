@@ -23,6 +23,9 @@ from .widgets import HotkeyCaptureDialog
 
 _CTRL, _ALT = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.AltModifier
 _SHIFT, _META = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.MetaModifier
+# As in hotkeys._REPEATS_WITHIN_S: the first repeat of a held key comes within a
+# fraction of a second unless the user slowed it down.
+_REPEATS_WITHIN_MS = 2000
 _MODIFIERS = {"<ctrl>": _CTRL, "<alt>": _ALT, "<shift>": _SHIFT, "<cmd>": _META}
 
 
@@ -46,8 +49,8 @@ class HotkeyGuard(QObject):
         super().__init__(qapp)
         self._combos = combos
         # The keys whose press was swallowed, by scan code, since the key code
-        # changes with the modifiers, and when each last came up.
-        self._swallowed: dict[int, int | None] = {}
+        # changes with the modifiers: (time of the last event, came up with it).
+        self._swallowed: dict[int, tuple[int, bool]] = {}
         qapp.focusWindowChanged.connect(self._watch)
         self._watch(qapp.focusWindow())
 
@@ -61,27 +64,34 @@ class HotkeyGuard(QObject):
             key = event.nativeScanCode() or event.key()
             # The modifiers may come up first; the repeats that follow are
             # still those of the hotkey, not a held Space.
-            if not self._repeats(key, event):
+            if not (self._still_down(key, event) or self._is_hotkey(event)):
                 self._swallowed.pop(key, None)
-                if not self._is_hotkey(event):
-                    return False
-                self._swallowed[key] = None
+                return False
+            self._swallowed[key] = event.timestamp(), False
             event.accept()  # an ignored override goes on to the shortcuts
             return True
         if kind == QEvent.Type.KeyRelease:
             key = event.nativeScanCode() or event.key()
             if key in self._swallowed:
-                self._swallowed[key] = event.timestamp()
+                self._swallowed[key] = event.timestamp(), not event.isAutoRepeat()
         return False
 
-    def _repeats(self, key: int, event) -> bool:
-        """Whether this is an auto-repeat of a press swallowed before. X11
-        repeats in pairs of a release and a press with the same time, and Qt
-        marks them only when it finds both in its queue at once: about one pair
-        in twenty comes as a new press."""
+    def _still_down(self, key: int, event) -> bool:
+        """Whether this press only repeats one swallowed before.
+
+        Qt's own mark does not tell. On Windows a repeat arrives as a new press,
+        without a release before it, once a modifier came up since the last one.
+        On X11 repeats are pairs of a release and a press with the same time,
+        and about one pair in twenty is not marked. So the key is down until it
+        really comes up, and that release is not lost: it is, when another
+        program has the keyboard by then, and the key counts as up once it has
+        been silent for longer than any repeat takes to come."""
         if key not in self._swallowed:
             return False
-        return event.isAutoRepeat() or event.timestamp() == self._swallowed[key]
+        last, up = self._swallowed[key]
+        if up:
+            return event.timestamp() == last != 0  # 0: an event without a time
+        return event.isAutoRepeat() or event.timestamp() - last <= _REPEATS_WITHIN_MS
 
     def _is_hotkey(self, event) -> bool:
         """Whether this press completes a hotkey and is not wanted as a key.

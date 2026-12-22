@@ -26789,6 +26789,8 @@ def _own_hotkey_operates_no_control():
     also pressed "Don't insert", and the text was gone. Space alone still
     presses, fields still take what is typed, AltGr included, and the hotkey
     dialog still gets the combination it is there to capture."""
+    from itertools import product
+
     from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QKeyEvent
     from PySide6.QtWidgets import (
@@ -26819,7 +26821,7 @@ def _own_hotkey_operates_no_control():
     guard = HotkeyGuard(app, lambda: combos)
     plain, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
     ctrl_alt = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
-    space, clock = (Qt.Key.Key_Space, " "), [0]
+    space, clock, tick = (Qt.Key.Key_Space, " "), [1000], 5
 
     def send(window, kind, key, modifiers, repeat=False):
         """The way the platform delivers it: to the window, which looks for
@@ -26831,13 +26833,13 @@ def _own_hotkey_operates_no_control():
         return QApplication.sendEvent(window.windowHandle(), event) and event.isAccepted()
 
     def press(window, key, modifiers=plain, **kwargs):
-        clock[0] += 5
+        clock[0] += tick
         shortcut = send(window, QEvent.Type.ShortcutOverride, key, modifiers, **kwargs)
         send(window, QEvent.Type.KeyPress, key, modifiers, **kwargs)
         return shortcut
 
     def release(window, key, modifiers=plain, **kwargs):
-        clock[0] += 5
+        clock[0] += tick
         send(window, QEvent.Type.KeyRelease, key, modifiers, **kwargs)
 
     def tap(window, key, modifiers=plain):
@@ -26872,12 +26874,44 @@ def _own_hotkey_operates_no_control():
         press(top, space, ctrl_alt)
         press(top, space, repeat=True)
         release(top, space)
-        clock[0] -= 5
+        clock[0] -= tick
         press(top, space)
         release(top, space)
         assert clicks == [1], "a repeat of the hotkey pressed the focused button"
         tap(top, space)
         assert clicks == [1, 1], "the next Space alone was swallowed"
+        # Windows forgets the held key when a modifier comes up, and its next
+        # repeat arrives as a new press with no release before it.
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        for first_up, focus in product((ctrl, plain), (button, line, plain_text)):
+            show(top, focus)
+            press(top, space, ctrl_alt)
+            press(top, space, ctrl_alt, repeat=True)
+            for modifiers in dict.fromkeys((first_up, plain)):
+                press(top, space, modifiers)
+                press(top, space, modifiers, repeat=True)
+            release(top, space)
+            assert clicks == [1, 1], (first_up, "a repeat pressed the focused button")
+            assert line.text() == plain_text.toPlainText() == "", (first_up, "blanks typed")
+        show(top, button)
+        # The release went to another program. The key counts as up after a
+        # while, and at once when a release was seen.
+        press(top, space, ctrl_alt)
+        clock[0] += 3000
+        tap(top, space)
+        assert clicks == [1] * 3, "a lost release swallowed the next Space alone"
+        # Events without a time, as a program that sends them may leave it.
+        tick = clock[0] = 0
+        show(top, line)
+        press(top, space, ctrl_alt)
+        release(top, space, repeat=True)
+        press(top, space, repeat=True)
+        release(top, space)
+        assert line.text() == "", "a repeat without a time typed a blank"
+        show(top, button)
+        tap(top, space)
+        assert clicks == [1] * 4, "without a time the next Space alone was swallowed"
+        clicks[:], clock[0], tick = [1, 1], 9000, 5
         # A button pressed by Space alone must not stay down.
         press(top, space)
         release(top, space, ctrl_alt)
