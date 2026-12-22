@@ -42,12 +42,13 @@ def h3(r):
 
 @case("H4 BACKLOG 103: Quit during a model download", repeat=1)
 def h4(r):
-    shutil.rmtree(OUT / "hf4", ignore_errors=True); r.env_extra = {"HF_HOME": str(OUT / "hf4")}
-    r.start(model="medium"); r.field(); K.tap("f9"); r.wait("app.state", "recording", 6, .1); A.play(speech("fox")); K.tap("f9"); time.sleep(2.5); size = sum(f.stat().st_size for f in (OUT / "hf4").rglob("*") if f.is_file())
-    t = time.time(); r.c("later(app._quit)", timeout=4); g = r.gone(3); again = r.spawn(); c2 = None
+    hf = OUT / "hf4"; shutil.rmtree(hf, ignore_errors=True); r.env_extra = {"HF_HOME": str(hf)}
+    size = lambda: sum(f.stat().st_size for f in hf.rglob("*") if f.is_file()) >> 20
+    r.start(model="large-v3"); r.field(); K.tap("f9"); r.wait("app.state", "recording", 6, .1); A.play(speech("fox")); K.tap("f9"); time.sleep(1.5); mb = size()
+    first = r.proc; t = time.time(); r.c("later(app._quit)", timeout=4); time.sleep(1.5); alive = first.poll() is None; r.env_extra = {**r.env_extra, "LTM_DBG_PORT": "53112"}; again = r.spawn(); code = None
     try:
-        c2 = again.wait(8)
+        code = again.wait(6)
     except Exception:
         again.kill()
-    r.gone(240); took = round(time.time() - t, 1); shutil.rmtree(OUT / "hf4", ignore_errors=True)
-    return took < 6, brief(["MB before quit", size >> 20, "gone within 3 s", g, "second start exit", c2, "process gone after", took])
+    first.wait(240); took = round(time.time() - t, 1); end = size(); shutil.rmtree(hf, ignore_errors=True)
+    return not alive, brief({"MB at quit": mb, "process still there 1.5 s after Quit": alive, "second start (None = runs, 0 = only pinged)": code, "seconds until gone": took, "MB then": end})

@@ -13,7 +13,7 @@ def voices():
 
 
 def say(text, path, rate=0):
-    path = Path(path).resolve()
+    path = Path(path).resolve(); path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         out = _ps(f"Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = {rate}; "
                   f"$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono'); $s.SetOutputToWaveFile('{path}', $f); $s.Speak('{text}'); $s.Dispose()")
