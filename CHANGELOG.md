@@ -678,14 +678,19 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   to disappear into the app's own window; it now goes to the clipboard with a
   notification, or into the window you change to while it is transcribed. (#534)
 - **A model download server that never answers no longer blocks the app** in
-  "transcribing" forever; the recording is kept and can be transcribed again.
-  (#534)
+  "transcribing" forever, also where the network lets huggingface.co through but
+  not its storage servers; the recording is kept and can be transcribed again.
+  A slow proxy gets 20 seconds to answer, or more through
+  `HF_HUB_DOWNLOAD_TIMEOUT`. (#534)
 - **Precision float16 or int8_float16 no longer makes every dictation fail on
   the CPU**; the CPU's automatic precision is used instead. (#534)
 - **Parakeet completes an interrupted download** and a change of precision in a
-  custom model folder instead of asking you to delete the folder. (#534)
+  custom model folder instead of asking you to delete the folder, and the
+  percentage shown meanwhile is right. (#534)
 - **A model folder entered as `~/…` is the one in your home folder**; a path
-  that is not a full one is refused with a message. (#534)
+  that is not a full one is refused with a message, before a download as well.
+  **Open folder** follows `~` and variables in `HF_HOME` and `HF_HUB_CACHE`.
+  (#534)
 - **Fallback engine:** dictating words from your custom vocabulary is no longer
   dropped as a recognition error, Home, Engine page and tray name the engine
   that is really running, the switch also frees the model a test in Settings had
