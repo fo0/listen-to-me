@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 
 from . import netutil
@@ -268,6 +269,38 @@ def _warn_if_key_travels_in_clear(url: str, api_key: str) -> None:
     )
 
 
+_THINK_TAG = re.compile(r"<(/?)think>", re.IGNORECASE)
+
+
+def _without_reasoning(answer: str) -> str:
+    """`answer` without the thinking a reasoning model put in front of it.
+
+    Many servers separate a model's reasoning from its answer, but not all do:
+    then `content` starts with a `<think>…</think>` block — or holds only the
+    closing tag, where the chat template already swallowed the opening one —
+    and the thoughts landed at the cursor. An opened block that is never
+    closed is a reply cut off while it was still thinking: no answer at all.
+
+    Only the first tag decides, and only where it can be such a block. A text
+    that is about the tag keeps it: an opening one further down, or a closing
+    one set into a sentence ("the </think> tag").
+    """
+    tag = _THINK_TAG.search(answer)
+    if tag is None:
+        return answer
+    if not tag[1]:
+        if answer[: tag.start()].strip():
+            return answer
+        tag = _THINK_TAG.search(answer, tag.end())
+        while tag is not None and not tag[1]:
+            tag = _THINK_TAG.search(answer, tag.end())
+        return "" if tag is None else answer[tag.end() :].strip()
+    before, after = answer[: tag.start()], answer[tag.end() :]
+    if re.search(r"[ \t\"'`“(]$", before) and re.match(r"[ \t]*\S", after):
+        return answer
+    return after.strip()
+
+
 def refine(text: str, acfg: dict) -> str:
     problem = config_problem(acfg)
     if problem is not None:
@@ -340,6 +373,7 @@ def refine(text: str, acfg: dict) -> str:
         # subscript. Without it the user is shown "list indices must be
         # integers" instead of the response that caused it.
         raise AssistantError(f"unexpected API response: {data!r:.200}") from exc
+    result = _without_reasoning(result)
     if not result:
         raise AssistantError("assistant returned an empty response")
     log.info("assistant refined %d -> %d chars", len(text), len(result))

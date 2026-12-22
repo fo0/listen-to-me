@@ -6544,6 +6544,76 @@ def _assistant_config_is_checked():
             raise AssertionError(f"refine accepted an assistant config with no {named}")
 
 
+@contextlib.contextmanager
+def _assistant_endpoint(answer):
+    """`requests` faked for `assistant.refine` (absent in the light CI env):
+    `answer` is the body text of every response, or a function that gets the
+    request's headers and returns it (or raises)."""
+    import types
+
+    def _post(url, json=None, headers=None, **kwargs):
+        body = answer(headers) if callable(answer) else answer
+        pieces = iter((body.encode(), b""))
+        return types.SimpleNamespace(
+            raise_for_status=lambda: None,
+            close=lambda: None,
+            raw=types.SimpleNamespace(read1=lambda amt, decode_content=None: next(pieces)),
+        )
+
+    fake = types.ModuleType("requests")
+    fake.post = _post
+    saved = sys.modules.get("requests")
+    sys.modules["requests"] = fake
+    try:
+        yield
+    finally:
+        if saved is None:
+            del sys.modules["requests"]
+        else:
+            sys.modules["requests"] = saved
+
+
+def _assistant_answer_comes_without_its_thinking():
+    """A reasoning model's `<think>…</think>` in front of the answer never
+    reaches the cursor (#534) — with or without the opening tag, which some
+    servers swallow. A reply that is nothing but thinking is an empty answer,
+    and a text about the tag keeps it."""
+    import json
+
+    from listen_to_me import assistant
+
+    acfg = {"base_url": "http://localhost:11434/v1", "model": "m", "system_prompt": "fix it"}
+
+    def refined(content: str) -> str:
+        with _assistant_endpoint(json.dumps({"choices": [{"message": {"content": content}}]})):
+            return assistant.refine("hello", acfg)
+
+    for content in (
+        "<think>\nThe user wants…\n</think>\n\nHello.",
+        "  <THINK>hm</THINK>Hello.",
+        "<think></think> Hello.",
+        "The user wants a greeting.\n</think>\n\nHello.",
+        "The user wants a greeting.</think>Hello.",
+        "</think>\nHello.",
+    ):
+        assert refined(content) == "Hello.", content
+    for content in ("<think>only thoughts</think>", "<think>cut off", "thoughts\n</think>\n"):
+        try:
+            refined(content)
+        except assistant.AssistantError as exc:
+            assert "empty response" in str(exc), (content, exc)
+        else:
+            raise AssertionError(f"thinking was handed over as the answer: {content!r}")
+    for content in (
+        "It puts <think>notes</think> in front.",
+        "Close it with the </think> tag.",
+        "Close it with `</think>`.",
+    ):
+        assert refined(content) == content, content
+    kept = "Close it with </think>.\n</think>\nReally."
+    assert refined(f"<think>hm</think>{kept}") == kept
+
+
 def _assistant_profiles_follow_the_source():
     """One connection, two profiles: the microphone's and the second recording
     source's (#191).
@@ -24832,6 +24902,7 @@ _LIGHT_CHECKS = [
     ("an unknown source is logged, not answered silently",
      _an_unknown_source_is_logged_not_answered_silently),
     ("assistant config is checked", _assistant_config_is_checked),
+    ("assistant answer comes without its thinking", _assistant_answer_comes_without_its_thinking),
     ("assistant profiles follow the source", _assistant_profiles_follow_the_source),
     ("assistant destination names where a recording goes",
      _assistant_destination_names_where_a_recording_goes),

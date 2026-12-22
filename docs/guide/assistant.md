@@ -2,7 +2,8 @@
 
 Off by default. When enabled, the raw transcript is sent to an
 OpenAI-compatible `/chat/completions` endpoint and the _answer_ is inserted
-instead. The default configuration targets a local [Ollama](https://ollama.com):
+instead. A reasoning model's `<think>…</think>` block in front of the answer is
+left out. The default configuration targets a local [Ollama](https://ollama.com):
 
 ```jsonc
 "assistant": {
