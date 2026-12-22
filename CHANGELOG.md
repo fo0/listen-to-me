@@ -654,7 +654,10 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   records until it is back, then the picked one is used again, and **Refresh**
   finds newly plugged devices. The pick is stored by its name
   (`input_device_name`, `system_audio.device_name`), so another device that
-  takes its place in the list is no longer recorded instead. (#534)
+  takes its place in the list is no longer recorded instead. On Windows this
+  also covers **System default** and the microphone tests. A microphone picked
+  in an older version is named once, so you notice if it is the wrong one.
+  (#534)
 - **A device picked under "Other input devices" is really used** for system
   audio, as long as its name still matches. (#534)
 - **The setup wizard keeps the microphone you picked** when you press
