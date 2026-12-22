@@ -147,3 +147,19 @@ def pid_at(x, y):
 
 def maximize(h, on=True):
     u32.ShowWindow(h, 3 if on else 9)
+
+
+def cls(h):
+    b = ctypes.create_unicode_buffer(200); u32.GetClassNameW(wintypes.HWND(h), b, 200); return b.value
+
+
+def fronts(n=10, wait=.2):
+    """Who is in front over the next moments: class and title, without repeats."""
+    import time
+    out = []
+    for _ in range(n):
+        h, t, _p = foreground(); x = [cls(h), t]
+        if not out or out[-1] != x:
+            out.append(x)
+        time.sleep(wait)
+    return out

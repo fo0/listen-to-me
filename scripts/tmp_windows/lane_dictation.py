@@ -1,5 +1,5 @@
 """TEMPORARY (#534): dictation end to end (b) and where the text goes (e)."""
-import ctypes, json, subprocess, time
+import ctypes, json, subprocess, sys, time
 from ctypes import wintypes
 
 import pyperclip
@@ -151,11 +151,11 @@ def a13(r):
 @case("A14 another program holds the clipboard open during the insertion")
 def a14(r):
     r.start(); r.field(); r.clear(); r.mark(); K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("fox")); out = []
-    held = K.u32.OpenClipboard(None)
-    try:
-        K.tap("f9"); r.wait_idle(); time.sleep(1.5); out += [bool(held), r.text(), r.msgs(), [x[-160:] for x in r.log().splitlines() if "lipboard" in x or "inserted" in x]]
-    finally:
+    holder = subprocess.Popen([sys.executable, "-c", "import ctypes, time; u = ctypes.windll.user32; print(u.OpenClipboard(None), flush=True); time.sleep(9); u.CloseClipboard()"], stdout=subprocess.PIPE, text=True)
+    held = holder.stdout.readline().strip(); mine = K.u32.OpenClipboard(None)
+    if mine:
         K.u32.CloseClipboard()
+    K.tap("f9"); r.wait_idle(); time.sleep(1); out += [f"held {held}, free for others: {mine}, still held: {holder.poll() is None}", r.text(), r.msgs(), [x[-160:] for x in r.log().splitlines() if "lipboard" in x or "inserted" in x]]; holder.wait(20)
     y = r.take("meeting"); return bool(out[1] or out[2]) and said(y["text"], "meeting"), brief([out, y])
 
 
@@ -275,10 +275,21 @@ def e6(r):
     if geo[2] <= 0:
         return None, f"tray icon has no place on screen: {geo} {note}"
     choose = lambda word: tray_choose(r, word, "e6-" + word.replace(" ", "-"))
-    v1 = choose("Start recording"); st = r.wait("app.state", "recording", 5, .1); fg1 = K.foreground(); A.play(speech("fox")); time.sleep(.3)
-    v2 = choose("Stop"); r.wait_idle(); fg2 = K.foreground(); m = r.msgs()
+    v1 = choose("Start recording"); st = r.wait("app.state", "recording", 5, .1); fg1 = K.fronts(); A.play(speech("fox")); time.sleep(.3)
+    v2 = choose("Stop"); fg2 = K.fronts(20); r.wait_idle(); m = r.msgs()
     ok = st and (said(r.text(), "fox") or (r.text() == "" and any("clipboard" in x for x in m)))
     return ok, brief([geo, v1, v2, st, fg1, fg2, r.text(), m, r.hist(), "clip " + pyperclip.paste()])
+
+
+@case("E8 tray icon menu: Start, click into the field, speak, Stop from the menu")
+def e8(r):
+    r.start(); time.sleep(2); promote(r); time.sleep(3); r.field(); r.clear(); r.mark(); h = K.find("FIELD", r.fieldproc.pid)
+    v1 = tray_choose(r, "Start recording", "e8-start"); st = r.wait("app.state", "recording", 5, .1); K.click(200, 150); time.sleep(.5); fg1 = K.fronts(3); A.play(speech("fox")); time.sleep(.3)
+    v2 = tray_choose(r, "Stop", "e8-stop"); fg2 = K.fronts(20); r.wait_idle(); r.shot("e8-after"); m = r.msgs(); t = r.text()
+    y = None
+    v3 = tray_choose(r, "Start recording", "e8-start2"); r.wait("app.state", "recording", 5, .1); K.click(200, 150); time.sleep(.5); A.play(speech("meeting")); time.sleep(.3); K.tap("f9"); r.wait_idle(); y = r.text()
+    ok = st and (said(t, "fox") or any("clipboard" in x for x in m))
+    return ok, brief(["in front after the click", fg1, "after Stop", fg2, "field", t, m, r.hist(), "Start in the menu, click, F9:", y, [v1, v2, v3], [x[-120:] for x in r.log().splitlines() if "inserted" in x]])
 
 
 @case("E7 dictation into a field of the app itself")

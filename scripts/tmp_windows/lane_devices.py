@@ -225,7 +225,7 @@ def c14(r):
 def pulled(r, pick):
     ready(default=CABLE if pick else HIFI); r.start(); out = [pick and pick_mic(r, HIFI)]
     r.field(); r.clear(); r.mark(); K.tap("f9"); r.wait("app.state", "recording", 5, .1)
-    A.play(speech("fox"), "Hi-Fi Cable Input"); plug("hifi", False, .1); seen = []
+    A.play(speech("fox"), "Hi-Fi Cable Input"); out.append(("pnputil while the stream is open", plug("hifi", False, .1), A.pnp_state(IDS["hifi"]), "Windows lists", mme())); seen = []
     for _ in range(12):
         t = time.time(); s = r.c("app.state", timeout=8); seen.append((s, round(time.time() - t, 1))); time.sleep(.4)
     out.append(seen); t = time.time()
@@ -239,7 +239,7 @@ def pulled(r, pick):
 @case("C18 system audio 'Automatic' records the output that is the Windows default", repeat=1)
 def c18(r):
     ready(); out = []; ok = True
-    for render, cable, wav in (("CABLE Input", "CABLE Input", "report"), ("Speakers (VB-Audio Hi-Fi", "Hi-Fi Cable Input", "meeting")):
+    for render, cable, wav in (("CABLE Input", "CABLE Input", "report"), ("Hi-Fi Cable Input", "Hi-Fi Cable Input", "meeting")):
         d = A.set_default_by(render, "render"); r.start(**SYS); x = r.take(wav, "f10", cable=cable); good = said(x["text"], wav); ok &= good
         out.append((good, d, A.defaults()["render"], x["text"], x["msgs"], device_line(r), [l[-140:] for l in r.log().splitlines() if "auto-selected" in l]))
     A.set_default_by("CABLE Input", "render"); return ok, brief(out)
@@ -278,6 +278,49 @@ def c19(r):
 @case("C20 the takes after the default microphone was pulled during one", repeat=1)
 def c20(r):
     return after_pull(r, False)
+
+
+def gone_during(r, pick, how):
+    """The device really ends under the open stream; then the next takes."""
+    import subprocess
+    ready(default=CABLE if pick else HIFI); r.start(); out = [pick and pick_mic(r, HIFI)]; good = {}
+    r.field(); r.clear(); r.mark(); K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("fox"), "Hi-Fi Cable Input")
+    try:
+        if how == "off":
+            out.append(("endpoint off", A.show_endpoint(HIFI, False), "Windows lists", mme()))
+        else:
+            subprocess.run(["powershell", "-NoProfile", "-Command", "Restart-Service Audiosrv -Force"], capture_output=True); out.append(("audio service restarted", "Windows lists", mme()))
+        seen = []
+        for _ in range(12):
+            t = time.time(); st = r.c("app.state", timeout=8); seen.append((st, round(time.time() - t, 1))); time.sleep(.4)
+        t = time.time(); ended = r.state() != "recording"
+        if not ended:
+            K.tap("f9")
+        idle = r.wait_idle(60); good["first text"] = idle and said(r.text(), "fox"); good["no freeze"] = max(x[1] for x in seen) < 3
+        out += [("ended by itself", ended, "states", sorted(set(seen)), "idle after", round(time.time() - t, 1)), r.text(), r.msgs(), device_line(r)]
+        for label in ("1st after", "2nd after"):
+            x = r.take("meeting", cable="Hi-Fi Cable Input" if how != "off" else "CABLE Input"); good[label] = said(x["text"], "meeting"); out.append((label, x["text"], x["msgs"], device_line(r)))
+    finally:
+        A.show_endpoint(HIFI, True); time.sleep(1.5)
+    x = r.take("report", cable="Hi-Fi Cable Input" if pick else "CABLE Input") if pick or A.set_default_by(CABLE) else {}
+    good["device back"] = said(x["text"], "report"); out.append(("device back", x["text"], x["msgs"], device_line(r)))
+    out.append([l[-220:] for l in r.logfile.read_text(encoding="utf-8", errors="replace").splitlines() if "WARN" in l or "ERROR" in l])
+    return all(good.values()), brief([good, out])
+
+
+@case("C21 the picked microphone disappears for good during a take")
+def c21(r):
+    return gone_during(r, True, "off")
+
+
+@case("C22 the default microphone disappears for good during a take")
+def c22(r):
+    return gone_during(r, False, "off")
+
+
+@case("C23 Windows Audio restarts during a take")
+def c23(r):
+    return gone_during(r, True, "service")
 
 
 @case("C15 the picked microphone is pulled in the middle of a take (BACKLOG 97)")

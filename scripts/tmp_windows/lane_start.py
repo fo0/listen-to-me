@@ -28,7 +28,7 @@ RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 def run_entries():
     out = {}
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN) as k:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
         i = 0
         while True:
             try:
@@ -194,7 +194,7 @@ def g9(r):
 @case("G11 autostart switched on in a Windows profile without the Run key", repeat=1)
 def g11(r):
     before = {}
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN) as k:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
         for i in range(winreg.QueryInfoKey(k)[1]):
             n, v, kind = winreg.EnumValue(k, i); before[n] = (v, kind)
     winreg.DeleteKey(winreg.HKEY_CURRENT_USER, RUN)
@@ -202,6 +202,6 @@ def g11(r):
         r.start(autostart=True); time.sleep(1); m = json.loads(r.c("print(json.dumps([m for t, m in MSGS]))")); got = run_entries()
         return bool(got), brief([got, m, [x for x in r.logfile.read_text(encoding="utf-8", errors="replace").splitlines() if "utostart" in x or "Error" in x]])
     finally:
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN) as k:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
             for n, (v, kind) in before.items():
                 winreg.SetValueEx(k, n, 0, kind, v)

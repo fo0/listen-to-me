@@ -1,5 +1,5 @@
 """TEMPORARY (#534): speech, playback, endpoints and plugging for the check."""
-import ctypes, subprocess, sys, wave
+import ctypes, subprocess, sys, time, wave
 from pathlib import Path
 
 
@@ -106,3 +106,28 @@ def pnp(hint):
 def pnp_set(instance, on):
     r = subprocess.run(["pnputil", "/enable-device" if on else "/disable-device", instance], capture_output=True, text=True)
     return r.returncode, r.stdout.strip().splitlines()[-1:]
+
+
+ENDPOINT = {}
+
+
+def show_endpoint(hint, on, flow="capture"):
+    """"Disable" / "Enable" of the Sound control panel. Unlike pnputil, which a
+    driver may refuse while a stream is open, this ends the stream under it."""
+    import comtypes
+    from pycaw.api.policyconfig import IPolicyConfig
+    from pycaw.constants import CLSID_CPolicyConfigClient
+    _com()
+    if (hint, flow) not in ENDPOINT:  # a disabled one may have no name any more
+        for e in endpoints():
+            if e["flow"] == flow and hint in (e["name"] or "") and ("Hi-Fi" in e["name"]) == ("Hi-Fi" in hint) and e["state"] == 1:
+                ENDPOINT[hint, flow] = e["id"]
+    which = ENDPOINT.get((hint, flow))
+    if which is None:
+        return "no such endpoint"
+    comtypes.CoCreateInstance(CLSID_CPolicyConfigClient, IPolicyConfig, comtypes.CLSCTX_ALL).SetEndpointVisibility(which, int(on)); time.sleep(.3)
+    return "state now", [x["state"] for x in endpoints() if x["id"] == which]
+
+
+def pnp_state(instance):
+    return _ps(f"Get-PnpDevice -InstanceId '{instance}' | % {{ $_.Status + ' ' + $_.Problem }}")
