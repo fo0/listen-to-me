@@ -2336,8 +2336,8 @@ class App:
         if take is not None:
             self.running_take = take
             if take.entry is not None:
-                # Its "Transcribing…" row: the state change re-rendered an
-                # open History page before the recording was on disk (#534).
+                # Its "Transcribing…" row: an open History page is otherwise
+                # not told before the transcription is over (#534).
                 self.post("take_kept")
         try:
             if retry is not None and audio is None:

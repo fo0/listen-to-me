@@ -3461,7 +3461,7 @@ def _failed_take_is_kept_and_retried():
 
         # --- the recording is on disk before the model runs ----------------
         # …and an open History page is told, or its "Transcribing…" row never
-        # appears: it re-rendered at the state change, before that (#534).
+        # appears: nothing else tells it before the take is over (#534).
         during: list[dict] = []
         posted: list[tuple] = []
 
@@ -18589,8 +18589,66 @@ def _history_page_joins_recordings_to_transcripts():
                 view, window._history_view(),
             )
             focused = window.focusWidget()
-            assert isinstance(focused, QLabel) and focused is not body, focused
+            assert focused is body, focused
             assert focused.selectedText() == "transcript", focused.selectedText()
+            # A take builds its own row, at both ends of its transcription, and
+            # no other: 300 of them blocked the main thread for a second each
+            # time (#534). An expanded one therefore stays expanded, and Tab
+            # still walks the rows from top to bottom.
+            long_text = " ".join(f"word{index}" for index in range(200))
+            stub.history.add(long_text, timestamp=now - 100)
+            window.history_changed()
+            [more] = [
+                b for b in window._history_inner.findChildren(QPushButton)
+                if b.text() == _settings_module._HISTORY_MORE_LABEL
+            ]
+            more.click()
+            built: list[str] = []
+            for name in ("_history_row", "_recording_row"):
+                def _build(entry, _real=getattr(window, name), _name=name):
+                    built.append(_name)
+                    return _real(entry)
+
+                setattr(window, name, _build)
+
+            def tab_walks_the_rows() -> bool:
+                controls = [
+                    control for shown_row in window._history_rows()
+                    for control in _settings_module._tab_controls(shown_row)
+                ]
+                walked, widget = [], window._history_scroll
+                while len(walked) < len(controls):
+                    widget = widget.nextInFocusChain()
+                    if widget is window._history_scroll:
+                        break
+                    if widget in controls:
+                        walked.append(widget)
+                return walked == controls
+
+            assert tab_walks_the_rows()
+            fresh = store.keep(audio, SOURCE_MIC, status="pending")
+            stub.state = "processing"
+            window.set_app_state("processing")
+            window.history_changed()
+            assert built == ["_recording_row"], built
+            row("Transcribing…")
+            assert tab_walks_the_rows()
+            store.set_status(fresh["id"], "ok", "")
+            stub.history.add("The words of it.", timestamp=fresh["time"])
+            stub.state = "idle"
+            window.set_app_state("idle")
+            assert built == ["_recording_row", "_history_row"], built
+            assert "Play" in row("The words of it.")[1] and "Transcribing…" not in page_text()
+            assert tab_walks_the_rows()
+            assert window._history_rows()[0].property("historyKey") == f"take:{fresh['id']}"
+            assert more.text() == _settings_module._HISTORY_LESS_LABEL and long_text in page_text()
+            assert len(window._retry_buttons) == len(store.entries()), window._retry_buttons
+            del window._history_row, window._recording_row
+            store.remove(fresh["id"])
+            for text in ("The words of it.", long_text):
+                stub.history.remove(text)
+            window.history_changed()
+            assert long_text not in page_text() and "The words of it." not in page_text()
             # A Delete… further down leaves the list where it is, too, with the
             # focus on the row that moved up — it used to jump near the top.
             view = window._history_view()

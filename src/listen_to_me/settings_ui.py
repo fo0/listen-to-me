@@ -1156,21 +1156,17 @@ class SettingsWindow(QDialog):
         the Qt main thread (by `set_app_state`, and by App once a take's
         recording is kept, or for a retry it refused before any state change).
 
-        Nobody asked for this re-render, and every take causes two: focus,
-        selected text and scroll position stay as they were."""
+        Nobody asked for this re-render, and every take causes two: only the
+        rows that changed are built, the others stay as they are — expanded,
+        focused, with their selected text — and where they are."""
         if self.isVisible() and self.stack.currentIndex() == self._history_index:
-            key, slot = self._history_focus()
-            focused = self.focusWidget() if key is not None else None
-            selected = None
-            if isinstance(focused, QLabel) and focused.hasSelectedText():
-                selected = focused.text(), focused.selectionStart(), len(focused.selectedText())
-            view = self._history_view()
-            self._refresh_history()
-            self._restore_history_view(*view)
-            self._restore_history_focus(key, slot)
             focused = self.focusWidget()
-            if selected and isinstance(focused, QLabel) and focused.text() == selected[0]:
-                focused.setSelection(*selected[1:])
+            key, slot = self._history_focus()
+            view = self._history_view()
+            self._refresh_history(keep=True)
+            self._restore_history_view(*view)
+            if self.focusWidget() is not focused:
+                self._restore_history_focus(key, slot)
         else:
             self._history_rendered = False
 
@@ -3317,6 +3313,9 @@ class SettingsWindow(QDialog):
         # The kept take the app is transcribing right now, as of the last
         # render (_refresh_history) — its row says "Transcribing…".
         self._transcribing_take: str | None = None
+        # The rendered rows, top to bottom, each with what it shows: its entry
+        # and whether that is the take being transcribed.
+        self._history_shown: list[tuple[QWidget, tuple[dict, bool]]] = []
         # Whether listing the kept recordings has failed and been logged — the
         # page re-renders on every keystroke in the search field.
         self._failed_takes_logged = False
@@ -6580,22 +6579,31 @@ class SettingsWindow(QDialog):
 
     # ---------------------------------------------------------- history UI
 
-    def _clear_history_rows(self) -> None:
-        # Remove every row widget but keep the trailing stretch. Detach + hide
+    def _clear_history_rows(self, keep: bool = False) -> None:
+        # Remove every row widget but keep the trailing stretch — with `keep`
+        # only the notes, see `_insert_history_rows`. Detach + hide
         # before deleteLater: the deletion only happens once the event loop
         # runs, and a still-parented row keeps painting until then — visible as
         # ghost rows behind the freshly inserted ones when the list is rebuilt
         # twice in one pass (page change + a finished dictation). Same fix as
         # HomePage._clear_layout.
-        while self._history_layout.count() > 1:
-            item = self._history_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
-        self._retry_buttons = []
-        self._play_buttons = []
+        kept = [row for row, _shown in self._history_shown] if keep else []
+        for index in reversed(range(self._history_layout.count() - 1)):
+            widget = self._history_layout.itemAt(index).widget()
+            if widget not in kept:
+                self._drop_history_widget(widget)
+        if not keep:
+            self._history_shown = []
+
+    def _drop_history_widget(self, widget: QWidget) -> None:
+        """Take a row or a note out of the list, and a row's buttons out of
+        the ones that follow the app's state."""
+        for buttons in (self._retry_buttons, self._play_buttons):
+            buttons[:] = [entry for entry in buttons if not widget.isAncestorOf(entry[0])]
+        self._history_layout.removeWidget(widget)
+        widget.hide()
+        widget.setParent(None)
+        widget.deleteLater()
 
     def _on_history_filter_changed(self, *_args) -> None:
         """Re-render debounced: rebuilding up to 300 transcript rows on every
@@ -6603,9 +6611,11 @@ class SettingsWindow(QDialog):
         (*_args: textChanged passes the new text, which is read from the field.)"""
         self._history_filter_timer.start()
 
-    def _refresh_history(self) -> bool:
+    def _refresh_history(self, keep: bool = False) -> bool:
         """Re-render the list; False when the history file could not be
-        read (the page then says so), True otherwise.
+        read (the page then says so), True otherwise. With `keep` a row that
+        would come out the same is not built again: 300 of them block the main
+        thread for a second or more, at both ends of a transcription (#534).
 
         The recordings kept of every take (#363, #506) come from their own
         store. One whose transcript is listed rides on that transcript's row
@@ -6623,7 +6633,7 @@ class SettingsWindow(QDialog):
 
         self._history_rendered = True
         self._history_filter_timer.stop()  # a pending re-render is this one
-        self._clear_history_rows()
+        self._clear_history_rows(keep)
         takes = self._recording_entries()
         # The take the app is transcribing right now: the newest "pending"
         # one while it processes a fresh take (a retry reads a settled one).
@@ -6668,6 +6678,7 @@ class SettingsWindow(QDialog):
                 else "History is off — new transcripts are not stored. Turn on "
                 "“Keep a history of transcribed text” above to collect them."
             ))
+            self._insert_history_rows(1, [])
             return True
         listed = merge_newest_first(stored, unjoined) if unjoined else stored
         # A recording without a transcript has no text, so only a date-like
@@ -6697,6 +6708,7 @@ class SettingsWindow(QDialog):
                 f"No transcript matches “{query}”. Clear the search field above "
                 "to see all of them again."
             ))
+            self._insert_history_rows(1, [])
             return True
         # The cap is a scrolling concern for the transcripts (up to 5000) and
         # the recordings whose transcription went fine or heard no speech (up
@@ -6728,18 +6740,40 @@ class SettingsWindow(QDialog):
         return True
 
     def _insert_history_rows(self, insert_at: int, entries: list[dict]) -> None:
-        """Insert a row per entry — a transcript's or a recording's own."""
-        for entry in entries:
-            if entry.get("recording_only"):
-                row = self._recording_row(entry)
+        """Make the list show a row per entry — a transcript's or a
+        recording's own — from layout index `insert_at` on. The rows
+        `_clear_history_rows` kept stay where their entry is still the same,
+        and the others go."""
+        shown = [
+            (entry, bool(entry.get("recording_only")) and entry["id"] == self._transcribing_take)
+            for entry in entries
+        ]
+        places = {_history_key(entry): place for place, (entry, _busy) in enumerate(shown)}
+        kept: dict[int, QWidget] = {}
+        last = -1
+        for row, was in self._history_shown:
+            place = places.get(row.property("historyKey"), -1)
+            if place > last and shown[place] == was:
+                kept[place], last = row, place
             else:
-                row = self._history_row(entry)
-            # Which row it is, so a re-render can put the focus back on it.
-            row.setProperty("historyKey", _history_key(entry))
-            self._history_layout.insertWidget(insert_at, row)
-            insert_at += 1
-        # Rebuilt rows join the end of the window's Tab chain, behind Save.
-        tab_after(self._history_scroll, self._history_inner)
+                self._drop_history_widget(row)
+        self._history_shown = []
+        before: QWidget = self._history_scroll
+        for place, (entry, _busy) in enumerate(shown):
+            row = kept.get(place)
+            if row is None:
+                if entry.get("recording_only"):
+                    row = self._recording_row(entry)
+                else:
+                    row = self._history_row(entry)
+                # Which row it is, so a re-render can put the focus back on it.
+                row.setProperty("historyKey", _history_key(entry))
+                self._history_layout.insertWidget(insert_at + place, row)
+                # A new row joins the end of the window's Tab chain, behind Save.
+                tab_after(before, row)
+            self._history_shown.append((row, shown[place]))
+            before = next(reversed(_tab_controls(row)), before)
+        self._sync_retry_buttons()  # a kept row's may still read "Retrying…"
 
     def _recording_entries(self) -> list[dict]:
         """The kept recordings, newest first, each marked "recording_only"
@@ -7301,8 +7335,9 @@ class SettingsWindow(QDialog):
         """Expand or re-collapse the one History row this button belongs to.
 
         The state lives on the button rather than in a set of expanded
-        entries: `_refresh_history` rebuilds every row from scratch (a finished
-        dictation and every keystroke in the search field do that), so a
+        entries: a finished dictation leaves the other rows as they are, and
+        where `_refresh_history` rebuilds every row from scratch (every
+        keystroke in the search field does that), a
         remembered expansion would have to be matched back onto rows that no
         longer exist — and matching a transcript by index is the mistake
         `TranscriptHistory.remove` exists to avoid.
@@ -7519,7 +7554,7 @@ class SettingsWindow(QDialog):
             log.exception("could not delete the transcript")
             failed = True
         view = self._history_view()
-        self._refresh_history()
+        self._refresh_history(keep=True)
         self._restore_history_view(*view)
         self._focus_history_row(place)
         if unreadable:
@@ -7663,7 +7698,7 @@ class SettingsWindow(QDialog):
             log.exception("could not delete the kept recording")
             failed = True
         view = self._history_view()
-        self._refresh_history()
+        self._refresh_history(keep=True)
         self._restore_history_view(*view)
         self._focus_history_row(place)
         if failed:
