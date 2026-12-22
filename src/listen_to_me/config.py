@@ -657,7 +657,7 @@ def bundled_portaudio_enabled() -> bool:
     default = bool(DEFAULTS.get("system_audio", {}).get("bundled_portaudio", True))
     try:
         path = config_dir() / "config.json"
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:  # as Config.load reads it
             stored = json.load(fh)
         section = stored.get("system_audio")
         if not isinstance(section, dict) or "bundled_portaudio" not in section:
@@ -885,6 +885,8 @@ class Config:
         # True while the file on disk could not be read: the in-memory data is
         # just the defaults then, and save() must not overwrite what may still
         # be an intact config (e.g. an AV/indexer holding the file at logon).
+        # App deletes and unregisters nothing by these defaults meanwhile (see
+        # app._history_limits, _retention_days, _sync_autostart).
         self.load_failed = False
         self.data: dict = copy.deepcopy(DEFAULTS)
         self.load()
@@ -892,7 +894,9 @@ class Config:
     def load(self) -> None:
         try:
             if self.path.exists():
-                with open(self.path, encoding="utf-8") as fh:
+                # -sig: an editor may write a byte order mark (older Notepad
+                # does), which json refuses — an intact file, not a corrupt one.
+                with open(self.path, encoding="utf-8-sig") as fh:
                     stored = json.load(fh)
                 self.data = _merge(copy.deepcopy(DEFAULTS), stored)
             else:

@@ -372,6 +372,105 @@ def _config_read_failure_never_costs_the_file():
         assert bad.read_text(encoding="utf-8") == broken  # and never touch the backup
 
 
+def _config_with_a_byte_order_mark_is_read():
+    """A config.json an editor saved with a byte order mark is read like any
+    other: json refuses the mark, and the app then ran on the defaults over an
+    intact file."""
+    from listen_to_me.config import Config
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "config.json"
+        path.write_text('{"language": "de", "history_max": 900}', encoding="utf-8-sig")
+        cfg = Config(path=path)
+        assert cfg.load_failed is False
+        assert cfg["language"] == "de" and cfg["history_max"] == 900
+        assert cfg.save() is True
+        assert not path.read_bytes().startswith(b"\xef\xbb\xbf")
+        assert not path.with_name(path.name + ".bad").exists()
+
+
+def _unreadable_config_deletes_and_unregisters_nothing():
+    """While config.json cannot be read, the app runs on defaults it must not
+    delete by: the start used to remove the autostart entry ("off" is the
+    default), purge recordings past the default day and trim the history to
+    the default 200 — then told the user nothing was lost. Checked on the real
+    App at start, for the hourly purge and for the first dictation. A save the
+    user makes puts the values in the window in force; one that could not move
+    the unreadable file aside does not."""
+    import json
+    import threading
+    import time
+
+    from listen_to_me import app as app_module
+    from listen_to_me.config import Config
+
+    _ensure_qapp()
+    day, now = 86400.0, time.time()
+
+    def settle():
+        for thread in threading.enumerate():
+            if thread.name in ("failed-takes-purge", "history-prune"):
+                thread.join(10)
+
+    synced: list = []
+    real = app_module.Config, app_module.failed_takes_dir, app_module.autostart.sync
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "config.json"
+        config.write_text('{"autostart": true, "history_max": 5000, "langu', encoding="utf-8")
+        stored = [{"time": now - (260 - n) * 60, "text": f"take {n}"} for n in range(260)]
+        stored[0]["time"] = now - 900 * day
+        history = Path(tmp) / "history.json"
+        history.write_text(json.dumps(stored), encoding="utf-8")
+        takes = Path(tmp) / "failed-takes"
+        takes.mkdir(mode=0o700)
+        take = takes / f"{'a' * 32}.wav"
+        take.write_bytes(b"RIFF")
+        take.with_suffix(".json").write_text(json.dumps({"time": now - 5 * day}), encoding="utf-8")
+
+        app_module.Config = lambda: Config(path=config)
+        app_module.failed_takes_dir = lambda: takes
+        app_module.autostart.sync = lambda desired, repair_block=False: synced.append(desired)
+        try:
+            app = app_module.App()
+            app._register_hotkey = lambda: None  # pynput; not what is checked here
+            assert app.cfg.load_failed is True
+
+            def untouched(entries, when):
+                settle()
+                assert len(app.history.entries()) == entries, (when, len(app.history.entries()))
+                assert take.exists(), f"{when}: a recording was deleted by the default retention"
+                assert not synced, f"{when}: the autostart entry was synced to a default"
+
+            app._sync_autostart()
+            untouched(260, "at start")
+            app_module.purge_when_due(app, now=time.monotonic() + 7200.0)
+            untouched(260, "hourly")
+            app.history.add("the first dictation")
+            untouched(261, "first dictation")
+
+            # The file cannot be moved aside either (still locked): not saved,
+            # so its own values are back at the next start — nothing goes yet.
+            real_replace = os.replace
+            os.replace = lambda *_args: (_ for _ in ()).throw(PermissionError("locked"))
+            try:
+                assert app.cfg.save() is False
+            finally:
+                os.replace = real_replace
+            app.apply_settings()
+            untouched(261, "after a refused save")
+
+            app.cfg["history_max"], app.cfg["autostart"] = 100, True
+            assert app.cfg.save() is True
+            app.apply_settings()
+            settle()
+            assert synced == [True], synced
+            assert not take.exists(), "the saved retention is not in force"
+            app.history.add("the next dictation")
+            assert len(app.history.entries()) == 100
+        finally:
+            app_module.Config, app_module.failed_takes_dir, app_module.autostart.sync = real
+
+
 def _config_factory_reset():
     """"Reset to factory settings" puts every value back to DEFAULTS, on disk
     as well as in memory — including nested sections, where a shallow reset
@@ -4965,6 +5064,8 @@ def _bundled_portaudio_can_be_switched_off():
             # hand-edit following a support instruction is not silently ignored.
             assert prepared({"system_audio": {"bundled_portaudio": 0}})[0] is None
             assert prepared({"system_audio": {"bundled_portaudio": 1}})[0] == bundle
+            # A byte order mark an editor put in front hides nothing.
+            assert prepared('\ufeff{"system_audio": {"bundled_portaudio": false}}')[0] is None
 
             # 3 — everything unreadable is ON: no file, no section, no key,
             # broken JSON, a wrong type.
@@ -22928,6 +23029,9 @@ _LIGHT_CHECKS = [
     ("config beep cue is held to known values", _config_beep_cue_is_held_to_known_values),
     ("sounds render valid scaled cached WAVs", _sounds_render_valid_scaled_cached_wavs),
     ("config read failure never costs the file", _config_read_failure_never_costs_the_file),
+    ("config with a byte order mark is read", _config_with_a_byte_order_mark_is_read),
+    ("unreadable config deletes and unregisters nothing",
+     _unreadable_config_deletes_and_unregisters_nothing),
     ("config factory reset", _config_factory_reset),
     ("history normalizes entries", _history_normalizes_entries),
     ("history latest transcript", _history_latest_transcript),
