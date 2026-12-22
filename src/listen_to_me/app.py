@@ -63,6 +63,7 @@ from .failed_takes_flow import (
     finish_retry,
     implausible_retry,
     no_speech,
+    note_stored,
     purge_when_due,
     refresh_history_page,
     report_failure,
@@ -1248,6 +1249,10 @@ class App:
         # the `process` worker next to `assistant_original`, read by the menu
         # handler on the main thread.
         self.last_transcript_unstored = False
+        # The id of that transcript's kept recording, None without one:
+        # "Transcribe again" on it can still store the newest transcript,
+        # which ends the refusal (#534, `failed_takes_flow.note_stored`).
+        self.unstored_take: str | None = None
         self._live_typer = None  # per-take live-typing worker (livetype.py)
         self._quitting = False  # set by _quit; guards UI opened after shutdown
         self._quit_asking = False  # the "quit anyway?" question is open
@@ -2268,7 +2273,7 @@ class App:
                     # failed one (the History page lists it on its own when
                     # no transcript joins it).
                     take.settle(STATUS_OK)
-                    self.last_transcript_unstored = not kept
+                    note_stored(self, take, kept)
                     if kept:
                         where = "It is in Settings → History."
                     elif self.cfg["history_enabled"]:
@@ -2339,7 +2344,7 @@ class App:
             self.assistant_original = (
                 (full_text, original) if kept and original and original != full_text else None
             )
-            self.last_transcript_unstored = not kept
+            note_stored(self, take, kept)
             held = False
             if withhold is not None:
                 # Read as late as possible: a click that arrives while the

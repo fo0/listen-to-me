@@ -1009,6 +1009,35 @@ def _unwritten_transcript_is_not_reported_as_stored():
         assert app.copied == ["Written again."], app.copied
 
 
+def _transcribe_again_makes_the_last_transcript_copyable():
+    """"Transcribe again" on the newest take, whose transcript the history
+    did not take the first time, ends "Copy last transcript"'s refusal — and
+    on any other take it does not (#534). Only fresh takes used to set the
+    flag, so the refusal outlived the transcript's arrival in the history."""
+    from listen_to_me.app import LAST_TRANSCRIPT_UNWRITTEN_MESSAGE
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.take("An older dictation.")
+        with _history_disk_full():
+            app.take("Words the disk refused.")
+            newest, older = app.failed_takes.entries()
+            app.again("Refused again.", newest)
+        app.again("An older dictation, heard better.", older)
+        app._copy_last_transcript()
+        assert app.copied == [], "an older transcript was copied as the last one"
+        assert app.messages[-1] == (LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, True)
+        app.again("Words the disk took.", newest)
+        app._copy_last_transcript()
+        assert app.copied == ["Words the disk took."], app.messages[-1]
+        # A recognition error the retry stores is that take's transcript too.
+        with _history_disk_full():
+            app.take("Refused once more.")
+        app.again("word " * 200, app.failed_takes.entries()[0])
+        app._copy_last_transcript()
+        assert app.copied[-1] == ("word " * 200).strip(), app.messages[-1]
+
+
 def _failed_takes_stay_on_this_machine():
     """`config.failed_takes_dir()`: the audio of failed takes is kept where it
     never roams and backups skip it — not beside the config, which on Windows
@@ -22469,6 +22498,8 @@ _LIGHT_CHECKS = [
     ("the same words twice are two transcripts", _same_words_twice_are_two_transcripts),
     ("an unwritten transcript is not reported as stored",
      _unwritten_transcript_is_not_reported_as_stored),
+    ("transcribing again makes the last transcript copyable",
+     _transcribe_again_makes_the_last_transcript_copyable),
     ("failed takes are kept for a retry", _failed_takes_are_kept_for_a_retry),
     ("failed takes stay on this machine", _failed_takes_stay_on_this_machine),
     ("CLI flags", _cli_flags),

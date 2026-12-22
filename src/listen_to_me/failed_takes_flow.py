@@ -144,6 +144,15 @@ def add_to_history(app, text: str, take: KeptTake) -> None:
         app.history.add(text, timestamp=when)
 
 
+def note_stored(app, take: KeptTake, stored: bool) -> None:
+    """Remember whether the newest transcript, `take`'s, is in the history —
+    and, when it is not, which recording can still bring it there. "Copy last
+    transcript" reads the first (`App.last_transcript_unstored`), `_store`
+    the second."""
+    app.last_transcript_unstored = not stored
+    app.unstored_take = None if stored or take.entry is None else take.entry["id"]
+
+
 def transcribe(app, audio, *, auto_retry: bool) -> str:
     """Load the model and transcribe `audio` — and, with `auto_retry` and the
     "transcription_auto_retry" setting on, once more after a failure (#506).
@@ -304,6 +313,10 @@ def _store(app, retry: dict, text: str) -> str:
         return "deleted"
     if not store.set_status(take_id, STATUS_OK, "") and not store.exists(take_id):
         log.info("the kept recording %s was deleted right after its retry", take_id)
+    if getattr(app, "unstored_take", None) == take_id:
+        # The newest transcript, which the history did not take the first
+        # time: it is the last one stored now, and can be copied as such.
+        app.last_transcript_unstored, app.unstored_take = False, None
     return "stored"
 
 
