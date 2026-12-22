@@ -1313,6 +1313,8 @@ class App:
         # True while a factory reset is running its (modal, nested) wizard —
         # see _factory_reset.
         self._resetting = False
+        # The setup wizard while it is open (see _run_onboarding).
+        self._wizard = None
         # True while a download is showing on the icon/tray (see _set_progress).
         self._progress_active = False
         # Latest update check result — populated on the main thread via
@@ -3056,6 +3058,10 @@ class App:
             self.notify(f"“Start with the system” is not active: {problem}.", force=True)
 
     def _register_hotkey(self) -> None:
+        if getattr(self, "_quitting", False):  # getattr: stubs borrow this
+            # A key picker or a test the shutdown closed hands the listener
+            # back once its nested event loop unwinds — after _quit stopped it.
+            return
         if self.hotkey_paused:
             # Every path that hands the listener back (settings saved, hotkey
             # test finished, key picker closed) comes through here, so the
@@ -3208,7 +3214,20 @@ class App:
                     "See the log file.",
                     force=True,
                 )
-            log.info("factory reset applied — starting the setup wizard")
+        except BaseException:
+            self._resetting = False
+            raise
+        log.info("factory reset applied — starting the setup wizard")
+        from PySide6.QtCore import QTimer
+
+        # Not from here: this runs inside the poll timer's own slot, and Qt does
+        # not fire a timer again while its slot is still running. The wizard's
+        # event loop would keep the queue from draining — Quit, a second launch
+        # and the hotkey all dead until the wizard closes.
+        QTimer.singleShot(0, self._onboard_after_reset)
+
+    def _onboard_after_reset(self) -> None:
+        try:
             self._run_onboarding()
         finally:
             self._resetting = False
@@ -3223,10 +3242,11 @@ class App:
             # app=self: the wizard's key picker pauses our live global hotkey,
             # or pressing the (already registered) combination while picking
             # would start a real recording behind the modal wizard.
-            wizard = OnboardingWizard(self.cfg, app=self)
+            wizard = self._wizard = OnboardingWizard(self.cfg, app=self)
             try:
                 accepted = bool(wizard.exec())
             finally:
+                self._wizard = None
                 # Destroyed by Qt on this (the GUI) thread, never by Python's
                 # cycle collector: the wizard's pages hold bound methods of
                 # it, so dropping the last name leaves a reference cycle, and
@@ -3664,6 +3684,14 @@ class App:
                 self._settings_window.force_close()
             except Exception:
                 log.debug("error closing the settings window during shutdown", exc_info=True)
+        # The setup wizard for the same reasons, and one more: it asks before it
+        # closes, and qapp.quit() below closes every window first — "Keep
+        # setting up" would call the quit off with everything here torn down.
+        if self._wizard is not None:
+            try:
+                self._wizard.force_close()
+            except Exception:
+                log.debug("error closing the setup wizard during shutdown", exc_info=True)
         _stop_hotkeys(self)
         self.engine_fallback.stop()
         self.tray.stop()

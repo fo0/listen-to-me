@@ -17701,6 +17701,123 @@ def _wizard_asks_before_dropping_choices():
             _delete_now(app, wizard)
 
 
+def _quit_ends_an_open_setup_wizard():
+    """Quit from the tray ends the app while the setup wizard is open.
+
+    qapp.quit() closes every window first, and the wizard's "Leave the setup?"
+    vetoed that: tray and hotkeys were gone, the process stayed, and every
+    later start said "already running". App._quit therefore closes the wizard
+    itself, with a question or the key picker open on top of it — each runs an
+    event loop inside the wizard's. Afterwards nothing the wizard held is
+    saved or applied, no Settings window opens, and the key picker does not
+    start the hotkey listener again. Driven through the real wizard; only
+    qapp.quit() is stood in for, as it would end this run's application.
+
+    The wizard after a factory reset must also not run inside the poll timer's
+    slot: Qt does not fire that timer again before the slot returns, so the
+    Quit would sit in the queue until the wizard was closed."""
+    import types
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QDialog
+
+    from listen_to_me import onboarding
+    from listen_to_me.app import App
+
+    qt = _ensure_qapp()
+
+    class _FakeHotkeys:
+        @staticmethod
+        def validate(_combo):
+            return True
+
+    class _App:
+        _run_onboarding = App._run_onboarding
+        _quit = App._quit
+        _register_hotkey = App._register_hotkey
+        _factory_reset = App._factory_reset
+        _onboard_after_reset = App._onboard_after_reset
+
+        def __init__(self, tmp):
+            stub = _StubApp(tmp)
+            self.cfg, self.hotkeys = stub.cfg, stub.hotkeys
+            self.calls: list[str] = []
+            self.hotkey_paused = self._quitting = self._resetting = False
+            self._wizard = self._settings_window = self._poll_timer = None
+            self._live_typer = self.overlay = None
+            self.recorder = types.SimpleNamespace(active=False)
+            self.integrations = types.SimpleNamespace(reset=lambda: None)
+            self.engine_fallback = types.SimpleNamespace(stop=lambda: None)
+            self.tray = types.SimpleNamespace(stop=lambda: None)
+            self.qapp = types.SimpleNamespace(quit=lambda: self.calls.append("quit"))
+
+        def apply_settings(self):
+            self.calls.append("apply")
+
+        def _open_settings(self):
+            self.calls.append("settings")
+
+        def notify(self, *_args, **_kwargs):
+            self.calls.append("notify")
+
+    def dialogs():
+        return [
+            w for w in QApplication.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible()
+        ]
+
+    real_hotkeys, onboarding.Hotkeys = onboarding.Hotkeys, _FakeHotkeys
+    real_wizard = onboarding.OnboardingWizard
+    onboarding.OnboardingWizard = lambda cfg, app=None: real_wizard(
+        cfg, app=app, probe=lambda _snapshot: {}
+    )
+    try:
+        for on_top in (None, "reject", "_pick_hotkey"):
+            with tempfile.TemporaryDirectory() as tmp:
+                fake, left = _App(Path(tmp)), []
+                stored = fake.cfg.path.read_text(encoding="utf-8")
+
+                def open_on_top(fake=fake, on_top=on_top):
+                    wizard = next(w for w in dialogs() if isinstance(w, real_wizard))
+                    wizard.engine_page._probe_thread.join(5)
+                    wizard.next()
+                    wizard.chk_autostart.setChecked(True)
+                    QTimer.singleShot(0, fake._quit)
+                    if on_top is not None:
+                        getattr(wizard, on_top)()  # blocks in its own event loop
+
+                def watchdog(left=left):
+                    # Without this a wizard that ignores the quit hangs the run.
+                    left.extend(type(w).__name__ for w in dialogs())
+                    for widget in reversed(dialogs()):
+                        widget.done(0)
+
+                guard = QTimer()
+                guard.setSingleShot(True)
+                guard.timeout.connect(watchdog)
+                guard.start(4000)
+                QTimer.singleShot(0, open_on_top)
+                fake._run_onboarding()
+                guard.stop()
+                assert not left, f"{on_top}: still open after the quit: {left}"
+                assert fake.calls == ["quit"], (on_top, fake.calls)
+                assert not fake.hotkeys.running, f"{on_top}: the listener came back"
+                assert fake._wizard is None and not fake.cfg["autostart"]
+                saved = fake.cfg.path.read_text(encoding="utf-8")
+                assert saved == stored, f"{on_top}: a wizard choice was saved"
+                _delete_now(qt)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _App(Path(tmp))
+            fake._run_onboarding = lambda: fake.calls.append("wizard")
+            fake._factory_reset()
+            assert fake.calls == ["apply"] and fake._resetting, fake.calls
+            qt.processEvents()
+            assert fake.calls == ["apply", "wizard"] and not fake._resetting, fake.calls
+    finally:
+        onboarding.OnboardingWizard = real_wizard
+        onboarding.Hotkeys = real_hotkeys
+
+
 def _app_disposes_the_setup_wizard():
     """App._run_onboarding hands the wizard to Qt for deletion on the GUI
     thread however it ends — Finish, Cancel, or exec() raising. Left to
@@ -22919,6 +23036,7 @@ _LIGHT_CHECKS = [
     ("setup wizard recommends the engine for this PC",
      _setup_wizard_recommends_the_engine_for_this_pc),
     ("app disposes the setup wizard", _app_disposes_the_setup_wizard),
+    ("quit ends an open setup wizard", _quit_ends_an_open_setup_wizard),
     ("wizard hotkey error follows the field", _wizard_hotkey_error_follows_the_field),
     ("wizard asks before dropping choices", _wizard_asks_before_dropping_choices),
     ("system audio picker reads as an output picker",

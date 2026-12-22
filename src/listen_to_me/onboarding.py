@@ -24,6 +24,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QFormLayout,
     QHBoxLayout,
     QLineEdit,
@@ -91,6 +92,7 @@ class OnboardingWizard(QWizard):
         self._hotkeys_paused_for_mic = False
         # Set once the user has moved on from the first page; see reject().
         self._past_start = False
+        self._force_close = False  # set by force_close(); see there
         self._screen_clamped = False
         self.setWindowTitle(f"Welcome to {APP_NAME}")
         self.setWizardStyle(QWizard.WizardStyle.ClassicStyle)
@@ -452,9 +454,20 @@ class OnboardingWizard(QWizard):
         choice made so far without a word — Finish is the only way they are
         kept — so ask first. Untouched, the wizard still closes at once."""
         changed_hotkey = self.hotkey_edit.text().strip() != str(self.cfg["hotkey"]).strip()
-        if (self._past_start or changed_hotkey) and not self._confirm_leave():
+        ask = not self._force_close and (self._past_start or changed_hotkey)
+        if ask and not self._confirm_leave():
             return
         super().reject()
+
+    def force_close(self) -> None:
+        """Close without asking and without keeping any choice — for App._quit,
+        like `SettingsWindow.force_close`. A question or the key picker open on
+        top is dismissed first: it runs an event loop of its own inside the
+        wizard's, which would otherwise wait for an answer."""
+        self._force_close = True
+        for dialog in self.findChildren(QDialog):
+            dialog.reject()
+        self.reject()
 
     def _confirm_leave(self) -> bool:
         """Ask whether to leave the setup; "Keep setting up" is the default
