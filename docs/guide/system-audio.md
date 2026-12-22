@@ -114,8 +114,8 @@ next recording follows, without a restart or a **Refresh**. An output that an ap
 was given in the Windows volume mixer is not the default one — pick it under
 **Device** to record it. Windows hands the app only the first 31 characters of
 the default output's name, so two outputs that start with the same 31 cannot be
-told apart under **Automatic**: pick the device then. On Linux and macOS **Automatic** goes by the device
-names alone.
+told apart under **Automatic**: pick the device then. On Linux and macOS
+**Automatic** goes by the device names alone.
 
 The same hint also names individual outputs that no loopback device covers when
 _some_ were found: on a machine with a working monitor source for the speakers

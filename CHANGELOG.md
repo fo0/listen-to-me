@@ -729,7 +729,8 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   (#534)
 - **The recording hotkey no longer presses the focused button of the app's own
   window.** Ending a dictation with Ctrl+Alt+Space could also hit **Don't
-  insert** and lose the text. (#534)
+  insert** and lose the text, and **Test hotkey** could start over or change the
+  option that had the focus. (#534)
 - **In hold mode the recording ends as soon as any key of the hotkey is
   released**, also when Ctrl or Alt comes up before the last key. (#534)
 - **Quitting while a model downloads really ends the app.** It could not be
