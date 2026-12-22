@@ -1095,6 +1095,7 @@ def _unwritten_transcript_is_not_reported_as_stored():
     import threading
 
     from listen_to_me.app import LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, notification_target
+    from listen_to_me.failed_takes_text import UNWRITTEN_KEPT_NOTE, UNWRITTEN_NOTE
 
     with tempfile.TemporaryDirectory() as tmp:
         app = _StoringApp(Path(tmp))
@@ -1107,11 +1108,23 @@ def _unwritten_transcript_is_not_reported_as_stored():
             app._copy_last_transcript()
             assert app.copied == [], "an older transcript was copied as the last one"
             assert app.messages[-1] == (LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, True)
-            for says, withhold in (("Held back.", held), ("word " * 200, None)):
-                app.take(says, withhold=withhold)
-                message, force = app.messages[-1]
-                assert force and "could not be saved to the history" in message, message
-                assert notification_target(message) == ("log", ""), message
+            app.take("Held back.", withhold=held)
+            message, force = app.messages[-1]
+            assert force and "could not be saved to the history" in message, message
+            assert notification_target(message) == ("log", ""), message
+            # A recognition error: its recording is kept, so the words are not
+            # called discarded — unless the recording could not be kept either.
+            app.take("word " * 200)
+            message, force = app.messages[-1]
+            assert force and "discarded" not in message, message
+            assert message.endswith(f"It {UNWRITTEN_KEPT_NOTE}"), message
+            assert notification_target(message) == ("page", "History"), message
+            app.failed_takes.keep = lambda *args, **kwargs: None
+            app.take("word " * 200)
+            del app.failed_takes.keep
+            message, force = app.messages[-1]
+            assert message.endswith(f"It was discarded — it {UNWRITTEN_NOTE}"), message
+            assert notification_target(message) == ("log", ""), message
         app.take("Written again.")
         app._copy_last_transcript()
         assert app.copied == ["Written again."], app.copied

@@ -70,6 +70,7 @@ from .failed_takes_flow import (
     report_failure,
     retry_failed,
     transcribe,
+    unwritten_note,
 )
 from .failed_takes_text import (
     EMPTY_FILLER,
@@ -81,6 +82,7 @@ from .failed_takes_text import (
     RETRY_UNREADABLE,
     RETRY_WITHHOLD,
     STATUS_OK,
+    UNWRITTEN_KEPT_NOTE,
 )
 from .fillers import EMPTY_TRANSCRIPT, is_filler
 from .hallucination import implausible_reason
@@ -2358,10 +2360,9 @@ class App:
                     if kept:
                         where = "It is in Settings → History."
                     elif self.cfg["history_enabled"]:
-                        where = (
-                            "It was discarded — it could not be saved to the history. "
-                            "See the log file."
-                        )
+                        note = unwritten_note(self, take)
+                        recorded = note == UNWRITTEN_KEPT_NOTE
+                        where = f"It {note}" if recorded else f"It was discarded — it {note}"
                     else:
                         where = "It was discarded."
                     self.notify(

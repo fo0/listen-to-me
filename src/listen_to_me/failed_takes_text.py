@@ -41,6 +41,14 @@ STATUSES = (STATUS_PENDING, STATUS_OK, STATUS_EMPTY, STATUS_FAILED)
 # before it was changed would then be wrong.
 KEPT_NOTE = "The recording is kept — retry it in Settings → History."
 NOT_KEPT_NOTE = "The recording could not be kept — see the log file."
+# A transcript the history did not take, as the end of a sentence about it: with
+# its recording still kept (whatever the retention, a day at least), the words
+# are one "Transcribe again" away; without it, only the reason is left to name.
+UNWRITTEN_NOTE = "could not be saved to the history. See the log file."
+UNWRITTEN_KEPT_NOTE = (
+    "could not be saved to the history, but the recording is kept — transcribe it "
+    "again in Settings → History."
+)
 STAYS_NOTE = "The recording stays in Settings → History."
 RETRY_DONE = "Retry worked — the transcript is in Settings → History."
 RETRY_BUSY = "Finish the current recording first, then retry it."

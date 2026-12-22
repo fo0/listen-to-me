@@ -52,6 +52,8 @@ from .failed_takes_text import (
     STATUS_PENDING,
     STAYS_NOTE,
     TRANSCRIPT_STAYS_NOTE,
+    UNWRITTEN_KEPT_NOTE,
+    UNWRITTEN_NOTE,
     with_note,
 )
 from .history import same_time, start_prune
@@ -147,6 +149,15 @@ def add_to_history(app, text: str, take: KeptTake) -> None:
         app.history.add(text)
     else:
         app.history.add(text, timestamp=when)
+
+
+def unwritten_note(app, take: KeptTake | None) -> str:
+    """What is left of a transcript the history could not be written with:
+    its recording, unless that could not be kept either — or was deleted
+    meanwhile (Delete…, "Clear history…")."""
+    if take is None or take.entry is None or not app.failed_takes.exists(take.entry["id"]):
+        return UNWRITTEN_NOTE
+    return UNWRITTEN_KEPT_NOTE
 
 
 def note_stored(app, take: KeptTake, stored: bool) -> None:
