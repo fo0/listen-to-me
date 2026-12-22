@@ -251,13 +251,15 @@ def add_history_link(menu: QMenu, app) -> None:
     action.triggered.connect(lambda: app.post("history"))
 
 
-def fill_recent_menu(menu: QMenu, app, logger: logging.Logger, surface: str) -> None:
+def fill_recent_menu(menu: QMenu, app, logger: logging.Logger, surface: str, post=None) -> None:
     """(Re-)build a "Recent transcripts" submenu from the history file.
 
     The one body behind the tray's submenu and the floating icon's twin, so the
     two cannot drift into two interpretations of the same list. `logger` and
-    `surface` ("tray" / "overlay") keep each caller's log line as it was.
+    `surface` ("tray" / "overlay") keep each caller's log line as it was;
+    `post` is what a chosen transcript goes through, `app.post` when left out.
     """
+    post = post or app.post
     menu.clear()
     try:
         entries = app.history.entries()[:_RECENT_LIMIT]
@@ -280,7 +282,7 @@ def fill_recent_menu(menu: QMenu, app, logger: logging.Logger, surface: str) -> 
         # carries when it was dictated, which is how two similar-looking
         # transcripts are told apart.
         action.setToolTip(f"{stamp} — copy this transcript" if stamp else "Copy this transcript")
-        action.triggered.connect(lambda _checked=False, t=text: app.post("copy_text", t))
+        action.triggered.connect(lambda _checked=False, t=text: post("copy_text", t))
     add_history_link(menu, app)
 
 
@@ -434,7 +436,7 @@ class Tray:
 
         self._act_toggle = QAction("Start recording", menu)
         self._act_toggle.setToolTip("Start a microphone recording.")
-        self._act_toggle.triggered.connect(lambda: self._post_take_event("toggle"))
+        self._act_toggle.triggered.connect(lambda: self._post_from_menu("toggle"))
         menu.addAction(self._act_toggle)
 
         # The second recording source (#191): what the computer plays — a call,
@@ -457,18 +459,18 @@ class Tray:
             "(automatic by default). No hotkey needed for this entry."
         )
         self._act_system.triggered.connect(
-            lambda: self._post_take_event("toggle", SOURCE_SYSTEM)
+            lambda: self._post_from_menu("toggle", SOURCE_SYSTEM)
         )
         menu.addAction(self._act_system)
 
         self._act_cancel = QAction(_CANCEL_LABEL, menu)
-        self._act_cancel.triggered.connect(lambda: self._post_take_event("cancel"))
+        self._act_cancel.triggered.connect(lambda: self._post_from_menu("cancel"))
         self._act_cancel.setVisible(False)
         menu.addAction(self._act_cancel)
 
         act_copy = QAction("Copy last transcript", menu)
         act_copy.setToolTip("Put the text of the most recent recording back on the clipboard.")
-        act_copy.triggered.connect(lambda: app.post("copy_last"))
+        act_copy.triggered.connect(lambda: self._post_from_menu("copy_last"))
         menu.addAction(act_copy)
 
         # The words as recognized, when the assistant rewrote the newest
@@ -476,7 +478,7 @@ class Tray:
         # then, like "Cancel recording" only while there is a take.
         self._act_original = QAction(_ORIGINAL_LABEL, menu)
         self._act_original.setToolTip(_ORIGINAL_TOOLTIP)
-        self._act_original.triggered.connect(lambda: app.post("copy_original"))
+        self._act_original.triggered.connect(lambda: self._post_from_menu("copy_original"))
         self._act_original.setVisible(False)
         menu.addAction(self._act_original)
 
@@ -568,7 +570,7 @@ class Tray:
             "inserted — the same switch as Settings → Assistant → Microphone "
             "dictation. System audio keeps its own switch there."
         )
-        self._act_assistant.triggered.connect(lambda: app.post("toggle_assistant"))
+        self._act_assistant.triggered.connect(lambda: self._post_from_menu("toggle_assistant"))
         menu.addAction(self._act_assistant)
 
         self._act_pause = QAction("Pause hotkey", menu)
@@ -579,14 +581,14 @@ class Tray:
             "for a game or another app that needs the same keys. The "
             "combination itself is kept, and the pause is forgotten on restart."
         )
-        self._act_pause.triggered.connect(lambda: app.post("toggle_hotkey_pause"))
+        self._act_pause.triggered.connect(lambda: self._post_from_menu("toggle_hotkey_pause"))
         menu.addAction(self._act_pause)
 
         self._act_overlay = QAction("Show floating icon", menu)
         self._act_overlay.setCheckable(True)
         self._act_overlay.setChecked(bool(app.cfg["overlay"]["enabled"]))
         self._act_overlay.setToolTip("Show or hide the always-on-top floating recording icon.")
-        self._act_overlay.triggered.connect(lambda: app.post("toggle_overlay"))
+        self._act_overlay.triggered.connect(lambda: self._post_from_menu("toggle_overlay"))
         menu.addAction(self._act_overlay)
 
         # The same action the floating icon offers on its own right-click menu —
@@ -596,7 +598,7 @@ class Tray:
         # rearranged is exactly the case this entry exists for, and the tray is
         # then the only surface still in reach. Disabled while the icon is off.
         self._act_reset = QAction("Reset floating icon position", menu)
-        self._act_reset.triggered.connect(lambda: app.post("reset_overlay_position"))
+        self._act_reset.triggered.connect(lambda: self._post_from_menu("reset_overlay_position"))
         menu.addAction(self._act_reset)
         menu.addSeparator()
 
@@ -616,7 +618,7 @@ class Tray:
         # be switched off, and the memory is just as occupied then.
         act_unload = QAction("Unload model", menu)
         act_unload.setToolTip(UNLOAD_MODEL_TOOLTIP)
-        act_unload.triggered.connect(lambda: app.post("unload_model"))
+        act_unload.triggered.connect(lambda: self._post_from_menu("unload_model"))
         menu.addAction(act_unload)
         self._act_unload = act_unload
 
@@ -684,11 +686,13 @@ class Tray:
             self._retry_timer.timeout.connect(self._retry_show)
             self._retry_timer.start(_RETRY_MS)
 
-    def _post_take_event(self, *event) -> None:
-        """Start or end a take from the menu, with the window the user works in
-        back in front: the click on the icon left the taskbar there, where the
-        transcript of a "Stop recording (insert text)" got lost (#534). Now and
-        not once the event is handled — Windows allows it for the click only."""
+    def _post_from_menu(self, *event) -> None:
+        """Post the event of a menu entry that opens no window, with the window
+        the user works in back in front: the click on the icon left the taskbar
+        there, where the text of a "Stop recording (insert text)" got lost, or
+        of a take that the hotkey starts right after a change of the language
+        (#534). Now and not once the event is handled — Windows allows it for
+        the click only."""
         foreground.give_back()
         self.app.post(*event)
 
@@ -703,7 +707,7 @@ class Tray:
         menu = self._recent_menu
         if menu is None:
             return
-        fill_recent_menu(menu, self.app, log, "tray")
+        fill_recent_menu(menu, self.app, log, "tray", self._post_from_menu)
 
     def _fill_language_menu(self) -> None:
         """(Re-)build the "Dictation language" submenu from the current config.
@@ -760,7 +764,7 @@ class Tray:
             # saving: the tray never writes the config itself, exactly like
             # every other entry in this menu.
             action.triggered.connect(
-                lambda _checked=False, chosen=code: self.app.post("set_language", chosen)
+                lambda _checked=False, chosen=code: self._post_from_menu("set_language", chosen)
             )
 
     def _fill_mic_menu(self) -> None:
@@ -807,7 +811,9 @@ class Tray:
                 self._mic_group.addAction(action)
             # App validates and saves, as for every other entry of this menu.
             action.triggered.connect(
-                lambda _checked=False, chosen=index: self.app.post("set_input_device", chosen)
+                lambda _checked=False, chosen=index: self._post_from_menu(
+                    "set_input_device", chosen
+                )
             )
         if selected is None:
             # Picked, not listed: the tick stays on it, and there is nothing

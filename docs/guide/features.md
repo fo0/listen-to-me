@@ -62,7 +62,8 @@ Everything Listen To Me does, in detail. The short version is in the
   pauses) — change to the target window before the transcription is done, or
   press Ctrl+V there. The same holds on Windows while the taskbar or the desktop
   has the focus. A recording started or stopped in the tray menu goes to the
-  window you came from: choosing the entry puts that one back in front.
+  window you came from: choosing an entry that opens no window of its own puts
+  that one back in front.
 - **A recording that produced no text says why** — when nothing comes back, the
   app looks at what the microphone actually delivered: no signal at all ("check
   the input device under Settings → Audio and whether the microphone is muted")

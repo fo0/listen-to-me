@@ -7,8 +7,9 @@ taskbar or the desktop. A paste there goes nowhere, and nobody is told — which
 is what became of every take stopped from the tray menu (#534): the click on
 the icon puts the taskbar in front, and Windows leaves it there when the menu
 closes. So the app notes which window is in front ten times a second (`App._poll`),
-the menu's take entries give that one the front back, and where that fails
-`textless_front` says who has it, for the caller to use the clipboard instead.
+every entry of the menu that opens no window gives that one the front back, and
+where that fails `textless_front` says who has it, for the caller to use the
+clipboard instead.
 
 By the time the menu opens it is too late to look: the click that opens it has
 already moved the front. Qt-free, stdlib only. Off Windows nothing is asked:

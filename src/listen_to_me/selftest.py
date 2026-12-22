@@ -8967,8 +8967,8 @@ def _tray_menu_gives_the_front_back():
     Windows taskbar in front, also when the menu is closed again: the paste
     went to the taskbar and the text was nowhere to be seen.
 
-    `App._poll` notes the window in front, the menu's take entries give the
-    front back to it — also when a flyout, Start or Task View was open in
+    `App._poll` notes the window in front, the menu's entries that open no
+    window give the front back to it, not only the ones for a take — also when a flyout, Start or Task View was open in
     between. Where that cannot be had — the window was closed, minimized or
     cloaked, Windows refuses, the user came from the desktop — the taskbar
     counts like an own window: clipboard and a notification."""
@@ -9061,10 +9061,37 @@ def _tray_menu_gives_the_front_back():
                     (tray._act_toggle, ("toggle",)),
                     (tray._act_system, ("toggle", "system")),
                     (tray._act_cancel, ("cancel",)),
+                    (tray._act_original, ("copy_original",)),
                 ):
                     stub.posts.clear()
                     assert choose(action) == editor and stub.posts == [event], stub.posts
                     assert told() == "" and app.inserted == ["These words."]
+                # Every entry of the idle menu, submenus included.
+                opens = {"settings", "updates", "open_config", "open_log", "help", "history",
+                         "quit_request"}
+                seen = set()
+
+                def entries(menu):
+                    menu.aboutToShow.emit()
+                    for action in menu.actions():
+                        if action.menu() is not None:
+                            yield from entries(action.menu())
+                        elif action.isEnabled() and not action.isSeparator():
+                            yield action
+
+                for action in entries(tray._icon.contextMenu()):
+                    if action.text() == "Project page":
+                        continue  # starts the browser itself
+                    stub.posts.clear()
+                    front = choose(action)
+                    seen.add(stub.posts[0][0])
+                    expected = taskbar if stub.posts[0][0] in opens else editor
+                    assert front == expected, (action.text(), stub.posts)
+                assert seen == opens | {
+                    "toggle", "copy_last", "copy_text", "set_language", "set_input_device",
+                    "toggle_assistant", "toggle_hotkey_pause", "toggle_overlay",
+                    "reset_overlay_position", "unload_model",
+                }, seen
                 # The app's own menu is no window anybody works in.
                 popup.popup(popup.pos())
                 qapp.processEvents()
