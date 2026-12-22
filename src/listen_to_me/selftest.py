@@ -9906,8 +9906,8 @@ def _larger_hotkey_wins():
                     # Shift let go first while Space repeats, the way
                     # Windows (presses only) and X11 (pairs) report it.
                     repeats = "+space", "-space", "+space"
-                    assert run(app, "-shift_r", *repeats) == [], (case, app.fired)
-                    assert run(app, "-space", "-alt_l", "-ctrl_l") == held, (case, app.fired)
+                    assert run(app, "-shift_r", *repeats) == held, (case, app.fired)
+                    assert run(app, "-space", "-alt_l", "-ctrl_l") == [], (case, app.fired)
                     # The smaller one on its own still works, the next time
                     # and with the other modifiers still down.
                     released = [f"{less} released"] if small_mode == "hold" else []
@@ -10065,6 +10065,55 @@ def _larger_hotkey_wins():
                         run(app, *(f"-{event[1:]}" for event in press_larger))
         finally:
             hotkeys.held_keys, hotkeys._RECHECK_AFTER_S = real
+
+
+def _hold_ends_with_the_first_key_up():
+    """A hold-mode take ends once any key of the combo is up (#534): the last
+    key pressed is the one that repeats, so with Ctrl let go first its repeats
+    kept the take running until that key came up too. The repeats of a combo
+    still held complete end nothing, and neither does a modifier that comes
+    straight back."""
+    from listen_to_me import hotkeys
+
+    small, large = "<ctrl>+<alt>+<space>", "<ctrl>+<alt>+<shift>+<space>"
+    down = {small: ("+ctrl_l", "+alt_l", "+space"), "<f9>": ("+f9",)}
+    down[large] = "+shift_r", *down[small]
+    with _fake_pynput() as send:
+        pending = hotkeys.threading.Timer.pending
+        # The last key repeats in presses on Windows and macOS, in pairs on X11.
+        for x11 in (False, True):
+            for combo, other in ((small, ""), (small, large), (large, small), ("<f9>", "")):
+                fired: list = []
+                hk = hotkeys.Hotkeys(lambda: fired.append("+"), lambda: fired.append("-"))
+                hk.register(combo, "hold", other)
+                keys, last = down[combo], down[combo][-1]
+                repeat = (last.replace("+", "-"), last) if x11 else (last,)
+                case = combo, other, x11
+                for key in keys[:-1]:
+                    send(*keys, *repeat * 3)
+                    send.settle()
+                    assert fired == ["+"], (case, key, fired)
+                    send(key.replace("+", "-"), key)  # up and straight down again
+                    send.settle()
+                    assert fired == ["+"], (case, key, fired)
+                    send(key.replace("+", "-"))
+                    (timer,) = pending
+                    send(*repeat * 3)
+                    assert pending == [timer], (case, key, "the repeats put the release off")
+                    send.settle()
+                    assert fired == ["+", "-"], (case, key, fired)
+                    send(*repeat * 3)
+                    send.settle()
+                    assert fired == ["+", "-"], (case, key, "a repeat started a take", fired)
+                    send(*(event.replace("+", "-") for event in keys))
+                    send.settle()
+                    assert fired == ["+", "-"], (case, key, fired)
+                    fired.clear()
+                send(*keys, *repeat)
+                send(last.replace("+", "-"))
+                send.settle()
+                assert fired == ["+", "-"], (case, fired)
+                hk.stop()
 
 
 def _hotkey_change_waits_for_the_release():
@@ -27237,6 +27286,7 @@ _LIGHT_CHECKS = [
     ("a modifier-only toggle hotkey fires on a clean release",
      _hotkey_modifier_only_toggle),
     ("the larger of two hotkeys wins", _larger_hotkey_wins),
+    ("a held hotkey ends with the first key up", _hold_ends_with_the_first_key_up),
     ("a hotkey change waits for the release", _hotkey_change_waits_for_the_release),
     ("hotkeys route to their own source", _hotkeys_route_to_their_own_source),
     ("an unknown source is logged, not answered silently",

@@ -224,7 +224,10 @@ class Hotkeys:
                 return
             self._track(self._combo, self._pressed, key, name, True)
             if self._active:
-                self._cancel_release_timer()  # auto-repeat pair — key is still held
+                # An auto-repeat pair: the key is still held. The repeats of
+                # one key say nothing about another that came up meanwhile.
+                if self._pressed.keys() == self._combo:
+                    self._cancel_release_timer()
                 return
             self._forget_released(name)
             if self._pressed.keys() == self._combo:
@@ -244,8 +247,9 @@ class Hotkeys:
             if name not in self._combo or self._ignored(injected):
                 return
             self._track(self._combo, self._pressed, key, name, False)
-            if self._active:
-                self._cancel_release_timer()
+            # A timer already running belongs to the first key that came up, and
+            # the repeats of a key still held must not put it off.
+            if self._active and self._release_timer is None:
                 self._release_timer = threading.Timer(_RELEASE_DEBOUNCE_S, self._deactivate)
                 self._release_timer.daemon = True
                 self._release_timer.start()
