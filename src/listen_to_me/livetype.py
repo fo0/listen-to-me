@@ -16,7 +16,9 @@ have become stable. Three rules make this safe:
 - **Plain text only**: everything goes through injector.sanitize_typed_text()
   (printable characters only, whitespace collapsed to single spaces) and
   injector.type_plain(), which pauses while a physical modifier key is held —
-  no Enter/Tab, no accidental Ctrl/Alt/Win chords.
+  no Enter/Tab, no accidental Ctrl/Alt/Win chords. Nothing is typed either
+  while one of the app's own windows has the focus: a Space would press the
+  button there.
 
 The worker mirrors the threading rules of app._live_preview_loop: it never
 touches Qt, talks to the main thread via App.post() only, and dies quietly when
@@ -207,7 +209,8 @@ class LiveTyper:
 
     def _flush_pending(self) -> None:
         """Type whatever is committed but not yet typed. Leaves the rest in
-        `pending` when a held modifier interrupts — retried next tick, and
+        `pending` when a held modifier interrupts, and all of it while the
+        app's own window has the focus — retried next tick, and
         app._process picks up any final leftover (and owns it exclusively once
         hand_over() ran).
 
@@ -228,6 +231,8 @@ class LiveTyper:
         `committed_text` carries the whole chunk into the final text, the
         history and the notification.
         """
+        if getattr(self.app, "own_window_focused", False):
+            return
         with self._hand_lock:
             if self._handed_over:
                 return  # app._process owns the remaining text now

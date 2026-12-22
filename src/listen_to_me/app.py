@@ -946,6 +946,11 @@ def withheld_message(kept: bool, *, done: bool, history_enabled: bool = True) ->
     return "Transcript not inserted, as requested — the history is off, so it was discarded."
 
 
+def _own_window_focused(app) -> bool:
+    """`App.own_window_focused`; getattr for the self-test's stubs."""
+    return getattr(app, "own_window_focused", False)
+
+
 def uninserted_text_place(app, text: str, kept: bool) -> str:
     """Where the `text` of a failed insertion is when no recovery copy went to
     the clipboard — the rest of the sentence that reports the failure.
@@ -1368,6 +1373,11 @@ class App:
         # the refusal (#534, `failed_takes_flow.note_stored`).
         self.unstored_since = 0.0
         self._live_typer = None  # per-take live-typing worker (livetype.py)
+        # True while one of the app's own windows has the focus, on something
+        # that takes no text: an insertion would go nowhere, or press the
+        # focused button. Kept on the main thread (_note_focus), read by the
+        # workers right before they insert.
+        self.own_window_focused = False
         self._quitting = False  # set by _quit; guards UI opened after shutdown
         self._quit_asking = False  # the "quit anyway?" question is open
         # True while a factory reset is running its (modal, nested) wizard —
@@ -1426,6 +1436,8 @@ class App:
         # A tray app must survive with no open windows; otherwise closing the
         # settings window would quit it.
         self.qapp.setQuitOnLastWindowClosed(False)
+        self.qapp.focusChanged.connect(self._note_focus)
+        self.qapp.focusWindowChanged.connect(self._note_focus)
         apply_theme(self.qapp)
 
         self.tray.start()
@@ -1475,6 +1487,12 @@ class App:
         self._poll_timer.start(100)
         log.info("%s %s started (hotkey: %s)", APP_NAME, __version__, self.cfg["hotkey"])
         self.qapp.exec()
+
+    def _note_focus(self, *_args) -> None:
+        """The keyboard focus moved, inside the app or to or from it."""
+        from .qtutil import own_window_takes_no_text
+
+        self.own_window_focused = own_window_takes_no_text()
 
     # ------------------------------------------------------------- events
 
@@ -2567,26 +2585,29 @@ class App:
                 # append_space ends live typing like any other insertion —
                 # also when the whole text already went out during the take.
                 tail = self.injector.trailing_space() if (rest or typed_any) else ""
+                owed = ((" " if typed_any else "") + rest if rest else "") + tail
                 leftover = ""
-                if rest or tail:
-                    leftover = self.injector.type_plain_blocking(
-                        ((" " if typed_any else "") + rest if rest else "") + tail
-                    )
+                # As in _insert_transcript: a take stopped on the Home page.
+                own = _own_window_focused(self)
+                if owed:
+                    leftover = owed if own else self.injector.type_plain_blocking(owed)
                     if tail:
                         # A space that could not go out is nothing to recover.
                         leftover = leftover.rstrip()
                 if leftover:
                     # Only the untyped remainder goes to the clipboard: pasting
                     # the whole transcript would duplicate what was typed.
+                    why = f"{APP_NAME} has the focus" if own else "A modifier key was held down"
                     if self._copy_for_recovery(leftover):
+                        part = "" if own and not typed_any else "the rest of "
+                        paste = "press Ctrl+V where you want it" if own else "press Ctrl+V"
                         self.notify(
-                            "A modifier key was held down — the rest of the transcript "
-                            "is on the clipboard, press Ctrl+V.",
+                            f"{why} — {part}the transcript is on the clipboard, {paste}.",
                             force=True,
                         )
                     else:
                         self.notify(
-                            "A modifier key was held down — part of the transcript "
+                            f"{why} — part of the transcript "
                             f"was not typed — {uninserted_text_place(self, leftover, kept)}",
                             force=True,
                         )
@@ -2674,9 +2695,26 @@ class App:
         this message tells the user that Ctrl+V still produces the text.
         At most one notification per recording: a failed insertion has its own
         (forced) message and returns instead of also confirming the copy.
+
+        With one of the app's own windows in front — a take stopped with the
+        Home page's button — the target window is not known, so the text goes
+        to the clipboard. Decided now, not when the take was stopped: whoever
+        changed to the target meanwhile gets the insertion.
         """
         # What `_process` just noted about this very transcript.
         kept = not getattr(self, "last_transcript_unstored", False)
+        if _own_window_focused(self):
+            log.info("transcript not inserted — the app's own window has the focus")
+            where = (
+                "it is on the clipboard, press Ctrl+V where you want it."
+                if self._copy_for_recovery(text)
+                else uninserted_text_place(self, text, kept)
+            )
+            self.notify(
+                f"{APP_NAME} has the focus, so the text was not inserted — {where}", force=True
+            )
+            self._beep("fail")
+            return
         try:
             on_clipboard = self.injector.insert(text)
         except ModifierHeldError:

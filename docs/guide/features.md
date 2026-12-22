@@ -56,7 +56,11 @@ Everything Listen To Me does, in detail. The short version is in the
   transcript is left on the clipboard, a notification says so and shows the
   first few words — so a recording made with no text field focused (the paste
   lands nowhere and the app cannot tell) still ends with a visible
-  "Copied to the clipboard: …" instead of silence.
+  "Copied to the clipboard: …" instead of silence. The same net catches a
+  recording stopped on the Home page: while the app's own window is in front
+  and no text field in it has the cursor, nothing is inserted (and live typing
+  pauses) — change to the target window before the transcription is done, or
+  press Ctrl+V there.
 - **A recording that produced no text says why** — when nothing comes back, the
   app looks at what the microphone actually delivered: no signal at all ("check
   the input device under Settings → Audio and whether the microphone is muted")

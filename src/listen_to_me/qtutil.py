@@ -358,6 +358,24 @@ def tab_after(anchor, container) -> None:
         previous = widget
 
 
+def own_window_takes_no_text() -> bool:
+    """Whether the keyboard belongs to one of the app's own windows, and there
+    to nothing that text can go into (`App.own_window_focused`).
+
+    A field the user can write in — a prompt, the replacement rules — is a
+    target like any other: dictating into it works. A spin box is none, it
+    refuses a sentence. The floating icon and its bubble never take the focus.
+    """
+    from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+
+    if QApplication.activeWindow() is None:
+        return False
+    field = QApplication.focusWidget()
+    return not (
+        isinstance(field, (QLineEdit, QPlainTextEdit, QTextEdit)) and not field.isReadOnly()
+    )
+
+
 @contextmanager
 def busy_cursor() -> Iterator[None]:
     """Show the wait cursor for the duration of a blocking main-thread call.

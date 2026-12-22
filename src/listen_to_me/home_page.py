@@ -47,6 +47,7 @@ from .choices import (
     language_label,
     source_label,
 )
+from .config import inserts_system_audio
 from .glyphs import glyph_icon
 from .history import preview_text
 from .keymap import pretty_keys
@@ -104,7 +105,7 @@ _BACKEND_SHORT = {
 
 # The hero button's tooltip while it starts a take. Set per state, not once at
 # construction: the same button becomes the "Stop" of whichever take is
-# running, and "Start a recording now" on a button labelled "Stop & insert" is
+# running, and "Start a recording now" on a button labelled "Stop & transcribe" is
 # not terse, it is wrong.
 _START_TOOLTIP = (
     "Start a recording now — same as pressing the global hotkey. "
@@ -1027,17 +1028,25 @@ class HomePage(QWidget):
             source = self._source()
             name = source_label(source)
             self.state_label.setText(self._recording_state_text())
-            self.hint_label.setText("Stop to transcribe and insert the text at the cursor.")
+            self.hint_label.setText(
+                "Stop to transcribe — the text is inserted into the window in front by then."
+            )
             # Which take this stops belongs on the button, not only in the
             # headline: the microphone's label stays what it was, the second
             # source names itself so the parenthesis and the posted event
             # (see _toggle) always agree about what is being stopped.
             self.record_button.setText(
-                "Stop && insert" if source == SOURCE_MIC else f"Stop && insert ({name})"
+                "Stop && transcribe" if source == SOURCE_MIC else f"Stop && transcribe ({name})"
+            )
+            # No promise to insert: with the click, this window is in front.
+            where = (
+                "The text is inserted at the cursor of the window in front by then — if "
+                "that is still this window, a notification says where the text is."
+                if source == SOURCE_MIC or inserts_system_audio(self.cfg)
+                else "The text is copied to the clipboard."
             )
             self.record_button.setToolTip(
-                f"Stop the running {name} recording — the transcript is inserted "
-                "at the cursor of the focused field."
+                f"Stop the running {name} recording and transcribe it. {where}"
             )
             self.record_button.setEnabled(True)
             self.cancel_button.setText("Cancel")
@@ -1045,7 +1054,7 @@ class HomePage(QWidget):
             self.cancel_button.setVisible(True)
         elif state == "processing":
             self.state_label.setText(transcribing_label())
-            self.hint_label.setText("The text is inserted at the cursor in a moment.")
+            self.hint_label.setText("The text is inserted into the window in front in a moment.")
             self.record_button.setText("Transcribing…")
             self.record_button.setToolTip(_START_TOOLTIP)
             self.record_button.setEnabled(False)

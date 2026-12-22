@@ -7811,6 +7811,128 @@ def _failed_insertion_names_where_the_text_is():
             sys.modules["pyperclip"] = real
 
 
+def _own_window_gets_no_transcript():
+    """A take whose text arrives while the app's own window has the focus —
+    stopped with the Home page's button — goes to the clipboard with a notice
+    (#534). It was pasted into that window, where it vanished without a word,
+    and live typing's spaces pressed the button that had the focus.
+
+    Whatever is in front when the text is there decides: a field of the app's
+    own that can be written in, or another program's window, gets it as
+    always. With the clipboard copy off the notice names the history."""
+    from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+
+    from listen_to_me import APP_NAME
+    from listen_to_me.app import App
+    from listen_to_me.injector import Injector
+    from listen_to_me.livetype import LiveTyper
+
+    class _Injector(Injector):
+        def __init__(self, cfg):
+            super().__init__(cfg)
+            self.inserted: list[str] = []
+            self.copied: list[str] = []
+
+        def insert(self, text):
+            self.inserted.append(text)
+            return False
+
+        def type_plain_blocking(self, text):
+            self.inserted.append(text)
+            return ""
+
+        def type_plain(self, text):
+            self.inserted.append(text)
+            return ""
+
+        def copy_to_clipboard(self, text):
+            self.copied.append(text)
+            return True
+
+        def clipboard_has(self, text):
+            return False
+
+    qapp = _ensure_qapp()
+    window = QWidget()
+    layout = QVBoxLayout(window)
+    button, field = QPushButton("Don't insert"), QLineEdit()
+    prompt, log_view = QPlainTextEdit(), QPlainTextEdit()
+    log_view.setReadOnly(True)
+    for widget in (button, field, prompt, log_view):
+        layout.addWidget(widget)
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.injector = _Injector(app.cfg)
+        app._insert_transcript = App._insert_transcript.__get__(app)
+        note = app._note_focus  # connected as in App.run
+        qapp.focusChanged.connect(note)
+        qapp.focusWindowChanged.connect(note)
+
+        def told(live=None) -> str:
+            """Dictate "These words."; the one notification about it."""
+            app.messages.clear()
+            app.injector.inserted.clear()
+            app.injector.copied.clear()
+            app.take("These words.", live)
+            assert len(app.messages) <= 1, app.messages
+            return app.messages[0][0] if app.messages else ""
+
+        def typer(typed: str = "", pending: str = "") -> LiveTyper:
+            live = LiveTyper(app, 1, post_preview=False)
+            live.join, live.is_alive = lambda timeout=None: None, lambda: False
+            live.committed_text = f"{typed} {pending}".strip()
+            live.pending, live.typed_any = pending, bool(typed)
+            return live
+
+        try:
+            window.show()
+            window.activateWindow()
+            for widget in (button, log_view):
+                widget.setFocus()
+                qapp.processEvents()
+                assert app.own_window_focused, widget
+                message = told()
+                assert message.startswith(f"{APP_NAME} has the focus"), message
+                assert "on the clipboard, press Ctrl+V" in message, message
+                assert app.injector.copied == ["These words."] and not app.injector.inserted
+                # Live typing: nothing goes out, and only the rest is copied.
+                live = typer("Said before", "and then")
+                live._flush_pending()
+                assert live.pending == "and then", live.pending
+                message = told(live)
+                assert "the rest of the transcript is on the clipboard" in message, message
+                assert app.injector.copied == [" and then These words."], app.injector.copied
+                assert "— the transcript is on the clipboard" in told(typer())
+                app.cfg["append_space"] = True  # not even the space that ends a take
+                told(typer("Said before"))
+                assert not app.injector.inserted, app.injector.inserted
+                app.cfg["append_space"] = False
+            app.cfg["clipboard_copy"] = "off"
+            for live in (None, typer()):
+                assert told(live).endswith("copy it from Settings → History.")
+                assert not app.injector.copied and not app.injector.inserted
+            app.cfg["history_enabled"] = False
+            assert "discarded: the history and the clipboard copy are both off" in told()
+            app.cfg["history_enabled"], app.cfg["clipboard_copy"] = True, "on_failure"
+
+            for widget in (field, prompt, None):
+                if widget is None:
+                    window.hide()  # another program's window is in front
+                else:
+                    widget.setFocus()
+                qapp.processEvents()
+                assert not app.own_window_focused, widget
+                assert told() == "" and app.injector.inserted == ["These words."], widget
+                live = typer("Said before", "and then")
+                live._flush_pending()
+                assert app.injector.inserted[-1] == " and then" and not live.pending
+        finally:
+            qapp.focusChanged.disconnect(note)
+            qapp.focusWindowChanged.disconnect(note)
+            window.deleteLater()
+            qapp.processEvents()
+
+
 def _contrast(a: str, b: str) -> float:
     """WCAG contrast ratio between two "#rrggbb" palette tokens."""
 
@@ -17135,8 +17257,16 @@ def _source_aware_controls_stop_their_take():
             stub.state = "recording"
             stub.recording_source = SOURCE_SYSTEM
             window.set_app_state("recording")
-            assert window.home.record_button.text() == "Stop && insert (system audio)"
+            assert window.home.record_button.text() == "Stop && transcribe (system audio)"
             assert "system audio" in window.home.record_button.toolTip()
+            # The click puts this window in front, so nothing on the button
+            # promises an insertion (#534) — nor for a clipboard-only take.
+            assert "if that is still this window" in window.home.record_button.toolTip()
+            stub.cfg["system_audio"]["insert_at_cursor"] = False
+            window.set_app_state("recording")
+            assert "insert" not in window.home.record_button.toolTip()
+            assert "clipboard" in window.home.record_button.toolTip()
+            stub.cfg["system_audio"]["insert_at_cursor"] = True
             # "speak now" drops with the source: this take records what the
             # computer plays, so asking for speech would ask for the one thing
             # that is not being recorded.
@@ -17150,7 +17280,7 @@ def _source_aware_controls_stop_their_take():
 
             stub.recording_source = SOURCE_MIC
             window.set_app_state("recording")
-            assert window.home.record_button.text() == "Stop && insert"
+            assert window.home.record_button.text() == "Stop && transcribe"
             assert window.home.state_label.text() == "Recording — speak now"
             stub.posts.clear()
             window.home._last_toggle = 0.0
@@ -25093,6 +25223,7 @@ _LIGHT_CHECKS = [
     ("history word becomes a replacement rule", _history_word_becomes_replacement_rule),
     ("clipboard copy is announced", _clipboard_copy_is_announced),
     ("failed insertion names where the text is", _failed_insertion_names_where_the_text_is),
+    ("own window gets no transcript", _own_window_gets_no_transcript),
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
     ("theme accent text contrast", _theme_accent_text_contrast),
