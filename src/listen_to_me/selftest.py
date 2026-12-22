@@ -18485,6 +18485,14 @@ def _history_page_joins_recordings_to_transcripts():
             labels, _named = row("Transcribing…")
             assert labels[1] == "Transcribing…", labels
             assert page_text().count("Transcription failed") == 1
+            # Its text is on the way: no Delete… until it is there (#534).
+            deletes = _named["Delete…"], row("boom")[1]["Delete…"]
+            assert [button.isEnabled() for button in deletes] == [False, True]
+            stub.state = "idle"
+            window.set_app_state("idle")
+            assert deletes[0].isEnabled()
+            stub.state = "processing"
+            window._refresh_history()
             # Not counted as one without a transcript while that is on its way.
             assert window.history_count_label.text() == (
                 "2 transcripts · 3 recordings without a transcript"
@@ -18741,9 +18749,11 @@ def _history_delete_takes_the_recording_only_with_the_transcript():
     class _YesBox:
         StandardButton = QMessageBox.StandardButton
         warned: list[str] = []
+        meanwhile = staticmethod(lambda: None)  # what happens while it is open
 
-        @staticmethod
-        def question(*_args, **_kwargs):
+        @classmethod
+        def question(cls, *_args, **_kwargs):
+            cls.meanwhile()
             return QMessageBox.StandardButton.Yes
 
         @classmethod
@@ -18808,6 +18818,18 @@ def _history_delete_takes_the_recording_only_with_the_transcript():
             assert store.entries() == [] and stub.history.entries() == []
             assert seen == [(True, False)] * 2, seen
             assert len(_YesBox.warned) == 3, _YesBox.warned
+            # With only a recording stored, a take that finishes while the
+            # question is open is cleared as a whole, not left without audio.
+            store.keep(audio, SOURCE_MIC, "boom")
+
+            def _take_finishes():
+                fresh = store.keep(audio, SOURCE_MIC, status="ok")
+                stub.history.add("Said meanwhile.", timestamp=fresh["time"])
+
+            _YesBox.meanwhile = _take_finishes
+            window._clear_history()
+            _YesBox.meanwhile = lambda: None
+            assert store.entries() == [] and stub.history.entries() == [], stub.history.entries()
             # A transcript already gone (trimmed meanwhile): its recording
             # goes as announced, and the message says so.
             again = store.keep(audio, SOURCE_MIC, status="ok")

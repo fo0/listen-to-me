@@ -6889,16 +6889,18 @@ class SettingsWindow(QDialog):
         transcript) for the app's state: "Retrying…" / "Transcribing…" on the
         take being transcribed again, disabled with the reason while anything
         else records or transcribes (App refuses a retry then), enabled from
-        idle. Delete… is off only on the take being transcribed again."""
+        idle. Delete… is off only on the take being transcribed, for the first
+        time (its text would arrive all the same, #534) or again."""
         retrying = take_id and getattr(self.app, "retrying_take", None) == take_id
         idle = getattr(self.app, "state", "idle") == "idle"
+        transcribing = not idle and bool(take_id) and take_id == self._transcribing_take
         label, busy = (
             (_RETRANSCRIBE_LABEL, _RETRANSCRIBING_LABEL)
             if retranscribe
             else (_RETRY_LABEL, _RETRYING_LABEL)
         )
         retry_btn.setAccessibleName(name)
-        delete_btn.setEnabled(not retrying)
+        delete_btn.setEnabled(not (retrying or transcribing))
         if retrying:
             retry_btn.setText(busy)
             retry_btn.setEnabled(False)
@@ -7755,19 +7757,18 @@ class SettingsWindow(QDialog):
                 log.exception("could not delete the kept recordings")
                 takes_cleared = False
 
-        if count == 0:
-            clear_recordings()  # no transcript to delete, so no file to write
-        else:
-            # In one step with the transcripts and only once those are gone
-            # (`then` of TranscriptHistory.remove): a history that cannot be
-            # written keeps the recordings too, and a retry running now does
-            # not store its transcript in the history this just emptied.
-            try:
-                self.app.history.clear(then=clear_recordings)
-            except Exception:
-                # Logged by the store. The list keeps every transcript, which
-                # without a word reads as a click that never registered.
-                cleared = False
+        # In one step with the transcripts and only once those are gone (`then`
+        # of TranscriptHistory.remove): a history that cannot be written keeps
+        # the recordings too, and a retry running now does not store its
+        # transcript in the history this just emptied. Also when none was
+        # stored before the question: a take may have finished meanwhile, and
+        # would be left with a transcript but no recording.
+        try:
+            self.app.history.clear(then=clear_recordings)
+        except Exception:
+            # Logged by the store. The list keeps every transcript, which
+            # without a word reads as a click that never registered.
+            cleared = False
         self._refresh_history()
         if not cleared:
             QMessageBox.warning(
