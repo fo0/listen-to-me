@@ -42,9 +42,8 @@ from .choices import (
     SOURCE_MIC,
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
-    configured_input_device,
-    known_input_device_name,
     language_label,
+    microphone_in_use,
     source_label,
 )
 from .config import inserts_system_audio
@@ -791,8 +790,8 @@ class HomePage(QWidget):
             )
         # Never call PortAudio synchronously on the UI thread: read only the
         # cached/known device name (like tray.py), falling back cleanly.
-        device = configured_input_device(self.cfg)
-        known = known_input_device_name(device)
+        device = self.cfg["input_device"]
+        known = microphone_in_use(self.cfg)
         if known:
             mic_label = known
         elif isinstance(device, int) and not isinstance(device, bool):

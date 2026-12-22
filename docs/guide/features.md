@@ -91,12 +91,14 @@ Everything Listen To Me does, in detail. The short version is in the
   is yours to edit (Settings → Engine → **Silent takes**), see
   [Silent takes and invented phrases](settings.md#silent-takes-and-invented-phrases).
 - **A microphone that disappeared costs the device, not the dictation** — the
-  selected microphone is stored as a device index, and those shift when a USB
-  headset is unplugged or anything else is plugged in. When the configured one
-  is gone the take is recorded with the **system default** instead of dying
-  with a PortAudio error, and a notification says so once, so the swap is never
-  silent. Once it is plugged in again, **Refresh** under Settings → Audio finds
-  it by its name and dictations use it again, whatever index it has by then.
+  selected microphone is stored by its name, because the numbers audio devices
+  have shift whenever a USB headset is unplugged or anything else is plugged
+  in. While it is gone, takes are recorded with the **system default** instead
+  of failing with an audio error, and a notification says so once each time it
+  disappears, so the swap is never silent. It stays selected — Settings → Audio
+  shows it as “not available right now” — and the first dictation after you
+  plug it in again uses it. Of two devices with the same name, unplugging the
+  selected one never moves the selection to the other.
 - **Live typing (experimental)** — start typing while you are still speaking:
   parts of the transcript that have become stable are typed at the cursor
   during the recording, the rest follows right after you stop. Strictly

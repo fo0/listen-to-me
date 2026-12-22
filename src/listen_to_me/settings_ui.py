@@ -50,7 +50,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, RELEASES_URL, REPO_URL, __version__, sounds
+from . import APP_NAME, RELEASES_URL, REPO_URL, __version__, device_picks, sounds
 from .assistant import config_problem as assistant_config_problem
 from .assistant import profile as assistant_profile
 from .autoconfig import (
@@ -99,18 +99,18 @@ from .choices import (
     clipboard_copy_from_label,
     clipboard_copy_label,
     clipboard_copy_mode,
-    configured_input_device,
-    forget_lost_microphone,
+    fill_microphone_combo,
     input_device_choices,
     input_device_from_label,
     language_from_label,
     language_label,
+    microphone_in_combo,
     model_from_label,
     model_label,
     models_for_backend,
     openvino_alternative,
     openvino_supports_model,
-    rescan_audio_devices,
+    testable_microphone,
 )
 from .cpuinfo import MAX_CPU_THREADS, resolve_cpu_threads
 from .config import (
@@ -123,6 +123,7 @@ from .config import (
     expand_model_dir,
     open_path,
 )
+from .device_picks import Pick
 from .diagnostics import DiagnosticsEngine, model_cache_status
 from .failed_takes_text import (
     MAX_RETENTION_DAYS,
@@ -168,7 +169,6 @@ from .qtutil import (
 # bodies), so both may live up here — the enumeration itself still happens on
 # the first visit to the Audio page, see _load_system_devices.
 from .system_audio import (
-    chosen_profile,
     device_label,
     loopback_candidates,
     output_list_phrase,
@@ -1056,23 +1056,11 @@ class SettingsWindow(QDialog):
         follows either way: nobody edited anything here, and closing the
         window must not ask about unsaved changes.
         """
-        stored = self.cfg["input_device"]
         if self._devices_loaded:
-            rows = [
-                row
-                for row in range(self.input_combo.count())
-                if input_device_from_label(self.input_combo.itemText(row)) == stored
-                and (stored is not None or self.input_combo.itemText(row) == SYSTEM_DEFAULT_DEVICE)
-            ]
-            if rows:
-                self.input_combo.setCurrentIndex(rows[0])
-            else:
-                # Chosen from a newer device list than this box shows.
-                values, current = input_device_choices(stored)
-                self.input_combo.clear()
-                self.input_combo.addItems(values)
-                self.input_combo.setCurrentText(current)
-        self._saved_snapshot["input_device"] = self._selected_input_device()
+            # Listed anew: it may be chosen from a newer list than this box shows.
+            pick = device_picks.stored(self.cfg, SOURCE_MIC)
+            fill_microphone_combo(self.input_combo, pick, input_device_choices(pick.index)[0])
+        self._saved_snapshot.update(self._microphone_values())
         # The Home hub names the microphone on a stat card.
         self.home.refresh()
 
@@ -3807,15 +3795,12 @@ class SettingsWindow(QDialog):
                 # the same visit rather than on a second trigger.
                 self._load_system_devices()
             # The deferred load can land on a different value than the config
-            # holds: a configured microphone that is currently unplugged
-            # resolves to "System default". Nobody edited anything, so the
-            # snapshot has to follow, or merely opening the Audio page and
-            # closing the window would ask about unsaved changes.
-            self._saved_snapshot["input_device"] = self._selected_input_device()
-            self._saved_snapshot["system_audio"].update(
-                device=self._selected_system_device(),
-                device_name=self._selected_system_device_name(),
-            )
+            # holds: a device that moved, or one the config knows by its index
+            # alone. Nobody edited anything, so the snapshot has to follow, or
+            # merely opening the Audio page and closing the window would ask
+            # about unsaved changes.
+            self._saved_snapshot.update(self._microphone_values())
+            self._saved_snapshot["system_audio"].update(self._system_device_values())
         if index == self._engine_index:
             # Every visit: a recording since the last look may have loaded the
             # model, and this is a property read, not a probe.
@@ -4037,7 +4022,7 @@ class SettingsWindow(QDialog):
         parts = [_SYSTEM_AUDIO_NOTE]
         none_found = self._sys_candidates == 0
         picked = none_found and bool(
-            self._selected_system_device_name()
+            self._selected_system_pick().name
             and self.sys_device_combo.currentIndex() != self._sys_absent_row
         )
         if picked:
@@ -4134,20 +4119,28 @@ class SettingsWindow(QDialog):
         if not open_path(path):
             self.app.notify(f"Could not open the model folder — it is {path}.", force=True)
 
-    def _load_devices(self, moves: dict | None = None) -> None:
+    def _load_devices(self, scan=None) -> None:
         # Refresh keeps an unsaved on-screen choice: repopulating from the
         # saved config would silently revert the device the user just picked.
-        # `moves` is where a re-scan put it (see devices_rescanned).
-        stored = configured_input_device(self.cfg)
-        if self._devices_loaded and self.input_combo.count():
-            picked = self._selected_input_device()
-            if picked != self._saved_snapshot["input_device"]:
-                stored = (moves or {}).get(picked, picked)
+        # `scan` says where the device of that choice is now.
+        pick = device_picks.stored(self.cfg, SOURCE_MIC)
+        if self._microphone_edited():
+            pick = self._selected_microphone()
+            if scan is not None:
+                pick = device_picks.follow(pick, scan, SOURCE_MIC)
         self._devices_loaded = True
-        values, current = input_device_choices(stored)
-        self.input_combo.clear()
-        self.input_combo.addItems(values)
-        self.input_combo.setCurrentText(current)
+        fill_microphone_combo(self.input_combo, pick, input_device_choices(pick.index)[0])
+
+    def _microphone_edited(self) -> bool:
+        """Whether the Input device box holds an unsaved choice. Before the
+        Audio page was opened the config answers for it."""
+        shown = self._microphone_values()
+        return any(self._saved_snapshot[key] != value for key, value in shown.items())
+
+    def _system_device_edited(self) -> bool:
+        """The same for the System audio device box."""
+        shown, saved = self._system_device_values(), self._saved_snapshot["system_audio"]
+        return any(saved[key] != value for key, value in shown.items())
 
     def _rescan(self, button: QPushButton) -> bool:
         """Re-scan the audio devices for the Refresh `button`. False — and said
@@ -4157,41 +4150,31 @@ class SettingsWindow(QDialog):
         # Same PortAudio stall as the first visit to this page, and the button
         # cannot even flash its confirmation until it is over.
         with busy_cursor():
-            moves = rescan_audio_devices(self.cfg)
-            self.devices_rescanned(moves or {})
-        if moves is None:
+            scan = device_picks.rescan(self.cfg)
+            if scan is not None:
+                self.devices_rescanned(scan)
+        if scan is None:
             self._flash_button(button, "Audio in use", "Refresh")
-        return moves is not None
+        return scan is not None
 
-    def devices_rescanned(self, moves: dict) -> None:
-        """Refill both device lists after a re-scan, this page's or App's own.
-
-        `moves` maps the old indices to the new ones
-        (`portaudio.rescan_devices`), so what is selected on screen stays
-        selected. The saved snapshot follows the config, which moved the same
-        way: nobody edited anything, and closing the window must not ask.
+    def devices_rescanned(self, scan) -> None:
+        """Refill both device lists after a `device_scan.Scan`, this page's or
+        App's own: what is selected on screen stays selected. The saved
+        snapshot follows the config, which moved the same way — nobody edited
+        anything, and closing the window must not ask.
         """
         saved = self._saved_snapshot
-        # Before the Audio page was opened the config answers for both.
-        mic_edited = self._devices_loaded and (
-            self._selected_input_device() != saved["input_device"]
-        )
-        system_edited = self._devices_loaded and (
-            self._selected_system_device() != saved["system_audio"]["device"]
-        )
+        mic_edited = self._devices_loaded and self._microphone_edited()
+        system_edited = self._devices_loaded and self._system_device_edited()
         if self._devices_loaded:
-            self._load_devices(moves)
-            self._load_system_devices(moves)
-        saved["input_device"] = (
-            configured_input_device(self.cfg) if mic_edited else self._selected_input_device()
-        )
-        if system_edited:
-            saved["system_audio"]["device"] = self.cfg["system_audio"]["device"]
-        else:
-            saved["system_audio"].update(
-                device=self._selected_system_device(),
-                device_name=self._selected_system_device_name(),
-            )
+            self._load_devices(scan)
+            self._load_system_devices(scan)
+        in_config = {
+            source: device_picks.stored(self.cfg, source) if edited else None
+            for source, edited in ((SOURCE_MIC, mic_edited), (SOURCE_SYSTEM, system_edited))
+        }
+        saved.update(self._microphone_values(in_config[SOURCE_MIC]))
+        saved["system_audio"].update(self._system_device_values(in_config[SOURCE_SYSTEM]))
         # The Home hub names the microphone on a stat card.
         self.home.refresh()
 
@@ -4211,6 +4194,7 @@ class SettingsWindow(QDialog):
             1
             for row in range(self.input_combo.count())
             if input_device_from_label(self.input_combo.itemText(row)) is not None
+            and self.input_combo.itemData(row) is None  # picked, and not found
         )
         self._flash_button(
             self._devices_refresh_button,
@@ -4268,7 +4252,7 @@ class SettingsWindow(QDialog):
             # Don't leave a dividing line introducing nothing.
             combo.removeItem(combo.count() - 1)
 
-    def _load_system_devices(self, moves: dict | None = None) -> None:
+    def _load_system_devices(self, scan=None) -> None:
         """Fill the system-audio dropdown, in two visible groups under an
         "Automatic" entry: the loopback candidates, then every other input
         device.
@@ -4293,15 +4277,16 @@ class SettingsWindow(QDialog):
         PortAudio indices are positional, so unplugging one interface
         re-indexes the rest, and a Save afterwards would drop the choice.
         """
-        # Read before the flag flips: this answers from the config on the first
-        # load (type-checked there, so a hand-edited device *name* cannot
-        # become a dropdown row) and from the dropdown on a refresh, which is
-        # what keeps an unsaved on-screen choice — repopulating from the saved
-        # config would silently revert the device the user just picked.
-        stored, stored_name = self._selected_system_device(), self._selected_system_device_name()
-        if self._sys_devices_loaded:  # the config has moved already
-            moved = (moves or {}).get(stored)
-            stored = stored if moved is None else moved
+        # Read before the flag flips: the config on the first load (type-checked
+        # there, so a hand-edited device *name* cannot become a dropdown row),
+        # the dropdown on a refresh while it holds an unsaved choice —
+        # repopulating from the saved config would silently revert the device
+        # the user just picked.
+        pick = device_picks.stored(self.cfg, SOURCE_SYSTEM)
+        if self._sys_devices_loaded and self._system_device_edited():
+            pick = self._selected_system_pick()
+            if scan is not None:
+                pick = device_picks.follow(pick, scan, SOURCE_SYSTEM)
         self._sys_devices_loaded = True
         try:
             from .audio import input_device_profiles, list_output_devices
@@ -4325,10 +4310,10 @@ class SettingsWindow(QDialog):
         self._sys_absent_row = -1
         combo.addItem(_SYSTEM_AUDIO_AUTO)
         self._sys_add_group(_SYS_GROUP_LOOPBACK)
-        # Each row carries the device's own name, which its label may not show
-        # (a candidate is labelled with its output): Save stores it.
+        # Each row carries its device as a pick of it, whose name the label may
+        # not show (a candidate is labelled with its output): Save stores it.
         for candidate in candidates:
-            combo.addItem(device_label(candidate), candidate["name"])
+            combo.addItem(device_label(candidate), Pick(candidate["index"], candidate["name"]))
         if not candidates:
             self._sys_add_unselectable(
                 _SYS_NO_LOOPBACK_ROW, f"Not available. {_SYS_NO_LOOPBACK_ROW}"
@@ -4338,26 +4323,28 @@ class SettingsWindow(QDialog):
         if rest:
             self._sys_add_group(_SYS_GROUP_OTHER)
             for profile in rest:
-                combo.addItem(device_label(profile), profile["name"])
+                combo.addItem(device_label(profile), Pick(profile["index"], profile["name"]))
         current = _SYSTEM_AUDIO_AUTO
-        if stored is not None:
+        if pick.index is not None:
             # The rule the take goes by, not the bare index: selecting whatever
             # sits at the index now would show a pick no take records from, and
             # the next Save would confirm a microphone nobody picked.
-            chosen = chosen_profile(stored, stored_name, profiles)
+            chosen = device_picks.lookup(
+                pick, device_picks.listed_inputs(profiles), SOURCE_SYSTEM
+            )
             for row in range(combo.count()):
                 text = combo.itemText(row)
-                if chosen and text and input_device_from_label(text) == chosen["index"]:
+                if chosen and text and input_device_from_label(text) == chosen.index:
                     current = text
                     break
             else:
-                # Keeps the index parseable, so Save writes back the device the
-                # user chose rather than "Automatic" — under a heading of its
-                # own, because it is neither a loopback device nor an input
-                # device that exists right now.
+                # Keeps the pick, so Save writes back the device the user chose
+                # rather than "Automatic" — under a heading of its own, because
+                # it is neither a loopback device nor an input device that
+                # exists right now.
                 self._sys_add_group(_SYS_GROUP_ABSENT)
-                current = f"{stored}: (not available right now)"
-                combo.addItem(current, stored_name)
+                current = f"{pick.index}: (not available right now)"
+                combo.addItem(current, pick)
                 self._sys_absent_row = combo.count() - 1
         # Only ever "Automatic" or a row carrying an index prefix:
         # setCurrentText does NOT check selectability, so handing it a heading
@@ -5026,10 +5013,13 @@ class SettingsWindow(QDialog):
         if self._app_busy():
             self._set_diag_status("Finish the current recording first, then run the test.")
             return
+        device, reason = testable_microphone(self._selected_microphone())
+        if reason is not None:
+            self._set_diag_status(reason, error=True)
+            return
         from . import netutil
 
         snapshot = self._diag_snapshot()
-        device = self._selected_input_device()
         gen, cancel = self._begin_diag("tx")
         self._diag_last_snapshot = snapshot
         self._model_download_label = str(snapshot["model"])
@@ -5098,7 +5088,7 @@ class SettingsWindow(QDialog):
             return ""  # another test owns the recorder; its button says so
         if self._app_busy():
             return APP_BUSY_TEXT
-        return None
+        return testable_microphone(self._selected_microphone())[1]
 
     def _on_mic_test_started(self) -> None:
         # The widget runs its own worker and cancel event; this is the busy
@@ -8174,8 +8164,8 @@ class SettingsWindow(QDialog):
         self.model_combo.setCurrentIndex(row)
         self._model_index = row
 
-    def _selected_input_device(self):
-        """The configured input device index, or None for "System default".
+    def _selected_microphone(self) -> Pick:
+        """The selected microphone; no index means "System default".
 
         Reads the dropdown only once it holds the real device list. Before
         that it shows a placeholder, and answering from it would report
@@ -8183,49 +8173,43 @@ class SettingsWindow(QDialog):
         Save would then quietly drop the user's microphone.
         """
         if not self._devices_loaded:
-            stored = self.cfg["input_device"]
-            # `input_device` defaults to None, and config.py passes a key with a
-            # None default through untouched — so a hand-edited "abc" would be
-            # written straight back. An index or nothing is what the rest of the
-            # app reads, exactly like input_device_from_label returns.
-            if isinstance(stored, bool) or not isinstance(stored, int):
-                return None
-            return stored
-        return input_device_from_label(self.input_combo.currentText())
+            return device_picks.stored(self.cfg, SOURCE_MIC)
+        return microphone_in_combo(self.input_combo)
 
-    def _selected_system_device(self):
-        """The configured system-audio device index, or None for "Automatic".
+    def _selected_input_device(self) -> int | None:
+        return self._selected_microphone().index
 
-        Same trap as `_selected_input_device`, same answer: before the Audio
+    def _microphone_values(self, pick: Pick | None = None) -> dict:
+        """The config keys of `pick`, left out: of the selected microphone."""
+        pick = pick or self._selected_microphone()
+        return {"input_device": pick.index, "input_device_name": pick.name}
+
+    def _selected_system_pick(self) -> Pick:
+        """The selected system-audio device; no index means "Automatic".
+
+        Same trap as `_selected_microphone`, same answer: before the Audio
         page has been opened the dropdown holds nothing but the "Automatic"
         placeholder, and answering from it would report auto-pick for a window
         whose Audio page was never visited — Save would then drop the loopback
-        device the user picked. The stored value is passed through with the
-        same type check, because `system_audio.device` defaults to null and
-        config.py hands a hand-edited value back untouched.
+        device the user picked.
 
-        None does NOT mean "the system default input" here: it means auto-pick
-        the best loopback candidate (see
+        No index does NOT mean "the system default input" here: it means
+        auto-pick the best loopback candidate (see
         `system_audio.resolve_loopback_device`, which refuses a take rather
         than recording the room).
         """
         if not self._sys_devices_loaded:
-            stored = self.cfg["system_audio"]["device"]
-            if isinstance(stored, bool) or not isinstance(stored, int):
-                return None
-            return stored
-        return input_device_from_label(self.sys_device_combo.currentText())
+            return device_picks.stored(self.cfg, SOURCE_SYSTEM)
+        return self.sys_device_combo.currentData() or Pick()
 
-    def _selected_system_device_name(self) -> str:
-        """The name that goes with `_selected_system_device` — stored beside
-        the index, so a take can tell the picked device from another one at
-        its index (`system_audio.chosen_profile`). "" for "Automatic", and for
-        an index nobody has picked a listed device for since names are stored."""
-        if self._selected_system_device() is None:
-            return ""
-        if not self._sys_devices_loaded:
-            return self.cfg["system_audio"]["device_name"]
-        return self.sys_device_combo.currentData() or ""
+    def _selected_system_device(self) -> int | None:
+        return self._selected_system_pick().index
+
+    def _system_device_values(self, pick: Pick | None = None) -> dict:
+        """The keys of `pick` in the config's system_audio section, left out:
+        of the selected device."""
+        pick = pick or self._selected_system_pick()
+        return {"device": pick.index, "device_name": pick.name}
 
     # -------------------------------------------------------- save / apply
 
@@ -8284,14 +8268,13 @@ class SettingsWindow(QDialog):
             # digit at all (“...”, “♪♪”), a case that never depended on the
             # list (see fillers.is_filler).
             "filler_phrases": self.filler_edit.toPlainText().strip(),
-            "input_device": self._selected_input_device(),
+            **self._microphone_values(),
             "max_seconds": int(self.max_seconds_spin.value()),
             "auto_stop_silence": int(self.auto_stop_spin.value()),
             "system_audio": {
                 "hotkey": self.sys_hotkey_edit.text().strip(),
                 "hotkey_mode": "hold" if self.rb_sys_hold.isChecked() else "toggle",
-                "device": self._selected_system_device(),
-                "device_name": self._selected_system_device_name(),
+                **self._system_device_values(),
                 "max_seconds": int(self.sys_max_seconds_spin.value()),
                 "insert_at_cursor": self.chk_sys_insert.isChecked(),
             },
@@ -8606,8 +8589,9 @@ class SettingsWindow(QDialog):
                 # this is belt and braces) — merging into it would raise.
                 section = cfg[name] = {}
             self._merge_section(section, values[name])
-        if self._devices_loaded:  # picked from the list as it is now
-            forget_lost_microphone()
+        # With what the values cannot say: whether the device is missing.
+        device_picks.store(self.cfg, SOURCE_MIC, self._selected_microphone())
+        device_picks.store(self.cfg, SOURCE_SYSTEM, self._selected_system_pick())
         if not self.cfg.save():
             # Disk full / read-only config dir: the values still apply to this
             # session (they are in cfg.data), but silence here would let the

@@ -89,8 +89,8 @@ top, then _Loopback devices — these record what the computer plays_, then
 _Other input devices — microphones, not what the computer plays_ (in case yours
 is named in a way the app does not recognise). A device you pick by hand is used
 whatever it is called: the app stores its name along with its index, finds it
-again when the index shifts, and never records from another device that ended up
-in its place. A loopback row is labelled with
+again when the index shifts or the device comes back, and never records from
+another device that ended up in its place. A loopback row is labelled with
 the **output it records** — “Speakers (Realtek) [Loopback]” shows up as
 `12: Speakers (Realtek) — records this output, matched “[loopback]”` — so you pick
 the output you are listening to rather than decoding device names. If the first

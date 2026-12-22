@@ -166,8 +166,15 @@ DEFAULTS: dict = {
         "parakeet_model": "parakeet-tdt-0.6b-v3",
         "parakeet_quantization": "int8",
     },
-    # sounddevice input device index, null = system default.
+    # PortAudio input device index, null = system default.
     "input_device": None,
+    # The name `input_device` had when it was picked; the two are written
+    # together. Indices are positional, so the name is what the pick goes by
+    # (device_picks): the microphone is used wherever it is listed now, and a
+    # stranger at its index is not. "" (a config from before this key; empty it
+    # when editing the index by hand) = the index alone, until a take or a
+    # re-scan resolves it and fills the name in.
+    "input_device_name": "",
     # Hard cap for a single recording.
     "max_seconds": 300,
     # Toggle-mode microphone takes only: stop the recording by itself once the
@@ -191,14 +198,11 @@ DEFAULTS: dict = {
         # default carries no type information, so _coerce passes whatever is
         # stored here through unchanged and it is resolved later.
         "device": None,
-        # The name `device` had when it was picked; Settings writes the two
-        # together. Indices are positional, so the name is what tells the
-        # picked device from another one that slid onto its index: the pick is
-        # recorded from — whatever it is called — while a device of that name
-        # is listed, at the same index or another. "" (a config from before
-        # this key; empty it when editing the index by hand) = only a device
-        # whose name looks like a loopback capture is accepted at the index
-        # (system_audio.chosen_profile).
+        # The name `device` had when it was picked, exactly as
+        # `input_device_name` above. The pick is recorded from — whatever it is
+        # called — while a device of that name is listed; with "" only a device
+        # whose name looks like a loopback capture is accepted at the index,
+        # and only such a one is given its name without being picked again.
         "device_name": "",
         # A longer cap than max_seconds above: a recorded meeting is not a
         # dictation.

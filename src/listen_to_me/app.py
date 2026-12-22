@@ -27,7 +27,16 @@ if TYPE_CHECKING:
     from .updater import Release
 
 from . import APP_NAME, REPO_URL, __version__
-from . import assistant, autostart, netutil, portaudio, singleinstance, sounds
+from . import (
+    assistant,
+    autostart,
+    device_picks,
+    device_scan,
+    netutil,
+    portaudio,
+    singleinstance,
+    sounds,
+)
 from .audio import MAX_RECORDING_SECONDS, SAMPLE_RATE, Recorder
 from .autoupdate import EVENT as AUTO_UPDATE_EVENT
 from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
@@ -38,11 +47,10 @@ from .choices import (
     SOURCE_MIC,
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
-    forget_lost_microphone,
     input_device_choices,
+    input_device_name_from_label,
     known_source,
     language_label,
-    rescan_audio_devices,
     resolve_input_device,
     source_label,
 )
@@ -1045,6 +1053,33 @@ def _stop_playback(app) -> None:
         log.exception("could not stop the playback")
 
 
+def _devices_outdated(source: str, pick: device_picks.Pick, unusable: bool) -> bool:
+    """Whether a take has to have the audio devices listed anew before it goes
+    by the list. `unusable`: the list does not have what the take was meant to
+    record from.
+
+    Where Windows says cheaply whether its recording devices changed, that
+    decides — also for a pick that is listed, because its MME number may open
+    the device behind it (`winmm`). It says nothing about outputs, so a missing
+    system-audio device is always looked for, as is everything where nothing
+    says anything: only a new scan finds a device that is back."""
+    if source == SOURCE_MIC and pick.index is None:
+        return False  # the system default is asked for by no index
+    changed = device_scan.inputs_changed()
+    return bool(changed) or (unusable and (changed is None or source == SOURCE_SYSTEM))
+
+
+def _name_picked_device(app, source: str) -> None:
+    """Store the name of the device a take just used, for a config that knows
+    it by its index alone (from before names were stored)."""
+    pick = device_picks.stored(app.cfg, source)
+    if pick.index is None or pick.name:
+        return
+    devices = device_scan.list_inputs()
+    if device_picks.remember_name(app.cfg, source, devices):
+        app._refill_device_lists(device_scan.Scan(devices, devices))
+
+
 def _fallback_take_failed(app, exc: BaseException, transcriber) -> None:
     """Tell the VRAM fallback that a take failed on `transcriber` — one that
     cannot load hands back to the main engine (`EngineFallback.take_failed`).
@@ -1340,11 +1375,11 @@ class App:
         # on, so the click is recognised by its text and tied to its take.
         self._take_extend_step = 0
         self._length_offer: tuple[str, int] | None = None
-        # The configured device index the "recording from something else
-        # instead" notice was last shown for, so a device that stays unplugged
-        # does not repeat it before every single take. One marker per source:
-        # the microphone and the loopback device are configured separately, and
-        # a take on one must not swallow the other's notice.
+        # The disappearance the "recording from something else instead" notice
+        # was last shown for, so a device that stays unplugged does not repeat
+        # it before every single take. One marker per source: the microphone
+        # and the loopback device are configured separately, and a take on one
+        # must not swallow the other's notice.
         self._device_fallback_notified = {SOURCE_MIC: object(), SOURCE_SYSTEM: object()}
         # The system-audio combo the "same as the microphone hotkey" clash was
         # last reported for — _register_hotkey runs on every save, every
@@ -1926,39 +1961,42 @@ class App:
         return _take_source(self)
 
     def _rescan_devices(self) -> bool:
-        """After a take found no device it could open: have PortAudio list the
-        devices again, because its list is as old as the last time it did
-        (`portaudio.rescan_devices`). False when nothing was re-scanned.
-
-        The lists on screen hold indices of the old one, so an open settings
-        window or wizard is refilled — Save would store a stranger otherwise.
-        """
+        """For a take that cannot go by the device list any more: have
+        PortAudio list the devices again (`device_scan.rescan`). False when
+        nothing was re-scanned."""
+        # Its stream would rule the re-scan out, and the take ends it anyway.
+        _stop_playback(self)
         try:
-            moves = rescan_audio_devices(self.cfg)
+            scan = device_picks.rescan(self.cfg)
         except Exception:
             log.exception("could not re-scan the audio devices")
             return False
-        if moves is None:
+        if scan is None:
             return False
+        self._refill_device_lists(scan)
+        return True
+
+    def _refill_device_lists(self, scan: device_scan.Scan) -> None:
+        """The device lists on screen hold the indices of the old list: Save
+        would store a stranger if the open window were not refilled."""
         for window in (self._settings_window, self._wizard):
             if window is None:
                 continue
             try:
-                window.devices_rescanned(moves)
+                window.devices_rescanned(scan)
             except Exception:  # RuntimeError: the window is already deleted
                 log.warning("could not refill an open device list", exc_info=True)
-        return True
 
     def _start_recording(self, source: str = SOURCE_MIC, *, rescanned: bool = False) -> None:
         """Start a take from `source`. `rescanned` marks the second attempt, on
-        the device list read anew after the first found nothing to open."""
+        the device list read anew after the first could not go by the old."""
         # Reserved before start(): the callbacks are handed to the recorder
         # here, and a stream that dies during start() already fires them.
         take = self._recording_id + 1
         system = source == SOURCE_SYSTEM
+        pick = device_picks.stored(self.cfg, source)
         if system:
             scfg = self.cfg["system_audio"]
-            configured = scfg["device"]
             # A refusal means REFUSE the take — it does NOT mean "the system
             # default", the one place this contract differs from
             # resolve_input_device. The default input *is* a microphone:
@@ -1967,11 +2005,30 @@ class App:
             # the transcript would give it away (system_audio.py). Read by
             # name, because the two functions have the identical signature and
             # only the flag cannot be mistaken for the sibling's meaning.
-            choice = resolve_loopback_device(configured, name=scfg["device_name"])
+            choice = resolve_loopback_device(
+                scfg["device"], name=pick.name, missing=pick.missing
+            )
+            device, device_note = choice.index, choice.note
+        else:
+            # PortAudio indices are positional: unplugging the configured
+            # microphone (or plugging anything else in) makes the stored index
+            # point at nothing or at another device. Resolve before opening the
+            # stream so the take survives on the system default instead of dying
+            # with a raw PortAudio error naming no fix.
+            device, device_note = resolve_input_device(
+                self.cfg["input_device"], name=pick.name, missing=pick.missing
+            )
+        # After the resolution, whose reading of the list may be this session's
+        # first scan. Once: what the new list does not have is not there.
+        if (
+            not rescanned
+            and _devices_outdated(source, pick, device_note is not None)
+            and self._rescan_devices()
+        ):
+            self._start_recording(source, rescanned=True)
+            return
+        if system:
             if choice.refuse:
-                if not rescanned and self._rescan_devices():
-                    self._start_recording(source, rescanned=True)
-                    return
                 note = choice.note or (
                     "No device for recording what the computer plays was found — "
                     "nothing was recorded. " + system_audio_help()
@@ -1981,16 +2038,8 @@ class App:
                 # place the fix is named.
                 self.notify(note, force=True)
                 return
-            device, device_note = choice.index, choice.note
             cap = clamp_setting("system_audio.max_seconds", scfg["max_seconds"], 10, 3600)
         else:
-            # PortAudio indices are positional: unplugging the configured
-            # microphone (or plugging anything else in) makes the stored index
-            # point at nothing or at another device. Resolve before opening the
-            # stream so the take survives on the system default instead of dying
-            # with a raw PortAudio error naming no fix.
-            configured = self.cfg["input_device"]
-            device, device_note = resolve_input_device(configured)
             cap = clamp_setting("max_seconds", self.cfg["max_seconds"], 10, 3600)
         try:
             self.recorder.start(
@@ -2024,23 +2073,24 @@ class App:
         if device_note is not None:
             if not system:
                 log.warning(
-                    "input device %r is gone — recording with the system default", configured
+                    "input device %s (%r) is gone — recording with the system default",
+                    pick.index, pick.name,
                 )
             # The system-audio case logs inside resolve_loopback_device, which
-            # is where both device *names* are known — the configured index is
-            # as likely to have moved onto another device as to have vanished,
-            # and only the name says which.
+            # is where both device *names* are known.
             # Forced (this is a device problem the user has to fix in the
-            # settings), but only once per configured device: the alternative
-            # is an interruption before every dictation until the microphone
-            # comes back. Per source, so the two cannot suppress each other.
-            if self._device_fallback_notified.get(source) != configured:
-                self._device_fallback_notified[source] = configured
+            # settings), but only once per disappearance: the alternative is an
+            # interruption before every dictation until the microphone comes
+            # back. Per source, so the two cannot suppress each other.
+            gone = pick.missing or (pick.index, pick.name)
+            if self._device_fallback_notified.get(source) != gone:
+                self._device_fallback_notified[source] = gone
                 self.notify(device_note, force=True)
         else:
             # Plugged back in — re-arm, so a second disappearance is reported
             # again instead of being swallowed by the first one's marker.
             self._device_fallback_notified[source] = object()
+            _name_picked_device(self, source)
         self._source = source
         self._take_max_seconds = cap
         self._take_extend_step = cap
@@ -2883,18 +2933,24 @@ class App:
         if index is not None and (isinstance(index, bool) or not isinstance(index, int)):
             log.warning("ignoring an invalid input device %r", index)
             return
-        stored = self.cfg["input_device"]
-        # The index of a microphone that is gone may list another one by now.
-        was_lost = forget_lost_microphone()
-        # A hand-edited `true` equals 1 in Python and must not pass for it.
-        if stored == index and not isinstance(stored, bool) and not was_lost:
-            return
-        self.cfg["input_device"] = index
         try:
             _values, label = input_device_choices(index)
         except Exception:
             log.exception("could not name the chosen input device")
             label = SYSTEM_DEFAULT_DEVICE if index is None else f"device {index}"
+        pick = device_picks.Pick(index, input_device_name_from_label(label))
+        configured = self.cfg["input_device"]
+        stored = device_picks.stored(self.cfg, SOURCE_MIC)
+        # The index of a microphone that is gone may be this one's by now, and
+        # a hand-edited `true` equals 1 in Python and must not pass for it.
+        if (
+            configured == index
+            and not isinstance(configured, bool)
+            and stored.missing is None
+            and stored.name in ("", pick.name)
+        ):
+            return
+        device_picks.store(self.cfg, SOURCE_MIC, pick)
         label = label.split(": ", 1)[-1]  # the index means nothing in a sentence
         when = " — from the next recording" if self.state == STATE_RECORDING else ""
         if self.cfg.save():

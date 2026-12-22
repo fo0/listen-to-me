@@ -117,6 +117,11 @@ def _loopback_score(name: str) -> tuple[int, str | None]:
     return score, best[1] if best else None
 
 
+def is_loopback_name(name: str) -> bool:
+    """Whether a device of this name says of itself that it is a loopback one."""
+    return _loopback_score(name)[0] > 0
+
+
 def loopback_candidates(profiles: list[dict] | None = None) -> list[dict]:
     """The input devices that look like a loopback capture, best first.
 
@@ -321,32 +326,6 @@ class LoopbackChoice(NamedTuple):
     refuse: bool
 
 
-def chosen_profile(index: int, name: str, profiles: list[dict]) -> dict | None:
-    """The listed device a stored pick stands for, or None when none does —
-    the one rule both the take and the Settings dropdown go by.
-
-    `name` is what the device was called when it was picked. An index alone
-    proves nothing (PortAudio hands them out by position), so with a name the
-    device at the index counts only while it still carries that name, and a
-    device that moved is found by it. That is also what lets a device picked
-    under "Other input devices" be recorded from although nothing in its name
-    says loopback: the user named that very device, and the name says it is
-    still the one.
-
-    Without a name — a config from before it was stored, or a hand-edited one
-    — the name's loopback hint is all there is to tell the pick from a
-    microphone that slid onto its index.
-    """
-    at_index = next((profile for profile in profiles if profile.get("index") == index), None)
-    if not name:
-        if at_index is not None and _loopback_score(str(at_index.get("name") or ""))[0] > 0:
-            return at_index
-        return None
-    if at_index is not None and at_index.get("name") == name:
-        return at_index
-    return next((profile for profile in profiles if profile.get("name") == name), None)
-
-
 def _stale_index_phrase(configured, found: dict | None, name: str = "") -> str:
     """How a note names a configured device that must not be recorded from:
     gone, or — known by its index alone — still there but no loopback device.
@@ -364,11 +343,15 @@ def _stale_index_phrase(configured, found: dict | None, name: str = "") -> str:
 
 
 def resolve_loopback_device(
-    configured: int | None, profiles: list[dict] | None = None, name: str = ""
+    configured: int | None,
+    profiles: list[dict] | None = None,
+    name: str = "",
+    missing=None,
 ) -> LoopbackChoice:
     """The device a system-audio take records from, plus the sentence to show
     when that is not the one the user configured (None = nothing to report).
-    `configured` and `name` are `system_audio.device` and `.device_name`.
+    `configured` and `name` are `system_audio.device` and `.device_name`,
+    `missing` says that a re-scan did not find it (`device_picks.stored`).
 
     **A returned index of None means "refuse to start the take" — it does NOT
     mean "record from the system default".** That is the one way this contract
@@ -386,8 +369,9 @@ def resolve_loopback_device(
     Which device it is:
 
     * the device the user picked, wherever it is listed now
-      (:func:`chosen_profile`) — that one, nothing to report. Known by name it
-      is honoured whatever it is called; known by its index alone only while
+      (`device_picks.lookup`) — that one, nothing to report. Known by name it
+      is honoured whatever it is called, because the user named that very
+      device under "Other input devices"; known by its index alone only while
       the device there *looks* like a loopback capture;
     * nothing configured ("device": null) — the best of
       :func:`loopback_candidates`, with no note: auto-pick is the documented
@@ -443,16 +427,19 @@ def resolve_loopback_device(
         except Exception:
             log.exception("could not check whether the system-audio device still exists")
             profiles = []
-    if is_index and not profiles:
+    if is_index and not profiles and missing is None:
         return LoopbackChoice(configured, None, False)
     at_index = None
     if is_index:
-        chosen = chosen_profile(configured, name, profiles)
+        from .device_picks import SOURCE_SYSTEM, Pick, listed_inputs, lookup
+
+        chosen = lookup(Pick(configured, name, missing), listed_inputs(profiles), SOURCE_SYSTEM)
         if chosen is not None:
-            return LoopbackChoice(chosen["index"], None, False)
-        at_index = next(
-            (profile for profile in profiles if profile.get("index") == configured), None
-        )
+            return LoopbackChoice(chosen.index, None, False)
+        if missing is None:
+            at_index = next(
+                (profile for profile in profiles if profile.get("index") == configured), None
+            )
     candidates = loopback_candidates(profiles)
     if not candidates:
         if is_index:
@@ -484,7 +471,12 @@ def resolve_loopback_device(
         return LoopbackChoice(
             best["index"],
             f"{_stale_index_phrase(configured, at_index, name)} — recording from "
-            f"“{best.get('name')}” instead. Pick it again under Settings → Audio.",
+            f"“{best.get('name')}” instead"
+            + (
+                " until it is back. Settings → Audio lists the others."
+                if name
+                else ". Pick it again under Settings → Audio."
+            ),
             False,
         )
     log.info(
