@@ -15501,18 +15501,44 @@ def _hotkey_pause_is_visible_and_temporary():
     finished hotkey test). It is refused while a take is running — a hold-mode
     release would never arrive — and it is never written to the config."""
     from listen_to_me.app import STATE_IDLE, STATE_RECORDING, App
-    from listen_to_me.tray import _PAUSED_LABEL, _STATE_LABELS, state_label
+    from listen_to_me.overlay import Overlay, _recording_label
+    from listen_to_me.theme import apply_theme
+    from listen_to_me.tray import _PAUSED_LABEL, _STATE_LABELS, state_label, system_stop_label
 
+    apply_theme(_ensure_qapp())
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
-        # Only the idle status changes: "press Ctrl+Alt+Space to record" would
-        # be a lie, while a running take is still a running take.
+        # The idle status names the pause: "press Ctrl+Alt+Space to record"
+        # would be a lie. A running take is still a running take, but the key
+        # that stops it is just as dead, so both icons name the click (B25).
         assert state_label("idle", stub.cfg, paused=True) == _PAUSED_LABEL
         assert state_label("idle", stub.cfg, paused=False) != _PAUSED_LABEL
         assert state_label("recording", stub.cfg, paused=True) == (
-            "Recording… press Ctrl+Alt+Space to stop"
+            "Recording… click “Stop recording” in this menu"
         )
         assert state_label("processing", stub.cfg, paused=True) == _STATE_LABELS["processing"]
+        stub.cfg["system_audio"].update(hotkey="<f9>", hotkey_mode="hold")
+        assert state_label("recording", stub.cfg, elapsed=2, paused=True, source="system") == (
+            "Recording system audio 0:02… click “Stop recording” in this menu"
+        )
+        # The words of the menu's own entry, whichever source is running.
+        assert system_stop_label(stub.cfg).startswith("Stop recording")
+        assert _recording_label(2, "system", stub.cfg) == (
+            "Recording system audio 0:02… release F9 or click to stop"
+        )
+        assert _recording_label(2, "system", stub.cfg, paused=True) == (
+            "Recording system audio 0:02… click again to stop"
+        )
+        # …and the icon's tooltip asks the app whether the hotkey is paused.
+        overlay = Overlay(stub)
+        try:
+            stub.state, stub.recording_source, stub.hotkey_paused = "recording", "system", True
+            overlay.set_state("recording")
+            tip = overlay.win.toolTip()
+            assert tip.startswith("Recording system audio… click again to stop"), tip
+        finally:
+            overlay.destroy()
+            stub.state, stub.recording_source, stub.hotkey_paused = "idle", "mic", False
 
         class _Surface:
             """Records the re-renders a pause toggle hands the floating icon

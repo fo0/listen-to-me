@@ -184,7 +184,8 @@ Everything Listen To Me does, in detail. The short version is in the
   wants the same keys; your hotkey is kept, and the pause is forgotten on the
   next start. While it lasts the tray status, the floating icon's tooltip and
   the Home page all say the hotkey is paused — a click on the icon or the Home
-  page's **Start recording** still records.
+  page's **Start recording** still records, and what a running take names as
+  the way to stop it is the click, not the hotkey.
   Only one instance runs at a time:
   starting the app again simply brings the running instance's settings
   window to the front. That window **reopens the way you left it** — the size

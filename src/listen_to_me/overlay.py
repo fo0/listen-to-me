@@ -157,7 +157,9 @@ _STATE_LABELS = {
 _PAUSED_LABEL = "Hotkey paused — click to record, or right-click to switch it back on"
 
 
-def _recording_label(elapsed=None, source: str = SOURCE_MIC, cfg=None) -> str:
+def _recording_label(
+    elapsed=None, source: str = SOURCE_MIC, cfg=None, paused: bool = False
+) -> str:
     """The recording tooltip, counting the running take up once a second.
 
     The tray has carried this clock since the take-length cap became visible
@@ -175,11 +177,14 @@ def _recording_label(elapsed=None, source: str = SOURCE_MIC, cfg=None) -> str:
     runs, and a bare "Recording…" over a system-audio take is indistinguishable
     from a dictation — both end up inserted at the cursor. The microphone keeps
     the wording it always had, so nothing about a dictation reads differently.
+
+    With the hotkey `paused` only the click is named: letting go of a hold-mode
+    key that is not listened to stops nothing.
     """
     what = "Recording" if source == SOURCE_MIC else f"Recording {source_label(source)}"
     clock = "" if elapsed is None else f" {format_duration(elapsed)}"
     stop_hint = _STOP_HINT
-    if cfg is not None:
+    if cfg is not None and not paused:
         try:
             keys = cfg["system_audio"] if source == SOURCE_SYSTEM else cfg
             if keys.get("hotkey_mode") == "hold":
@@ -1249,7 +1254,9 @@ class Overlay:
         if state == "idle":
             return _idle_label(self.app.cfg, paused=self._paused())
         if state == "recording":
-            return _recording_label(self._elapsed, self._source(), self.app.cfg)
+            return _recording_label(
+                self._elapsed, self._source(), self.app.cfg, paused=self._paused()
+            )
         if state == "processing":
             return transcribing_label(self._elapsed)
         return _STATE_LABELS.get(state, state)

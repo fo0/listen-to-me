@@ -51,6 +51,10 @@ _STATE_LABELS = {
 # broken one, and this line is the first place anyone looks.
 _PAUSED_LABEL = "Hotkey paused — switch it back on in this menu"
 
+# What ends a take while the hotkey is suspended: this menu's own Stop entry,
+# which starts with these words for either source.
+_PAUSED_STOP_HINT = "click “Stop recording” in this menu"
+
 # The two labels of the second source's entry (#191). Both name the source:
 # with two start entries in one menu, a bare "Stop recording" would not say
 # which of the two takes it ends.
@@ -291,9 +295,10 @@ def state_label(
     `elapsed` (seconds) puts the running take's clock into the recording
     status — and, while a take is transcribed, how long that has taken
     (`transcribing_label`) — `paused` replaces the idle status while the global
-    hotkey is suspended. Both are opt-in per call rather than read from the app, so every
-    caller that only knows the state keeps the wording it always had — and so
-    the label stays a pure function of its arguments.
+    hotkey is suspended, and the hotkey a running take names. Both are opt-in
+    per call rather than read from the app, so every caller that only knows the
+    state keeps the wording it always had — and so the label stays a pure
+    function of its arguments.
 
     `source` is the recording source of the running take (#191) and changes the
     recording status only. That take is stopped by *its own* hotkey, so naming
@@ -329,6 +334,8 @@ def state_label(
         return transcribing_label(elapsed)
     if state not in ("idle", "recording"):
         return generic
+    if paused:  # recording: the same lie, about the key that stops the take
+        return f"{generic} {_PAUSED_STOP_HINT}"
     try:
         # The two sources are configured separately, and the key names inside
         # the system_audio section are the same as the top-level ones.
