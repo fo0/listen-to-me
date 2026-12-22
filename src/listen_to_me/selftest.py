@@ -5648,6 +5648,83 @@ def _missing_microphone_stays_picked():
             _delete_now(app, window)
 
 
+def _automatic_records_the_default_output():
+    """"Automatic" records what the computer plays through (W4): with several
+    outputs it took the loopback device listed first, and the take was silent.
+
+    Asked of WinMM at every take, because PortAudio's own default is as old as
+    its device list. WinMM cuts names at 31 characters. An output that came
+    after the last scan has no loopback device in the list yet: the take has it
+    read anew. Where nothing names a default the list's order stays, and a pick
+    of the user is not overruled."""
+    import ctypes
+    import types
+
+    from listen_to_me import winmm
+    from listen_to_me.choices import SOURCE_SYSTEM
+    from listen_to_me.system_audio import loopback_candidates, resolve_loopback_device
+
+    outputs = ["CABLE Input (VB-Audio Virtual C", "Speakers (USB) "]
+    now = types.SimpleNamespace(default=0, failed=0)
+
+    def message(device, number, value, flags):
+        assert (device, number) == (0xFFFFFFFF, 0x2015) and flags is not None
+        value._obj.value = now.default
+        return now.failed
+
+    def details(number, pointer, size):
+        assert size == ctypes.sizeof(winmm._WaveOutCaps) == 84
+        raw = outputs[number].encode("utf-16-le")
+        ctypes.memmove(ctypes.addressof(pointer._obj) + 8, raw, len(raw))
+        return 0
+
+    dll = types.SimpleNamespace(waveOutMessage=message, waveOutGetDevCapsW=details)
+    names = [
+        "Microphone (USB)",
+        "Speakers (USB) 2 [Loopback]",
+        "CABLE In 16ch (VB-Audio Virtual Cable) [Loopback]",
+        "Speakers (USB) [Loopback]",
+        "CABLE Input (VB-Audio Virtual Cable) [Loopback]",
+        "Stereo Mix (USB)",
+    ]
+    profiles = [{"index": index, "name": name} for index, name in enumerate(names)]
+
+    def order() -> list[int]:
+        return [entry["index"] for entry in loopback_candidates(profiles)]
+
+    with _win32(winmm=dll), _quiet("system_audio"):
+        assert order() == [4, 1, 2, 3, 5], order()
+        now.default = 1  # switched while the app runs
+        assert order() == [3, 1, 2, 4, 5], order()
+        assert resolve_loopback_device(None, profiles) == (3, None, False)
+        assert resolve_loopback_device(2, profiles) == (2, None, False)
+        assert resolve_loopback_device(9, profiles, "Gone [Loopback]", True).index == 3
+        assert resolve_loopback_device(None, profiles[:1]).refuse
+        for now.default, now.failed in ((0xFFFFFFFF, 0), (0, 2)):  # no output, no answer
+            assert winmm.default_output() is None and order() == [1, 2, 3, 4, 5], order()
+
+    default, before = "Headset", winmm.default_output
+    with tempfile.TemporaryDirectory() as tmp, _quiet("app", "system_audio"), _pluggable_devices(
+        "Room", "Speakers [Loopback]"
+    ) as fake:
+        try:
+            winmm.default_output = lambda: default
+            app = _take_app(Path(tmp))
+            fake.plugged.append("Headset [Loopback]")
+            assert app.take(SOURCE_SYSTEM) == ((2, "Headset [Loopback]"), [])
+            scans = fake.scans
+            default = "Speakers"
+            assert app.take(SOURCE_SYSTEM) == ((1, "Speakers [Loopback]"), [])
+            assert fake.scans == scans, "a listed output needs no new list"
+            # No loopback device per output on this build: nothing to look for.
+            fake.plugged[:], default = ["Room", "Stereo Mix"], "Headset"
+            app._rescan_devices()
+            scans = fake.scans
+            assert app.take(SOURCE_SYSTEM) == ((1, "Stereo Mix"), []) and fake.scans == scans
+        finally:
+            winmm.default_output = before
+
+
 def _loopback_device_is_ranked_and_resolved():
     """Which device a system-audio take records from — and the refusal that
     keeps it from recording the room (#191).
@@ -27800,6 +27877,7 @@ _LIGHT_CHECKS = [
     ("missing microphone stays picked", _missing_microphone_stays_picked),
     ("microphone tests go by the devices of now", _microphone_tests_go_by_the_devices_of_now),
     ("loopback device is ranked and resolved", _loopback_device_is_ranked_and_resolved),
+    ("Automatic records the default output", _automatic_records_the_default_output),
     ("PortAudio DLL path is prepended only in a frozen bundle", _portaudio_path_prepend),
     ("the bundled PortAudio can be switched off", _bundled_portaudio_can_be_switched_off),
     ("outputs are counted once per device, not once per host API",
@@ -28095,6 +28173,27 @@ def _windows_reports_its_recording_devices():
     return f"{len(names)} recording device(s), {len(listed)} in PortAudio's list"
 
 
+def _windows_names_its_front_and_default_output():
+    """The real user32 and winmm behind the tray menu (W1) and "Automatic" (W4),
+    which only a Windows build can run: a call that failed would switch either
+    off without a word. The default output is one PortAudio lists, too."""
+    if sys.platform != "win32":
+        return f"SKIPPED: user32 and WinMM are Windows-only, this is {sys.platform}"
+    from listen_to_me import audio, foreground, winmm
+
+    foreground._failure_logged = winmm._failure_logged = False
+    foreground.remember()
+    front = foreground._shell_in_front()
+    assert not foreground._failure_logged, "user32 did not answer — the log has the reason"
+    outputs = [name for _index, name in audio.list_output_devices()]
+    default = winmm.default_output()
+    assert not winmm._failure_logged, "WinMM did not answer — the log has the reason"
+    if not outputs:
+        return f"in front: {front or 'a window or nothing'}; no output device"
+    assert default and any(name.startswith(default.strip()) for name in outputs), (default, outputs)
+    return f"in front: {front or 'a window or nothing'}; default output {default!r}"
+
+
 def _portaudio_supports_wasapi_loopback():
     """What the release build's own portaudio.dll promises (#194): WASAPI
     loopback, so *any* output device can be captured — no "Stereo Mix", no
@@ -28166,6 +28265,8 @@ _FULL_EXTRA = [
     ("insecure hub client builds", _insecure_hub_client_builds),
     ("PortAudio supports WASAPI loopback", _portaudio_supports_wasapi_loopback),
     ("Windows reports its recording devices", _windows_reports_its_recording_devices),
+    ("Windows names its front and its default output",
+     _windows_names_its_front_and_default_output),
 ]
 
 _BUNDLED_IMPORTS = [

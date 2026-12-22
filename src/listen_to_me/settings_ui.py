@@ -2470,7 +2470,8 @@ class SettingsWindow(QDialog):
             "come first, each labelled with the output it records and the part of its name "
             "that identified it; the remaining input devices — microphones — follow under "
             "their own heading, in case yours is named differently. “Automatic” is the "
-            "default: it picks the best of the first group, and refuses the take when that "
+            "default: it picks the best of the first group — on Windows the one of the "
+            "output Windows plays through — and refuses the take when that "
             "group is empty rather than recording the room."
         )
         self.sys_device_combo.setAccessibleName("System audio device")

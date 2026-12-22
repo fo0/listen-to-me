@@ -108,6 +108,13 @@ it right after enabling Stereo Mix or installing a cable, no restart needed. It
 has to wait while the app records or plays something: the button then says
 **Audio in use** and the list stays as it was.
 
+With several outputs, **Automatic** goes by the one that is the Windows default
+when a recording starts: switch the output in the taskbar's volume flyout and the
+next recording follows, without a restart or a **Refresh**. An output that an app
+was given in the Windows volume mixer is not the default one — pick it under
+**Device** to record it. On Linux and macOS **Automatic** goes by the device
+names alone.
+
 The same hint also names individual outputs that no loopback device covers when
 _some_ were found: on a machine with a working monitor source for the speakers
 but nothing for the HDMI output, it says so instead of letting you record the

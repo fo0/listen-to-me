@@ -105,7 +105,7 @@ from .injector import Injector, ModifierHeldError, sanitize_typed_text
 from .integrations import MuteIntegrations, modifier_hold_target
 from .livetype import LiveTyper
 from .playback import EVENT as PLAYBACK_DONE, Player
-from .system_audio import resolve_loopback_device, system_audio_help
+from .system_audio import default_output_unlisted, resolve_loopback_device, system_audio_help
 from .transcriber import _PREVIEW_WINDOW_SECONDS, create_transcriber
 
 log = logging.getLogger(__name__)
@@ -1069,9 +1069,10 @@ def _devices_outdated(source: str, pick: device_picks.Pick, unusable: bool) -> b
     decides — also for a pick that is listed and for the system default: both
     are MME numbers of the last scan, which may open the device behind them by
     now (`winmm`). It says nothing about outputs, so a missing system-audio
-    device is always looked for, as is everything where nothing says anything:
-    only a new scan finds a device that is back. And so is a pick that no scan
-    has missed yet: found missing by a later one, it would be reported twice."""
+    device — a picked one, or the default output's under "Automatic" — is
+    always looked for, as is everything where nothing says anything: only a new
+    scan finds a device that is back. And so is a pick that no scan has missed
+    yet: found missing by a later one, it would be reported twice."""
     changed = device_scan.inputs_changed()
     return bool(changed) or (
         unusable and (changed is None or pick.missing is None or source == SOURCE_SYSTEM)
@@ -2065,7 +2066,10 @@ class App:
             )
         # After the resolution, whose reading of the list may be this session's
         # first scan. Once: what the new list does not have is not there.
-        if not rescanned and _devices_outdated(source, pick, device_note is not None):
+        unusable = device_note is not None or (
+            system and pick.index is None and default_output_unlisted()
+        )
+        if not rescanned and _devices_outdated(source, pick, unusable):
             if self._rescan_devices():
                 self._start_recording(source, rescanned=True)
                 return

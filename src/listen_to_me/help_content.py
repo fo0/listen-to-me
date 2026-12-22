@@ -312,7 +312,8 @@ complete starts its own recording at once.</p>
 <ul>
 <li><b>Windows (portable .exe):</b> works out of the box for every output device
 (including USB headsets) &mdash; the release ships PortAudio with WASAPI
-loopback, showing each output as <code>… [Loopback]</code>.</li>
+loopback, showing each output as <code>… [Loopback]</code>. <b>Automatic</b>
+records the one that is the Windows default when the recording starts.</li>
 <li><b>Windows (from source):</b> enable <i>Stereo Mix</i> in Windows Sound
 Control Panel (Recording tab → right-click → <b>Show Disabled Devices</b>) or
 use a virtual cable such as <a href="https://vb-audio.com/Cable/">VB-CABLE</a>.</li>

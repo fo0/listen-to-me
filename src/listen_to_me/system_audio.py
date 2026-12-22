@@ -46,6 +46,8 @@ import logging
 import sys
 from typing import NamedTuple
 
+from . import winmm
+
 log = logging.getLogger(__name__)
 
 
@@ -123,7 +125,8 @@ def is_loopback_name(name: str) -> bool:
 
 
 def loopback_candidates(profiles: list[dict] | None = None) -> list[dict]:
-    """The input devices that look like a loopback capture, best first.
+    """The input devices that look like a loopback capture, best first: the one
+    of the output Windows plays through right now, then by score.
 
     Each entry is that device's `audio.input_device_profiles` profile plus
     "score" (the weight that matched) and "hint" (the fragment that matched).
@@ -144,16 +147,43 @@ def loopback_candidates(profiles: list[dict] | None = None) -> list[dict]:
         except Exception:
             log.exception("could not list audio devices to look for a loopback capture")
             return []
-    ranked: list[tuple[int, int, dict]] = []
+    output = winmm.default_output()
+    ranked: list[tuple[bool, int, int, dict]] = []
     for position, profile in enumerate(profiles):
         score, hint = _loopback_score(str(profile.get("name") or ""))
         if score <= 0:
             continue
-        ranked.append((-score, position, {**profile, "score": score, "hint": hint}))
+        candidate = {**profile, "score": score, "hint": hint}
+        ranked.append((not _records_output(candidate, output), -score, position, candidate))
     # Equal scores keep PortAudio's enumeration order, so the device offered
     # matches the one the dropdown lists first and does not shuffle per call.
-    ranked.sort(key=lambda entry: entry[:2])
-    return [candidate for _score, _position, candidate in ranked]
+    ranked.sort(key=lambda entry: entry[:3])
+    return [entry[3] for entry in ranked]
+
+
+def _records_output(candidate: dict, output: str | None) -> bool:
+    """Whether `candidate` is the loopback device of `output`, the default one
+    as `winmm` names it — by the first 31 characters, where MME cut it. Of two
+    outputs that share those, either may be meant; the first listed is taken."""
+    name = loopback_output_name(candidate) if output else None
+    if not name:
+        return False
+    name, output = name.casefold(), output.casefold()
+    if len(output) >= winmm.NAME_LIMIT:
+        return name.startswith(output)
+    return name == output.strip()
+
+
+def default_output_unlisted() -> bool:
+    """Whether "Automatic" would record another output than the one Windows
+    plays through, because the device list is older than that one: the list has
+    loopback devices per output, and none is its. A take asks for a new list
+    then. Always False where Windows does not name its default output."""
+    output = winmm.default_output()
+    if not output:
+        return False
+    twins = [entry for entry in loopback_candidates() if entry["hint"] == "[loopback]"]
+    return bool(twins) and not _records_output(twins[0], output)
 
 
 def loopback_output_name(candidate: dict) -> str | None:
@@ -374,7 +404,8 @@ def resolve_loopback_device(
       device under "Other input devices"; known by its index alone only while
       the device there *looks* like a loopback capture;
     * nothing configured ("device": null) — the best of
-      :func:`loopback_candidates`, with no note: auto-pick is the documented
+      :func:`loopback_candidates`, the default output's where Windows says
+      which that is, with no note: auto-pick is the documented
       default, not a fallback worth interrupting a take for (it is logged);
     * a pick that is gone, or an index without a name that now carries a
       device with no loopback hint — PortAudio indices are positional, so
