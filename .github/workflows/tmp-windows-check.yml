@@ -1,0 +1,241 @@
+name: Temporary Windows check
+
+# TEMPORARY (#534): drives the app on a real Windows runner to check the fixes
+# of the bug roundtrip there. Removed again before the pull request is merged.
+# Which jobs a push runs is in scripts/tmp_windows/plan.txt.
+
+on:
+  push:
+    branches: [claude/vigilant-volta-ay96d6]
+    paths:
+      - .github/workflows/tmp-windows-check.yml
+      - "scripts/tmp_windows/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmp-windows-check
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.read.outputs.jobs }}
+      lanes: ${{ steps.read.outputs.lanes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        shell: bash
+        run: |
+          echo "jobs=$(sed -n 's/^jobs: *//p' scripts/tmp_windows/plan.txt)" >> "$GITHUB_OUTPUT"
+          echo "lanes=$(sed -n 's/^lanes: *//p' scripts/tmp_windows/plan.txt)" >> "$GITHUB_OUTPUT"
+          cat scripts/tmp_windows/plan.txt
+
+  # The steps of desktop-release.yml's build-portaudio, unchanged in what they
+  # build: the same commit, the same options.
+  portaudio:
+    name: Build PortAudio DLL
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PORTAUDIO_COMMIT: a4dbf68c51fd32734f32657db64849aac24739e7 # as in desktop-release.yml
+      PORTAUDIO_DLL: portaudio/out/bin/portaudio.dll
+    steps:
+      - name: Build PortAudio with WASAPI loopback
+        shell: bash
+        run: |
+          git init --quiet portaudio/src
+          git -C portaudio/src remote add origin https://github.com/PortAudio/portaudio.git
+          git -C portaudio/src fetch --quiet --depth 1 origin "$PORTAUDIO_COMMIT"
+          git -C portaudio/src checkout --quiet FETCH_HEAD
+          test "$(git -C portaudio/src rev-parse HEAD)" = "$PORTAUDIO_COMMIT"
+          cmake -S portaudio/src -B portaudio/build -A x64 \
+            -DPA_BUILD_SHARED_LIBS=ON \
+            -DPA_USE_WASAPI=ON \
+            -DPA_DLL_LINK_WITH_STATIC_RUNTIME=ON \
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW \
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded \
+            -DPA_BUILD_TESTS=OFF \
+            -DPA_BUILD_EXAMPLES=OFF \
+            -DCMAKE_INSTALL_PREFIX=portaudio/out
+          cmake --build portaudio/build --config Release --target portaudio
+          cmake --install portaudio/build --config Release
+          ls -l "$PORTAUDIO_DLL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tmp-portaudio-dll
+          path: ${{ env.PORTAUDIO_DLL }}
+          if-no-files-found: error
+          retention-days: 2
+
+  probe:
+    name: Probe the runner
+    needs: [plan, portaudio]
+    if: contains(needs.plan.outputs.jobs, 'probe')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tmp-portaudio-dll
+          path: portaudio/out/bin
+          digest-mismatch: error
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet -r requirements.txt pycaw psutil
+      - name: Set up audio
+        continue-on-error: true
+        shell: pwsh
+        run: scripts/tmp_windows/audio.ps1
+      - name: Probe
+        shell: pwsh
+        run: python scripts/tmp_windows/probe.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tmp-probe
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 3
+
+  selftest:
+    name: Self-test from source (${{ matrix.ref }})
+    needs: [plan, portaudio]
+    if: contains(needs.plan.outputs.jobs, 'selftest')
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [head, base]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref == 'base' && '389c09b25b6f7e0074d57ef867312a0ec84cb048' || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tmp-portaudio-dll
+          path: portaudio/out/bin
+          digest-mismatch: error
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet -r requirements.txt "openvino-genai>=2025.2" "huggingface_hub>=2.5.0" "onnx-asr[cpu,hub]>=0.12"
+      - name: gui_smoke, offscreen
+        continue-on-error: true
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: src
+        run: time python -c "import sys; from listen_to_me.selftest import gui_smoke; sys.exit(gui_smoke())"
+      - name: gui_smoke, on the real desktop
+        continue-on-error: true
+        shell: bash
+        env:
+          PYTHONPATH: src
+        run: time python -c "import sys; from listen_to_me.selftest import gui_smoke; sys.exit(gui_smoke())"
+      - name: Complete self-test, with the release DLL on PATH
+        continue-on-error: true
+        shell: bash
+        env:
+          PYTHONPATH: src
+        run: |
+          export PATH="$PWD/portaudio/out/bin:$PATH"
+          time python -m listen_to_me --selftest; echo "exit code $?"
+          cat "$TEMP/listen-to-me-selftest.log" | tail -60
+
+  exe:
+    name: Build and self-test the exe
+    needs: [plan, portaudio]
+    if: contains(needs.plan.outputs.jobs, 'exe')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PORTAUDIO_DLL: portaudio/out/bin/portaudio.dll
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - name: Stamp version into the package
+        shell: bash
+        run: |
+          sed -i "s/^__version__ = .*/__version__ = \"2026.12.22.900\"/" src/listen_to_me/__init__.py
+          grep "^__version__" src/listen_to_me/__init__.py
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet -r requirements.txt pyinstaller "openvino-genai>=2025.2" "huggingface_hub>=2.5.0" "onnx-asr[cpu,hub]>=0.12"
+      - name: Generate application icon
+        run: python scripts/make_icon.py build/icon.ico
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tmp-portaudio-dll
+          path: portaudio/out/bin
+          digest-mismatch: error
+      - name: Build executable (PyInstaller)
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed \
+            --name ListenToMe \
+            --icon build/icon.ico \
+            --add-binary "$PORTAUDIO_DLL;." \
+            --add-data "CHANGELOG.md;." \
+            --collect-all faster_whisper \
+            --collect-all ctranslate2 \
+            --collect-all onnxruntime \
+            --collect-all av \
+            --collect-all openvino \
+            --collect-all openvino_genai \
+            --collect-all openvino_tokenizers \
+            --collect-all onnx_asr \
+            src/listen_to_me/__main__.py 2>&1 | tail -15
+      - name: Smoke test executable
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $p = Start-Process -FilePath "dist/ListenToMe.exe" -ArgumentList "--selftest" -Wait -PassThru
+          "took $(((Get-Date) - $t).TotalSeconds) s, exit code $($p.ExitCode)"
+          $log = Get-Content "$env:TEMP/listen-to-me-selftest.log" -Raw -ErrorAction SilentlyContinue
+          Write-Output $log
+          if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) { exit 1 }
+          if ($log -notmatch "RESULT: PASS") { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tmp-listentome-exe
+          path: dist/ListenToMe.exe
+          if-no-files-found: ignore
+          retention-days: 2
