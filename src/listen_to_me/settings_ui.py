@@ -6795,15 +6795,18 @@ class SettingsWindow(QDialog):
         else:
             retry_btn.setText(label)
             retry_btn.setEnabled(True)
+            if not self.cfg["history_enabled"]:
+                goes = (
+                    "The history is off, so the transcript goes to the clipboard and the "
+                    "recording stays until it expires"
+                )
+            elif retranscribe:
+                goes = "The new transcript replaces the one in the history"
+            else:
+                goes = "The transcript is added to the history at the time it was recorded"
             retry_btn.setToolTip(
                 "Transcribe this recording again with the current engine settings. "
-                + (
-                    "The new transcript replaces the one in the history"
-                    if retranscribe
-                    else "The transcript is added to the history at the time it was "
-                    "recorded"
-                )
-                + " — nothing is inserted at the cursor."
+                f"{goes} — nothing is inserted at the cursor."
             )
 
     def _sync_retry_buttons(self) -> None:

@@ -214,8 +214,9 @@ Everything Listen To Me does, in detail. The short version is in the
   **Retry** transcribes it again with the current engine settings (filler
   filter, assistant profile and replacement rules included) and adds the
   transcript to the history at the time it was recorded — nothing is inserted
-  at the cursor; with the history switched off it goes to the clipboard
-  instead. A retry keeps the recording until it expires; the row's
+  at the cursor; with the history switched off the new transcript of either
+  button goes to the clipboard instead, which the notification says. A retry
+  keeps the recording until it expires, history on or off; the row's
   **Delete…** and **Clear history** delete it; one that fails again keeps the
   row with the new error. Nothing is kept while the history is off, and the audio stays on this computer — out of roaming profiles and backups (the folder for each platform is named in [settings.md](settings.md)). Searchable (`Ctrl+F` puts the caret straight into the
   search field, `Esc` clears it again without closing the window) by word

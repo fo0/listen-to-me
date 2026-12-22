@@ -477,8 +477,9 @@ transcripts</b> (last 5, numbered <code>1</code>&ndash;<code>5</code>).</li>
 after</b> a number of days (default <i>Never</i>).</li>
 <li><b>Play &amp; transcribe again:</b> a transcript whose recording is still
 kept has <b>Play</b> and <b>Transcribe again</b> on its row &mdash; the new
-transcript replaces the old one. Deleting the transcript deletes its recording
-too.</li>
+transcript replaces the old one, or goes to the clipboard while the history is
+off. The recording stays until it expires either way. Deleting the transcript
+deletes its recording too.</li>
 <li><b>Failed takes recovery:</b> a take whose transcription failed (it is tried
 once more automatically, unless <b>Retry a failed transcription once
 automatically</b> is off), found no speech, or was cut short by quitting the

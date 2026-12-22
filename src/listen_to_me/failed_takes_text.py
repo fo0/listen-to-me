@@ -63,9 +63,11 @@ RETRY_DELETED = (
 # A retry that failed after its take's retention ran out: the pin kept it for
 # the retry only, and the next listing purges it.
 EXPIRED_NOTE = "Its retention time is over, so the recording is deleted now."
-# A re-transcription of a take that already has a transcript did not deliver:
-# the transcript it has is not touched.
-TRANSCRIPT_STAYS_NOTE = "The transcript it already has stays in Settings → History."
+# A re-transcription of a take that already has a transcript stored nothing:
+# recording and transcript are not touched.
+TRANSCRIPT_STAYS_NOTE = (
+    "The recording and the transcript it already has stay in Settings → History."
+)
 # The one automatic second attempt ("transcription_auto_retry").
 AUTO_RETRY_NOTE = "Transcription failed — trying once more."
 # A take cut short by a quit or a crash, as its row says it at the next start.

@@ -3604,15 +3604,27 @@ def _failed_take_is_kept_and_retried():
         assert app.messages[-1][0].startswith("Retry failed:")
         assert app.messages[-1][0].endswith(STAYS_NOTE)
 
-        # --- history off: the clipboard instead, or the take stays ----------
+        # --- history off: the clipboard instead, and the take stays (#534) ---
         cfg["history_enabled"] = False
         before = len(app.history.entries())
         take = app.failed_takes.keep(audio, SOURCE_MIC, "boom")
         app.transcriber.answer = "Words for the clipboard."
         retry(app, take["id"])
         assert app.injector.copied == ["Words for the clipboard."], app.injector.copied
-        assert len(app.history.entries()) == before and take["id"] not in kept(app)
-        assert "clipboard" in app.messages[-1][0], app.messages[-1]
+        assert len(app.history.entries()) == before
+        assert kept(app)[take["id"]]["status"] == "ok", "the only audio went with the retry"
+        assert kept(app)[take["id"]]["error"] == "", kept(app)[take["id"]]
+        assert app.messages[-1] == (
+            "Retry worked — the history is off, so the transcript is on the clipboard: "
+            "Words for the clipboard. " + STAYS_NOTE,
+            True,
+        ), app.messages[-1]
+        # One that has a transcript keeps that one as well, and is told so.
+        app.history.add("The words it had.", timestamp=take["time"])
+        retry(app, take["id"])
+        assert take["id"] in kept(app) and app.messages[-1][0].endswith(TRANSCRIPT_STAYS_NOTE)
+        assert app.history.remove("The words it had.", take["time"]) is True
+        app.injector.copied.clear()
         take = app.failed_takes.keep(audio, SOURCE_MIC, "boom")
         app.injector.clipboard_works = False
         retry(app, take["id"])
@@ -17370,6 +17382,17 @@ def _history_page_joins_recordings_to_transcripts():
             assert again.isEnabled() and again.accessibleName().startswith(
                 "Transcribe the recording of the transcript"
             ), again.accessibleName()
+            # The tooltip says where the new transcript goes: with the history
+            # off nothing in it is replaced, and the recording stays (#534).
+            assert "replaces the one in the history" in again.toolTip(), again.toolTip()
+            stub.cfg["history_enabled"] = False
+            window.set_app_state("idle")
+            for button in (again, row("boom")[1][_RETRY_LABEL]):
+                tip = button.toolTip()
+                assert "clipboard" in tip and "recording stays" in tip, tip
+                assert "in the history" not in tip and "to the history" not in tip, tip
+            stub.cfg["history_enabled"] = True
+            window.set_app_state("idle")
             assert "kept until" in with_recording["Play"].toolTip()
             # Every recording without a transcript, its status in words.
             labels, named = row("boom")

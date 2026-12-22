@@ -10,7 +10,8 @@ transcription raised (`report_failure`, which says where to retry it).
 `transcribe` runs the model, and once more by itself after a failure
 ("transcription_auto_retry"). A retried take's transcript goes into the
 history at the take's own time, replacing the one it had, never to the cursor
-(`finish_retry`) — and the take stays, as "ok", until it expires. A retry
+(`finish_retry`) — or onto the clipboard while the history is off — and
+either way the take stays, as "ok", until it expires. A retry
 that finds no speech, produces a recognition error, is deleted by the rules or
 raises again keeps its row with the new error (`no_speech`,
 `implausible_retry`, `emptied_by_rules`, `retry_failed`) —
@@ -231,16 +232,6 @@ def report_failure(app, exc: BaseException, take: KeptTake | None) -> None:
     app._beep("fail")
 
 
-def _drop_take(app, take_id: str) -> None:
-    """Delete a take whose retry put its transcript on the clipboard with the
-    history off (which stores nothing). A delete that fails is logged — the
-    row then stays, and the transcript is safe either way."""
-    try:
-        app.failed_takes.remove(take_id)
-    except Exception:
-        log.exception("could not delete the kept recording %s after its retry", take_id)
-
-
 def _has_transcript(app, retry: dict) -> bool:
     """Whether the retried take already has a transcript — "ok", and its
     entry still in the history at the take's time — a retry that does not
@@ -258,7 +249,7 @@ def _has_transcript(app, retry: dict) -> bool:
 
 
 def _keep_row(app, retry: dict, error: str, message: str, status: str | None = None) -> None:
-    """A retry that did not deliver: the take stays, with `error` (and
+    """A retry that stored nothing: the take stays, with `error` (and
     `status`, when the retry changed what is known about it) on its row —
     and the notification says it stays only when that is true. Delete… or
     "Clear history…" may have removed it while it was being transcribed (an
@@ -347,8 +338,9 @@ def finish_retry(app, retry: dict, text: str) -> None:
     durable copy) and puts the text on the clipboard on top. With the history off it
     keeps its promise to store nothing, and the transcript the user explicitly
     asked for goes on the clipboard instead, whatever "clipboard_copy" says
-    (that setting is about insertions, and this is none) — the take is then
-    deleted, unless the clipboard could not take it either.
+    (that setting is about insertions, and this is none). The take stays
+    until it expires here too (#534): the clipboard is no place that lasts,
+    and the audio is what brings the words back once it was overwritten.
     """
     if app.cfg["history_enabled"]:
         outcome = _store(app, retry, text)
@@ -370,12 +362,14 @@ def finish_retry(app, retry: dict, text: str) -> None:
         app.notify(RETRY_DELETED, force=True)
         return
     if app.injector.copy_to_clipboard(text):
-        _drop_take(app, retry["id"])
         preview = text if len(text) <= 60 else text[:60].rstrip() + "…"
-        app.notify(
+        _keep_row(
+            app,
+            retry,
+            "",
             "Retry worked — the history is off, so the transcript is on the clipboard: "
             f"{preview}",
-            force=True,
+            STATUS_OK,
         )
         return
     _keep_row(
