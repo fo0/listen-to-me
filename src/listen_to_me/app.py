@@ -3337,6 +3337,7 @@ class App:
                 combo,
                 mode=self.cfg["hotkey_mode"],
                 other=str(self.cfg["system_audio"]["hotkey"] or "").strip(),
+                mutes=True,
             )
         except Exception:
             log.exception("failed to register hotkey %r", combo)

@@ -74,18 +74,19 @@ class Hotkeys:
         self._on_release = on_release or (lambda: None)
         self._listener = None
         self._combo: set = set()
-        # Which of them are down: key → (virtual key, when it was last pressed).
+        # Which of them are down: key → (virtual key, when it was last pressed,
+        # whether that press was marked as synthesized).
         self._pressed: dict = {}
         self._active = False
         # The keys that tell the larger of two overlapping hotkeys from the
-        # smaller one (empty: this one overlaps with no other), whether this is
-        # the larger, which of them are down and which the app itself holds
-        # (a push-to-mute keybind), and whether the press now running was left
-        # to the other hotkey (see register).
+        # smaller one (empty: this one overlaps with no other), which of them
+        # are down by an unmarked and which by a marked press, whether the app
+        # holds mute keys during this source's takes, and whether the press now
+        # running was left to the other hotkey (see register).
         self._extra: set = set()
-        self._larger = False
         self._extra_down: dict = {}
-        self._app_down: dict = {}
+        self._marked_down: dict = {}
+        self._mutes = False
         self._yielded = False
         self._hold = False
         # Modifier-only toggle: armed while the combo is fully down, spoiled by
@@ -96,33 +97,35 @@ class Hotkeys:
         # pynput listener thread, the debounce Timer thread and stop().
         self._lock = threading.Lock()
 
-    def register(self, combo: str, mode: str = "toggle", other: str = "") -> None:
+    def register(
+        self, combo: str, mode: str = "toggle", other: str = "", mutes: bool = False
+    ) -> None:
         """(Re-)register the global hotkey, e.g. "<ctrl>+<alt>+<space>".
 
         `other` is the app's second hotkey, served by its own instance. When
         one contains the other, pressing the larger one completes both and both
         sources would answer, so the larger combination wins: the smaller one
-        stays quiet while the extra keys are down, the larger one while they
-        are not the user's. Each decides that from the keys it tracked itself —
-        the other listener runs on a thread of its own, and asking what that
-        one saw would be a race. A smaller combo completed *before* the extra
-        key goes down has fired already; nothing can tell it apart from a press
-        of its own.
+        stays quiet while the user holds the extra keys, the larger one while
+        only the app does (see _others_turn; `mutes`: a push-to-mute keybind is
+        held during this source's takes). Each decides that from the keys it
+        tracked itself — the other listener runs on a thread of its own, and
+        asking what that one saw would be a race. A smaller combo completed
+        *before* the extra key goes down has fired already; nothing can tell it
+        apart from a press of its own.
         """
         from pynput import keyboard
 
         self.stop()
         combo_keys = set(keyboard.HotKey.parse(combo))  # parse before locking
-        extra = (self.extra_keys(other, combo) if other else None) or set()
-        larger = not extra and bool(other)
-        if larger:
-            extra = self.extra_keys(combo, other) or set()
+        extra = set()
+        if other:
+            extra = self.extra_keys(other, combo) or self.extra_keys(combo, other) or extra
         hold = mode == "hold"
         tap = not hold and combo_keys <= _modifier_keys(keyboard)
         if hold or tap or extra:
             with self._lock:
                 self._combo, self._extra, self._hold = combo_keys, extra, hold
-                self._larger = larger
+                self._mutes = mutes
                 self._pressed = {}
                 self._active = False
             if tap:
@@ -155,29 +158,44 @@ class Hotkeys:
     def _others_turn(self) -> bool:
         """Whether a completed press belongs to the other source's hotkey: the
         user holds the extra keys and this is the smaller one, or the other way
-        round. Extra keys the app holds for a mute target do not count: they
-        are down for the whole take and would keep the smaller hotkey from
-        ending it. Caller holds self._lock."""
-        held = self._extra_down.keys() - self._app_down.keys() == self._extra
-        return bool(self._extra) and held != self._larger
+        round.
+
+        Extra keys the app holds for a mute target are down for the whole take
+        and must not decide that. Windows and macOS deliver them marked as
+        synthesized, so only the unmarked ones count — unless every key of the
+        press is marked: a remote or virtual keyboard sends no others. X11
+        delivers them unmarked as well, and nothing tells them from the user's.
+        They mean that a take of the source that mutes is running, so the press
+        is that one's. Caller holds self._lock."""
+        if not self._extra:
+            return False
+        down = self._extra_down.keys()
+        if sys.platform not in ("win32", "darwin"):
+            if self._marked_down.keys() == self._extra:
+                return not self._mutes
+        elif all(injected for _vk, _since, injected in self._pressed.values()):
+            down = down | self._marked_down.keys()
+        larger = self._extra <= self._combo
+        return (down == self._extra) != larger
 
     @staticmethod
-    def _track(book: dict, key, name, down: bool) -> None:
+    def _track(book: dict, key, name, down: bool, injected: bool = False) -> None:
         """Enter one key event in `book`. `name` is what the combinations call
         the key; the poll needs the physical one, because the plain Shift of
         pynput is the left one only."""
         if down:
             vk = getattr(getattr(key, "value", key), "vk", None)
-            book[name] = vk, time.monotonic()
+            book[name] = vk, time.monotonic(), injected
         else:
             book.pop(name, None)
 
     def _track_extra(self, key, name, down: bool, injected: bool) -> None:
-        """The same for the extra keys. X11 delivers a key the app sends twice,
-        marked as synthesized and unmarked, Windows and macOS only marked; what
-        the marked one says is enough on either. Caller holds self._lock."""
+        """The same for the extra keys, the marked presses in a book of their
+        own: a key can be down both ways, held by the user and by the app or a
+        text expander, and either release ends only its own. Caller holds
+        self._lock."""
         if name in self._extra:
-            self._track(self._app_down if injected else self._extra_down, key, name, down)
+            self._track(self._marked_down if injected else self._extra_down, key, name, down)
 
     def _forget_released(self, current=None) -> None:
         """Drop the tracked keys Windows reports as up, except the one whose
@@ -188,12 +206,12 @@ class Hotkeys:
         let go, and from then on the smaller hotkey made room for the larger
         one on every press. Elsewhere nothing can be polled and nothing is
         dropped. Caller holds self._lock."""
-        books = self._pressed, self._extra_down, self._app_down
+        books = self._pressed, self._extra_down, self._marked_down
         before = time.monotonic() - _RECHECK_AFTER_S
         known = [
             (book, name, vk)
             for book in books
-            for name, (vk, since) in book.items()
+            for name, (vk, since, _injected) in book.items()
             if vk and name != current and since <= before
         ]
         held = held_keys({vk for _book, _name, vk in known}) if known else None
@@ -209,7 +227,7 @@ class Hotkeys:
             self._track_extra(key, name, True, injected)
             if name not in self._combo or self._ignored(injected):
                 return
-            self._track(self._pressed, key, name, True)
+            self._track(self._pressed, key, name, True, injected)
             if self._active:
                 self._cancel_release_timer()  # auto-repeat pair — key is still held
                 return
@@ -264,7 +282,7 @@ class Hotkeys:
             if not self._pressed:
                 self._spoiled = False  # the release that ends it was missed
             if name in self._combo:
-                self._track(self._pressed, key, name, True)
+                self._track(self._pressed, key, name, True, injected)
                 complete = self._pressed.keys() == self._combo
                 if complete and self._others_turn():
                     self._spoiled = True  # the other hotkey's press, not ours
@@ -302,7 +320,7 @@ class Hotkeys:
             self._listener = None
         with self._lock:
             self._cancel_release_timer()
-            self._pressed, self._extra_down, self._app_down = {}, {}, {}
+            self._pressed, self._extra_down, self._marked_down = {}, {}, {}
             self._extra = set()
             self._active = self._yielded = self._armed = self._spoiled = False
 
