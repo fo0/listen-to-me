@@ -16454,6 +16454,7 @@ def _hotkey_pause_is_visible_and_temporary():
     finished hotkey test). It is refused while a take is running — a hold-mode
     release would never arrive — and it is never written to the config."""
     from listen_to_me.app import STATE_IDLE, STATE_RECORDING, App
+    from listen_to_me.config import Config
     from listen_to_me.overlay import Overlay, _recording_label
     from listen_to_me.theme import apply_theme
     from listen_to_me.tray import _PAUSED_LABEL, _STATE_LABELS, state_label, system_stop_label
@@ -16482,6 +16483,15 @@ def _hotkey_pause_is_visible_and_temporary():
         assert _recording_label(2, "system", stub.cfg, paused=True) == (
             "Recording system audio 0:02… click again to stop"
         )
+        # The microphone's section is the Config itself, which is no dict: a
+        # hold-mode take names its key as well.
+        stub.cfg["hotkey"], stub.cfg["hotkey_mode"] = "<f8>", "hold"
+        assert isinstance(stub.cfg, Config), type(stub.cfg)
+        assert _recording_label(2, "mic", stub.cfg) == (
+            "Recording 0:02… release F8 or click to stop"
+        )
+        stub.cfg["hotkey"], stub.cfg["hotkey_mode"] = "<ctrl>+<alt>+<space>", "toggle"
+        assert _recording_label(2, "mic", stub.cfg) == "Recording 0:02… click again to stop"
         # …and the icon's tooltip asks the app whether the hotkey is paused.
         overlay = Overlay(stub)
         try:

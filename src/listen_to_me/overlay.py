@@ -187,8 +187,8 @@ def _recording_label(
     if cfg is not None and not paused:
         try:
             keys = cfg["system_audio"] if source == SOURCE_SYSTEM else cfg
-            if keys.get("hotkey_mode") == "hold":
-                combo = hotkey_label(keys.get("hotkey", ""))
+            if keys["hotkey_mode"] == "hold":  # a Config has no .get()
+                combo = hotkey_label(keys["hotkey"])
                 stop_hint = f"release {combo} or click to stop" if combo else "release hotkey or click to stop"
         except Exception:
             log.debug("could not read hotkey mode for overlay recording tooltip", exc_info=True)
