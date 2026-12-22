@@ -16694,6 +16694,23 @@ def _tray_switches_the_dictation_language():
         App._set_language(fake, "de")  # already live — nothing to save, nothing to sync
         assert fake._settings_window.synced == 1
 
+        # The real window: the box follows and nothing is left "unsaved", while
+        # an edit made in it afterwards still is (#534).
+        from listen_to_me.settings_ui import SettingsWindow
+
+        window = SettingsWindow(stub)
+        try:
+            for code in ("en", "auto"):
+                stub.cfg["language"] = code
+                window.sync_language()
+                assert window._selected_language() == code
+                assert not window._is_dirty(), "a tray switch left it unsaved"
+            window._select_combo(window.language_combo, language_label("fr"))
+            assert window._is_dirty(), "an edit of the language is not asked about"
+        finally:
+            window.deleteLater()
+            _ensure_qapp().processEvents()
+
 
 def _tray_switches_the_assistant():
     """The tray's "Assistant post-processing" switch and App's half of it.

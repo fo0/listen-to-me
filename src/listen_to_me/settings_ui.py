@@ -1033,9 +1033,12 @@ class SettingsWindow(QDialog):
         window edits. Without this, the combo would still show the language
         the window was opened with and pressing Save would write it back over
         the one just chosen — a setting that quietly reverts is worse than one
-        that cannot be changed from two places at all.
+        that cannot be changed from two places at all. The saved snapshot
+        follows: nobody edited anything here, and closing the window must not
+        ask about unsaved changes.
         """
         self._select_combo(self.language_combo, language_label(self.cfg["language"]))
+        self._saved_snapshot["language"] = self._selected_language()
         # The Home hub prints the language on a stat card; it is the surface
         # the user is most likely looking at when the tray menu closes.
         self.home.refresh()
