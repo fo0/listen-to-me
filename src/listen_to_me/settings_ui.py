@@ -9,7 +9,7 @@ import threading
 import time
 import webbrowser
 
-from PySide6.QtCore import QObject, QSize, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QGuiApplication,
     QKeySequence,
@@ -19,6 +19,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -1136,12 +1137,24 @@ class SettingsWindow(QDialog):
         """The stored transcripts or failed takes changed: re-render the
         History page if it is on screen right now, otherwise mark it stale so
         its next visit re-renders instead of showing the old list. Called on
-        the Qt main thread (by `set_app_state`, and by App for a retry it
-        refused before any state change)."""
+        the Qt main thread (by `set_app_state`, and by App once a take's
+        recording is kept, or for a retry it refused before any state change).
+
+        Nobody asked for this re-render, and every take causes two: focus,
+        selected text and scroll position stay as they were."""
         if self.isVisible() and self.stack.currentIndex() == self._history_index:
             key, slot = self._history_focus()
+            focused = self.focusWidget() if key is not None else None
+            selected = None
+            if isinstance(focused, QLabel) and focused.hasSelectedText():
+                selected = focused.text(), focused.selectionStart(), len(focused.selectedText())
+            view = self._history_view()
             self._refresh_history()
+            self._restore_history_view(*view)
             self._restore_history_focus(key, slot)
+            focused = self.focusWidget()
+            if selected and isinstance(focused, QLabel) and focused.text() == selected[0]:
+                focused.setSelection(*selected[1:])
         else:
             self._history_rendered = False
 
@@ -6605,11 +6618,11 @@ class SettingsWindow(QDialog):
             count = f"{len(entries)} of {len(listed)} match"
         else:
             count = f"{len(stored)} transcript{'s' if len(stored) != 1 else ''}"
-            if unjoined:
-                alone = (
-                    f"{len(unjoined)} recording{'s' if len(unjoined) != 1 else ''} "
-                    "without a transcript"
-                )
+            # Not the take being transcribed: its transcript is on the way, and
+            # naming it for that moment would wrap the label and move the list.
+            left = sum(take.get("id") != self._transcribing_take for take in unjoined)
+            if left:
+                alone = f"{left} recording{'s' if left != 1 else ''} without a transcript"
                 count = f"{count} · {alone}" if stored else alone
         self._set_history_count(count)
         if not entries:
@@ -7525,9 +7538,38 @@ class SettingsWindow(QDialog):
             target = next((w for w in controls if w.isEnabled()), None)
         if target is None:
             target = self.history_filter_edit
-        else:
-            self._history_scroll.ensureWidgetVisible(target)
         target.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _history_view(self) -> tuple[int, str | None, int]:
+        """What the History list shows: its scroll position, the key of the
+        topmost visible row and where that starts in the viewport. No key at
+        the very top, where a new take's row is meant to come into view."""
+        value = self._history_scroll.verticalScrollBar().value()
+        viewport = self._history_scroll.viewport()
+        for row in self._history_rows() if value > 0 else ():
+            top = row.mapTo(viewport, QPoint(0, 0)).y()
+            if top + row.height() > 0:
+                return value, row.property("historyKey"), top
+        return value, None, 0
+
+    def _restore_history_view(self, value: int, key: str | None, top: int) -> None:
+        """Scroll the re-rendered list so the row `key` names is where it was,
+        whatever was added above it — or back to `value` without that row: Qt
+        scrolls along when the focused control is deleted. The new rows are
+        laid out here already: Qt would do that with the next events, and
+        paint the list in the wrong place until then."""
+        rows = self._history_rows()
+        row = next((r for r in rows if r.property("historyKey") == key), None)
+        if value > 0:
+            for widget in rows:
+                widget.show()
+            self._history_layout.activate()
+            QApplication.sendEvent(self._history_scroll, QEvent(QEvent.Type.LayoutRequest))
+        bar = self._history_scroll.verticalScrollBar()
+        bar.setValue(value)
+        if row is not None:
+            now = row.mapTo(self._history_scroll.viewport(), QPoint(0, 0)).y()
+            bar.setValue(bar.value() + now - top)
 
     def _delete_recording(self, entry: dict, row: QWidget | None = None) -> None:
         """Delete one kept recording that has no transcript listed, confirmed

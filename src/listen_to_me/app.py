@@ -1813,6 +1813,8 @@ class App:
             self.running_take = None
             end_retry(self)  # before the state change: its re-render reads it
             self._set_state(STATE_IDLE)
+        elif kind == "take_kept":
+            refresh_history_page(self)
         elif kind == "retry_take":
             self._retry_take(payload)
         elif kind == PLAYBACK_DONE:
@@ -2297,6 +2299,10 @@ class App:
         take = KeptTake(self, captured, source) if retry is None else None
         if take is not None:
             self.running_take = take
+            if take.entry is not None:
+                # Its "Transcribing…" row: the state change re-rendered an
+                # open History page before the recording was on disk (#534).
+                self.post("take_kept")
         try:
             if retry is not None and audio is None:
                 audio = captured = self.failed_takes.load_audio(retry["id"])

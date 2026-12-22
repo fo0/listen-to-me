@@ -3338,12 +3338,24 @@ def _failed_take_is_kept_and_retried():
         app = _App(tmp, cfg)
 
         # --- the recording is on disk before the model runs ----------------
+        # …and an open History page is told, or its "Transcribing…" row never
+        # appears: it re-rendered at the state change, before that (#534).
         during: list[dict] = []
-        app.transcriber.seen = lambda: during.extend(app.failed_takes.entries())
+        posted: list[tuple] = []
+
+        def _mid_take():
+            during.extend(app.failed_takes.entries())
+            posted.extend(app.posts)
+
+        app.transcriber.seen = _mid_take
         app.transcriber.answer = "This text made it."
         before = time.time()
         app._process(audio, None, SOURCE_SYSTEM)
         app.transcriber.seen = None
+        assert posted == [("take_kept", None)], posted
+        changed = app._settings_window.changed
+        app._handle("take_kept", None)
+        assert app._settings_window.changed == changed + 1, "the History page was not re-rendered"
         assert [(t["status"], t["source"], t["error"]) for t in during] == [
             ("pending", SOURCE_SYSTEM, "")
         ], during
@@ -17438,6 +17450,10 @@ def _history_page_joins_recordings_to_transcripts():
             labels, _named = row("Transcribing…")
             assert labels[1] == "Transcribing…", labels
             assert page_text().count("Transcription failed") == 1
+            # Not counted as one without a transcript while that is on its way.
+            assert window.history_count_label.text() == (
+                "2 transcripts · 3 recordings without a transcript"
+            ), window.history_count_label.text()
             stub.state = "idle"
             window._refresh_history()
 
@@ -17515,6 +17531,39 @@ def _history_page_joins_recordings_to_transcripts():
             stub.history.remove("Newest transcript.", newest)
             window.history_changed()
             assert window.focusWidget() is window.history_filter_edit, window.focusWidget()
+            # …and, in a scrolled list, what is on screen and a selected text
+            # (#534): the new take's row goes above both.
+            for index in range(12):
+                stub.history.add(f"Older transcript {index}.", timestamp=now - 200 + index)
+            window._refresh_history()
+            for _ in range(5):  # shown, then laid out: more than one round
+                app.processEvents()
+            body = next(
+                label for label in window._history_inner.findChildren(QLabel)
+                if label.text() == "Older transcript 4."
+            )
+            body.setFocus()
+            body.setSelection(6, 10)
+            bar = window._history_scroll.verticalScrollBar()
+            bar.setValue(bar.maximum() // 2)
+            view, before = window._history_view(), bar.value()
+            assert view[1] is not None and before > 0, (view, before)
+            stub.history.add("Newest transcript.", timestamp=newest)
+            window.history_changed()
+            assert window._history_view()[1:] == view[1:] and bar.value() > before, (
+                view, window._history_view(),
+            )
+            focused = window.focusWidget()
+            assert isinstance(focused, QLabel) and focused is not body, focused
+            assert focused.selectedText() == "transcript", focused.selectedText()
+            # At the very top the new row comes into view instead.
+            bar.setValue(0)
+            stub.history.remove("Newest transcript.", newest)
+            window.history_changed()
+            assert bar.value() == 0, bar.value()
+            for index in range(12):
+                stub.history.remove(f"Older transcript {index}.")
+            window._refresh_history()
             if not shown:
                 window.hide()
             # A retry that gives a recording its transcript keeps the row's key.
