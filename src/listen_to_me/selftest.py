@@ -1132,9 +1132,10 @@ def _unwritten_transcript_is_not_reported_as_stored():
 
 def _transcribe_again_makes_the_last_transcript_copyable():
     """"Transcribe again" on the newest take, whose transcript the history
-    did not take the first time, ends "Copy last transcript"'s refusal — and
-    on any other take it does not (#534). Only fresh takes used to set the
-    flag, so the refusal outlived the transcript's arrival in the history."""
+    did not take the first time, or on one recorded after it, ends "Copy last
+    transcript"'s refusal — and on an older take it does not (#534). Only fresh
+    takes used to set the flag, so the refusal outlived the transcript's
+    arrival in the history."""
     from listen_to_me.app import LAST_TRANSCRIPT_UNWRITTEN_MESSAGE
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1157,6 +1158,22 @@ def _transcribe_again_makes_the_last_transcript_copyable():
         app.again("word " * 200, app.failed_takes.entries()[0])
         app._copy_last_transcript()
         assert app.copied[-1] == ("word " * 200).strip(), app.messages[-1]
+        # A newer take, whose transcription failed first, gets its transcript:
+        # that is the last one now — whatever kept the older one out, a write
+        # that failed or a history that was off (no recording to retry).
+        for history_on in (True, False):
+            app.cfg["history_enabled"] = history_on
+            with _history_disk_full():
+                app.take("Never stored.")
+            app.cfg["history_enabled"] = True
+            newer = app.failed_takes.keep([0.1] * 16000, "mic", "the decoder failed")
+            app.again("An older one again.", older)
+            copied = len(app.copied)
+            app._copy_last_transcript()
+            assert len(app.copied) == copied, "an older transcript was copied as the last one"
+            app.again("The newest words.", newer)
+            app._copy_last_transcript()
+            assert app.copied[copied:] == ["The newest words."], app.messages[-1]
 
 
 def _failed_takes_stay_on_this_machine():

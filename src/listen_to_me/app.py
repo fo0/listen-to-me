@@ -1331,10 +1331,10 @@ class App:
         # the `process` worker next to `assistant_original`, read by the menu
         # handler on the main thread.
         self.last_transcript_unstored = False
-        # The id of that transcript's kept recording, None without one:
-        # "Transcribe again" on it can still store the newest transcript,
-        # which ends the refusal (#534, `failed_takes_flow.note_stored`).
-        self.unstored_take: str | None = None
+        # When that transcript was recorded: "Transcribe again" on its take, or
+        # on one recorded since, stores a newest transcript after all and ends
+        # the refusal (#534, `failed_takes_flow.note_stored`).
+        self.unstored_since = 0.0
         self._live_typer = None  # per-take live-typing worker (livetype.py)
         self._quitting = False  # set by _quit; guards UI opened after shutdown
         self._quit_asking = False  # the "quit anyway?" question is open

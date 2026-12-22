@@ -162,11 +162,11 @@ def unwritten_note(app, take: KeptTake | None) -> str:
 
 def note_stored(app, take: KeptTake, stored: bool) -> None:
     """Remember whether the newest transcript, `take`'s, is in the history —
-    and, when it is not, which recording can still bring it there. "Copy last
-    transcript" reads the first (`App.last_transcript_unstored`), `_store`
-    the second."""
+    and, when it is not, when it was recorded (without a recording: now).
+    "Copy last transcript" reads the first (`App.last_transcript_unstored`),
+    `_store` the second."""
     app.last_transcript_unstored = not stored
-    app.unstored_take = None if stored or take.entry is None else take.entry["id"]
+    app.unstored_since = time.time() if take.time is None else take.time
 
 
 def transcribe(app, audio, *, auto_retry: bool) -> str:
@@ -329,10 +329,11 @@ def _store(app, retry: dict, text: str) -> str:
         return "deleted"
     if not store.set_status(take_id, STATUS_OK, "") and not store.exists(take_id):
         log.info("the kept recording %s was deleted right after its retry", take_id)
-    if getattr(app, "unstored_take", None) == take_id:
-        # The newest transcript, which the history did not take the first
-        # time: it is the last one stored now, and can be copied as such.
-        app.last_transcript_unstored, app.unstored_take = False, None
+    since = getattr(app, "unstored_since", 0.0)
+    if retry["time"] >= since or same_time(retry["time"], since):
+        # The transcript the history did not take the first time, or one of a
+        # take recorded after it: the newest transcript is a stored one again.
+        app.last_transcript_unstored = False
     return "stored"
 
 
