@@ -23,8 +23,9 @@ changes at a glance.
   notification. **Recommend a fallback for this PC** picks the NPU when
   OpenVINO lists one, else the CPU. Without an NVIDIA driver or card the main
   engine stays active and the app says so once. A fallback engine whose model
-  cannot load (OpenVINO missing, no NPU) hands back to the main engine, says so
-  once and stays off until it is changed. Saved as `vram_fallback`.
+  cannot load (OpenVINO missing) hands back to the main engine, says so once
+  and stays off until it is changed; one whose device does not work (no NPU)
+  runs on the CPU for the session. Saved as `vram_fallback`.
 - **A cue when nothing was inserted.** With the start/stop sound on, a take
   that put nothing at the cursor — too short, no speech, held back as a
   recognition error, a failed transcription or insertion — ends with a low
@@ -641,6 +642,79 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **Installing an update no longer cuts off a recording.** A finished manual
+  download waits until the take is transcribed, says so on the Updates page and
+  can still be cancelled. (#534)
+- **An unreadable settings file costs no data.** The app removed the autostart
+  entry, purged recordings and trimmed the history by the default values; now
+  all of them stay, also after the next change you save. A `config.json` saved
+  with a byte order mark is read normally. (#534)
+- **Audio devices that come and go are noticed while the app runs.** An
+  unplugged microphone no longer makes every recording fail, one that comes
+  back is used again, and **Refresh** finds newly plugged devices. A picked
+  device is remembered by its name, not only by its place in the list. (#534)
+- **A device picked under "Other input devices" is really used** for system
+  audio, as long as its name still matches. (#534)
+- **The setup wizard keeps the microphone you picked** when you press
+  **Refresh**, closes when you quit the app from the tray, and stays in front
+  when the app is started a second time — Settings opened behind it could
+  overwrite its choices. (#534)
+- **Two hotkeys where one contains the other no longer fire both.** With
+  Ctrl+Alt+Space and Ctrl+Alt+Shift+Space only the larger one counts. (#534)
+- **A mute keybind that contains the recording hotkey no longer starts and
+  stops recordings in a loop** — Settings refuses it where that would happen,
+  and push-to-mute keybinds with a modifier are released at once, so the text no
+  longer arrives a second late. (#534)
+- **Changing the hotkey while you hold it** no longer leaves the recording
+  running; the new one takes over once the old one is released. (#534)
+- **The tray and the floating icon name the right way to stop**: the click while
+  the hotkey is paused, the key to release in hold mode. (#534)
+- **"Stop & insert" on the Home page is now "Stop & transcribe".** The text used
+  to disappear into the app's own window; it now goes to the clipboard with a
+  notification, or into the window you change to while it is transcribed. (#534)
+- **A model download server that never answers no longer blocks the app** in
+  "transcribing" forever; the recording is kept and can be transcribed again.
+  (#534)
+- **Precision float16 or int8_float16 no longer makes every dictation fail on
+  the CPU**; the CPU's automatic precision is used instead. (#534)
+- **Parakeet completes an interrupted download** and a change of precision in a
+  custom model folder instead of asking you to delete the folder. (#534)
+- **A model folder entered as `~/…` is the one in your home folder**; a path
+  that is not a full one is refused with a message. (#534)
+- **Fallback engine:** dictating words from your custom vocabulary is no longer
+  dropped as a recognition error, Home, Engine page and tray name the engine
+  that is really running, the switch also frees the model a test in Settings had
+  loaded, and an NPU that cannot be used is reported with the right setting.
+  (#534)
+- **Dictating the same sentence twice keeps both transcripts.** (#534)
+- **The app says so when a transcript could not be stored**, instead of claiming
+  it is in the history or copying an older one with "Copy last transcript",
+  which works again once "Transcribe again" has stored it. (#534)
+- **Deleting a transcript or clearing the history deletes the recordings only
+  when the history file could be written**, and deleting further down the list
+  no longer jumps back to the top. (#534)
+- **"Transcribe again" with the history off keeps the recording** until it
+  expires and says that the text is on the clipboard. (#534)
+- **A new recording shows up as "Transcribing…"** on an open History page. (#534)
+- **A lower "Transcripts to keep" applies at once**, not only with the next
+  dictation. (#534)
+- **A text that could not be inserted is no longer looked for in vain**: the
+  message names the history only when the text is there, else what became of it.
+  (#534)
+- **A replacement rule that deletes the whole transcript is reported** instead
+  of ending in silence or inserting a lone full stop. (#534)
+- **The assistant no longer inserts a reasoning model's `<think>` block**, and
+  its failure message no longer promises an insertion that does not happen.
+  (#534)
+- **API keys, passwords in the assistant's base URL and the credentials of a
+  model mirror or proxy stay out of notifications, the History page and the log
+  file.** Log files written before this version may still hold them. (#534)
+- **Ctrl+F and F5 on the History page, and Ctrl+F and F3 on the Help page, work
+  right after changing to the page.** (#534)
+- **Changing the dictation language in the tray** no longer makes an open
+  Settings window ask about unsaved changes. (#534)
+- **The release history says "latest 100"** also when the page is reopened.
+  (#534)
 - **Deleting a History entry keeps your place.** After **Delete…** on a
   transcript or a kept recording, the keyboard focus moves to the entry that
   took its place instead of jumping back above the list.
