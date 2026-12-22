@@ -40,9 +40,11 @@ field shows it after the save. Only a hand-edited `config.json` can leave a
 profile without a prompt; each take then reports “no system prompt is set” and
 the raw transcript is inserted.
 
-The API key and a user name and password in the base URL
-(`https://user:password@host/v1`) are left out of the log file and of every
-notification, also when an error quotes the request.
+The API key and a password in the base URL (`https://user:password@host/v1`) are
+replaced with `***` in the log file and in notifications when an error quotes
+them. A token in the path or the query of the base URL is not recognized, and a
+server can send a key back in a form the app does not know — so look through a
+log file before passing it on.
 
 **Assistant post-processing** in the tray menu switches the _Microphone
 dictation_ profile on and off without opening the settings window — cleanup

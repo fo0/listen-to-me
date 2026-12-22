@@ -32,6 +32,7 @@ from __future__ import annotations
 import logging
 import time
 
+from . import netutil
 from .audio import SAMPLE_RATE
 from .failed_takes import start_purge
 from .failed_takes_text import (
@@ -76,8 +77,9 @@ _CUDA_MESSAGE = (
 
 
 def _error_of(exc: BaseException) -> str:
-    """An exception as the line a failed row shows — never empty."""
-    return str(exc) or type(exc).__name__
+    """An exception as the line a failed row shows — never empty, and without
+    the credentials of a model mirror whose URL it quotes (#534)."""
+    return netutil.redact(str(exc)) or type(exc).__name__
 
 
 def _setting(app, key: str, default):
@@ -226,9 +228,10 @@ def report_failure(app, exc: BaseException, take: KeptTake | None) -> None:
     that is what happened. No `take` (a stub without a store), the history
     off or a take too short to keep: the message as it always was.
     """
-    message = _CUDA_MESSAGE if is_cuda_library_error(exc) else f"Transcription failed: {exc}"
+    error = _error_of(exc)
+    message = _CUDA_MESSAGE if is_cuda_library_error(exc) else f"Transcription failed: {error}"
     if take is not None and take.wanted and not take.settled:
-        kept = take.settle(STATUS_FAILED, _error_of(exc))
+        kept = take.settle(STATUS_FAILED, error)
         message = with_note(message, KEPT_NOTE if kept else NOT_KEPT_NOTE)
     app.notify(message, force=True)
     app._beep("fail")

@@ -22,13 +22,15 @@ The app reads **no custom env vars for its own config** — settings live in `co
 
 ## Secrets Locations
 
-| Secret class      | Where it lives                                                             | Never commit |
-| ----------------- | -------------------------------------------------------------------------- | ------------ |
-| Assistant API key | user's `config.json` → `assistant.api_key` (local, outside the repo)       | ✅ Never     |
-| CI/CD secrets     | GitHub Actions `GITHUB_TOKEN` (auto-provided; used for the release upload) | ✅ Never     |
-| Test fixtures     | Synthetic values only — never real credentials                             | ✅ Never     |
+| Secret class                       | Where it lives                                                                                                                                             | Never commit |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| Assistant API key                  | user's `config.json` → `assistant.api_key` (local, outside the repo)                                                                                       | ✅ Never     |
+| Assistant base URL credentials     | user's `config.json` → `assistant.base_url`, as `https://user:password@host` (local, outside the repo)                                                     | ✅ Never     |
+| Model mirror and proxy credentials | the user's environment: `HF_ENDPOINT`, `HF_TOKEN`, `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` (or the system proxy settings) — the app stores none of them | ✅ Never     |
+| CI/CD secrets                      | GitHub Actions `GITHUB_TOKEN` (auto-provided; used for the release upload)                                                                                 | ✅ Never     |
+| Test fixtures                      | Synthetic values only — never real credentials                                                                                                             | ✅ Never     |
 
-Rules: the app stores no secrets in-repo; the only user secret (the optional assistant API key) lives in their local config file. Never log it, never commit a real one. Never run `gh secret set` without an explicit user command. The `basic-sec-review` skill scans for committed secrets.
+Rules: the app stores no secrets in-repo; the user's own ones (the optional assistant API key, credentials in the assistant base URL) live in their local config file, those of a mirror or a proxy in their environment. Never log one — an error that may quote a request goes through `netutil.redact` / `describe_error` —, never commit a real one. Never run `gh secret set` without an explicit user command. The `basic-sec-review` skill scans for committed secrets.
 
 ## Adding a new variable
 

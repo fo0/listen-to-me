@@ -574,8 +574,9 @@ def _finite_number(default, value):
 
 
 # Name fragments of config keys whose value must never reach the log: the
-# assistant API key today, and whatever a later option calls its credential.
-_SENSITIVE_KEY_MARKERS = ("api_key", "token", "secret", "password")
+# assistant API key and a base URL with "user:password@" in it today, and
+# whatever a later option calls its credential.
+_SENSITIVE_KEY_MARKERS = ("api_key", "base_url", "token", "secret", "password")
 
 
 def _is_sensitive_key(key: str) -> bool:

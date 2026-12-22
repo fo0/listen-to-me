@@ -6786,8 +6786,10 @@ def _assistant_credentials_stay_out_of_log_and_notification():
     encoded, escaped or as the Basic header. A key that cannot be sent at all
     is refused before any request, without showing it."""
     import base64
+    import html
+    import json
     import logging
-    from urllib.parse import quote
+    from urllib.parse import quote, quote_plus
 
     from listen_to_me import app as app_module
     from listen_to_me import assistant, netutil
@@ -6854,6 +6856,8 @@ def _assistant_credentials_stay_out_of_log_and_notification():
                     _raise("invalid literal for int() with base 10: 'dummy'"),
                     f"<p>no such user: Basic {basic}, Bearer {key}</p>",
                     "x" * 190 + key,
+                    json.dumps({"error": "x" * 180 + key}),  # not cut before it is redacted
+                    f"<p>{html.escape(key)}</p> pw={quote_plus(password)}",
                     '{"error": "Bearer sk-dummy/+K\\"ey, ' + f'user {password}"}}',
                 ):
                     lines.clear()
@@ -6863,11 +6867,11 @@ def _assistant_credentials_stay_out_of_log_and_notification():
                     assert app.inserted[-1] == "Hello world.", app.messages
                     shown = "\n".join(lines) + "\n" + "\n".join(m for m, _ in app.messages)
                     assert "Traceback" in shown and "Assistant failed" in shown, shown
-                    leaks = [key, "sk-du", "%2BK", 'K\\"ey']
+                    leaks = [key, "sk-du", "%2BK", 'K\\"ey', "&quot;ey"]
                     if base_url == slashed:
                         leaks += ["dummy", "pass@"]
                     elif "@" in base_url:
-                        leaks += [password, typed, basic]
+                        leaks += [password, typed, quote_plus(password), basic]
                     for leak in leaks:
                         assert leak not in shown, (leak, shown)
     finally:
@@ -6885,16 +6889,38 @@ def _assistant_credentials_stay_out_of_log_and_notification():
         assert netutil.describe_error(RuntimeError(text)) == clean, text
     # A placeholder key of one letter does not blank that letter everywhere.
     assert netutil.redact("an exact x", ("x",)) == "an exact ***"
-    # Hosts only, even for a URL that has none.
-    lines.clear()
+    # What counts as one: a token for a user name, what a "/", "?", "#" or "\\"
+    # cuts a URL into — a host is quoted in lower case — and nothing of a path
+    # with an "@" of its own.
+    for url, present, absent in (
+        ("https://dummytoken@h/v1", ("dummytoken",), ()),
+        ("https://dummytoken:x@h/v1", ("dummytoken",), ()),
+        ("https://user:dum\tmy@h/v1", ("dummy",), ("user",)),
+        ("https://user:dummy@h/v1/@team", ("dummy",), ("h", "user")),
+        ("https://user:dummy@h/v1/x@y", (base64.b64encode(b"user:dummy").decode(),), ()),
+        ("https://DummyTok/en@h/v1", ("DummyTok", "dummytok", "en"), ("h",)),
+        ("https://user:12\\dummy@h/v1", ("dummy",), ("h",)),
+        ("https://user:p@dummy/pass@h/v1", ("dummy", "pass"), ("h",)),
+        ("http://localhost:8000/v1/@team", (), ("localhost", "8000", "v1")),
+    ):
+        found = assistant.secrets({"base_url": url})
+        assert set(present) <= set(found) and not set(absent) & set(found), (url, found)
+    assert assistant.config_problem({**good, "base_url": "https://h/日本/@x/v1"}) is None
+    # Hosts only, even for a URL that has none — or none that is sure to be one.
+    # Read before the formatter, which would hide a URL that is logged whole.
+    handler.setFormatter(logging.Formatter("%(message)s"))
     assistant.log.addHandler(handler)
-    warned, assistant._plaintext_key_warned = assistant._plaintext_key_warned, False
+    warned = assistant._plaintext_key_warned
     try:
-        assistant._warn_if_key_travels_in_clear("http://user:dummy@/v1", key)
+        for url in ("http://user:dummy@/v1", "http://dummytoken/x@h/v1"):
+            lines.clear()
+            assistant._plaintext_key_warned = False
+            assistant._warn_if_key_travels_in_clear(url, key)
+            assert len(lines) == 1 and "sent to the configured endpoint over" in lines[0], lines
+            assert app_module._endpoint_host(url) == "the configured endpoint"
     finally:
         assistant._plaintext_key_warned = warned
         assistant.log.removeHandler(handler)
-    assert len(lines) == 1 and "dummy" not in lines[0], lines
     handlers: list[logging.Handler] = []
     real_config, real_path = logging.basicConfig, app_module.log_path
     logging.basicConfig = lambda **kwargs: handlers.extend(kwargs["handlers"])
@@ -6906,7 +6932,108 @@ def _assistant_credentials_stay_out_of_log_and_notification():
             logging.basicConfig, app_module.log_path = real_config, real_path
             for made in handlers:
                 made.close()
-    assert handlers and all(isinstance(h.formatter, netutil.RedactingFormatter) for h in handlers)
+    assert handlers
+    record = logging.makeLogRecord({"msg": "GET https://user:dummy@mirror.example/x"})
+    for made in handlers:
+        assert made.format(record).endswith(": GET https://***@mirror.example/x"), made
+
+
+def _credentials_stay_out_of_every_failure_shown():
+    """The credentials of a model mirror and of a proxy, which only the
+    environment knows, reach neither a notification, the History page, the
+    file of a kept recording, the log nor a status line in Settings (#534) —
+    nor does what "Test connection" was given."""
+    import logging
+    from types import SimpleNamespace
+
+    from listen_to_me import assistant, netutil
+    from listen_to_me import settings_ui as settings_module
+
+    mirror, proxy = "dummymirror" * 60, "dummyproxy"  # longer than any URL pattern looks
+    failure = RuntimeError(
+        f"404 for url 'http://user:{mirror}@mirror.example/x' — Failed to parse: 'user:{proxy}' "
+        r"— Illegal header value b'Bearer hf_dummy\x0btoken'"
+    )
+
+    def _clean(text: str) -> None:
+        assert "mirror.example" in text and "***" in text, text
+        for leak in ("dummymirror", proxy, "hf_dummy", "token"):
+            assert leak not in text, (leak, text)
+
+    def _fail(*args, **kwargs):
+        raise failure
+
+    workers: list = []
+
+    class _HeldThread:
+        def __init__(self, target, **kwargs):
+            self.start = lambda: workers.append(target)
+
+    names = {
+        "HF_ENDPOINT": f"http://user:{mirror}@mirror.example",
+        "HF_TOKEN": "hf_dummy\x0btoken",
+        "http_proxy": f"http://user:{proxy}/@proxy.example:8080",
+    }
+    saved = {name: os.environ.get(name) for name in names}
+    real_threading, real_refine = settings_module.threading, assistant.refine
+    os.environ.update(names)
+    netutil._environment_secrets.cache_clear()
+    app = _ensure_qapp()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            taking = _StoringApp(Path(tmp))
+            taking.cfg["transcription_auto_retry"] = False
+            taking.transcribe = _fail
+            taking.take("")
+            _clean(taking.messages[-1][0])
+            _clean(taking.rows()[1][0][1])
+            _clean(next(Path(tmp, "failed-takes").glob("*.json")).read_text(encoding="utf-8"))
+            formatter = netutil.RedactingFormatter("%(message)s")
+            _clean(formatter.format(logging.makeLogRecord({"msg": str(failure)})))
+
+            window = settings_module.SettingsWindow(_StubApp(Path(tmp)))
+            settings_module.threading = SimpleNamespace(
+                Thread=_HeldThread, Event=real_threading.Event
+            )
+            try:
+                window._diag = SimpleNamespace(transcription_test=_fail)
+                window._test_transcription()
+                workers.pop()()
+                assert "Transcription test failed" in window.diag_status.text()
+                _clean(window.diag_status.text())
+
+                # The key has the host's name, as a placeholder may: the
+                # status still says where the request goes.
+                window.a_url_edit.setText("http://user:dummypass@ollama:11434/v1")
+                window.a_model_edit.setText("m")
+                window.a_key_edit.setText("ollama")
+                window._test_assistant()
+                assert " to ollama:11434 as " in window.a_test_status.text()
+                assert "dummy" not in window.a_test_status.text(), window.a_test_status.text()
+                assistant.refine = _fail
+                failure = RuntimeError("no such key: ollama, dummypass")
+                workers.pop()()
+                assert "no such key: ***, ***" in window.a_test_status.text()
+
+                # A key that cannot be sent: no request, the caret in its field.
+                window.show()
+                window._show_page("Assistant")
+                window.a_url_edit.setFocus()
+                window.a_key_edit.setText("sk-du\nmmy")
+                window._test_assistant()
+                assert not workers and "the API key contains" in window.a_test_status.text()
+                assert window.focusWidget() is window.a_key_edit, window.focusWidget()
+            finally:
+                settings_module.threading, assistant.refine = real_threading, real_refine
+                window.deleteLater()
+                app.processEvents()
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = value
+        netutil._environment_secrets.cache_clear()
 
 
 def _assistant_profiles_follow_the_source():
@@ -11515,7 +11642,15 @@ def _config_redacts_secrets_in_warnings():
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
             path.write_text(
-                json.dumps({"assistant": {"api_key": ["sk-live-SECRET-VALUE"], "timeout": "abc"}}),
+                json.dumps(
+                    {
+                        "assistant": {
+                            "api_key": ["sk-live-SECRET-VALUE"],
+                            "base_url": ["https://user:SECRET-VALUE@h/v1"],
+                            "timeout": "abc",
+                        }
+                    }
+                ),
                 encoding="utf-8",
             )
             cfg = Config(path=path)
@@ -25350,10 +25485,11 @@ def _engine_fallback_swaps_the_transcriber():
         fallback.take_failed(RuntimeError("decoding failed"))
         assert not app.posted and not app.notes, "a loaded model failing one take is not broken"
         broken.loaded = False
-        fallback.take_failed(RuntimeError("no NPU was found"))
+        fallback.take_failed(RuntimeError("no NPU was found at http://user:dummy@mirror/x"))
         fallback.take_failed(RuntimeError("no NPU was found"))
         assert app.posted == [(EVENT, False)] and len(app.notes) == 1, (app.posted, app.notes)
         assert "no NPU was found" in app.notes[0] and "main engine" in app.notes[0]
+        assert "dummy" not in app.notes[0], app.notes
         fallback.apply(False)
         assert app.transcriber is fallback.primary and len(app.notes) == 1
         fallback.tick()
@@ -25809,6 +25945,8 @@ _LIGHT_CHECKS = [
     ("assistant answer comes without its thinking", _assistant_answer_comes_without_its_thinking),
     ("assistant credentials stay out of log and notification",
      _assistant_credentials_stay_out_of_log_and_notification),
+    ("credentials stay out of every failure shown",
+     _credentials_stay_out_of_every_failure_shown),
     ("assistant profiles follow the source", _assistant_profiles_follow_the_source),
     ("assistant destination names where a recording goes",
      _assistant_destination_names_where_a_recording_goes),

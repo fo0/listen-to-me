@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from . import vram
+from . import netutil, vram
 from .config import clamp_setting
 from .transcriber import create_transcriber
 
@@ -336,8 +336,8 @@ class EngineFallback:
                 return
             self._broken = _engine_keys(self.app.cfg)
         message = (
-            f"The fallback engine could not load ({exc}) — back on the main engine "
-            "until the fallback engine is changed in Settings."
+            f"The fallback engine could not load ({netutil.redact(str(exc))}) — back on the "
+            "main engine until the fallback engine is changed in Settings."
         )
         log.warning("%s", message)
         self.app.notify(message)

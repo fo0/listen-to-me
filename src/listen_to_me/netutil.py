@@ -29,10 +29,15 @@ and the headless smoke test stay fast.
 
 from __future__ import annotations
 
+import base64
+import functools
+import html
 import logging
+import os
 import re
 import threading
 import traceback
+from urllib.parse import unquote
 
 log = logging.getLogger(__name__)
 
@@ -68,12 +73,91 @@ _REDACTED = "***"
 _URL_CREDENTIALS = re.compile(
     r"://(?:[^\s/?#\"<>:@]{0,200}:(?!\d*[/?#])[^\s\"<>]{0,300}|[^\s/?#\"<>]{0,500})@"
 )
+_AUTHORITY_END = re.compile(r"[/?#\\]")
+
+
+def _authority(url: str) -> tuple[str, str]:
+    """"user:password@host:port" of `url`, and everything behind it."""
+    rest = url.split("://", 1)[-1]  # a proxy variable may go without a scheme
+    authority = _AUTHORITY_END.split(rest, maxsplit=1)[0]
+    return authority, rest[len(authority):]
+
+
+def host_is_doubtful(url: str) -> bool:
+    """Whether an "@" stands behind the authority of `url`. What reads as its
+    host may then be the start of a password with an unescaped "/" in it, or
+    a token, and is not to be shown."""
+    return "@" in _authority(url)[1]
+
+
+def url_credentials(url: str) -> tuple[str, str]:
+    """The "user:password" of `url` as typed, and what may be the credentials
+    as well: everything up to a later "@", since an unescaped "/" in a
+    password ends the authority early. Each may be ""."""
+    authority, behind = _authority(url)
+    typed, _, host = authority.rpartition("@")
+    if "@" not in behind:
+        return typed, ""
+    # "host:8000/v1/@team": a path segment may begin with an "@".
+    if re.fullmatch(r"(\[.*\]|[^:]*)(:\d+)?", host) and re.match(r"[^@]*/@", behind):
+        return typed, ""
+    return typed, (authority + behind).rpartition("@")[0]
+
+
+def secret_forms(url: str, *plain: str) -> tuple[str, ...]:
+    """The secrets `redact` has to look for when an error quotes a request to
+    `url`: `plain` ones, and the credentials in the URL — also as the Basic
+    authorization header an HTTP client makes of them."""
+    found = list(plain)
+    typed, misread = url_credentials(url)
+    if typed:
+        user, colon, password = typed.partition(":")
+        found.append(password)
+        # The user name alone is no secret, unless it is a token: with no
+        # password, or with a placeholder for one.
+        if len(unquote(password)) < 4:
+            found.append(user)
+        header = unquote(user) + colon + unquote(password)
+        found.append(base64.b64encode(header.encode("latin-1", "replace")).decode())
+    if misread:
+        # An error message quotes the pieces such a URL falls into, and the
+        # one that became the host in lower case.
+        pieces = [misread, *re.split(r"[/?#\\:@]", misread)]
+        found += [*pieces, *map(str.lower, pieces)]
+    # urllib drops these three from a URL, wherever they are.
+    found += [re.sub("[\t\r\n]", "", secret) for secret in found]
+    return tuple({form for secret in found if secret for form in (secret, unquote(secret))})
+
+
+@functools.lru_cache(maxsize=1)
+def _environment_secrets() -> tuple[str, ...]:
+    """The credentials of the model mirror and the proxies, and the Hugging
+    Face token. Nobody types these into the app, so no caller of `redact` can
+    name them. Read once: they are the same for the life of the process."""
+    from urllib.request import getproxies
+
+    urls = [os.environ.get("HF_ENDPOINT", ""), *getproxies().values()]
+    token = os.environ.get("HF_TOKEN", "").strip()
+    return tuple({form for url in urls for form in secret_forms(url.strip(), token)})
+
+
+@functools.lru_cache(maxsize=64)
+def _secret_pattern(secret: str) -> re.Pattern[str]:
+    """Kept, because the log formatter asks for every line."""
+    pattern = "".join(map(_spelled, secret))
+    if len(secret) < 4:  # "x" as a placeholder key: only on its own
+        pattern = rf"(?<![A-Za-z0-9]){pattern}(?![A-Za-z0-9])"
+    return re.compile(pattern)
 
 
 def _spelled(char: str) -> str:
     """A regex for `char` as itself, percent-encoded, or escaped the way
-    `repr` and JSON do it."""
+    `repr`, JSON, HTML and a web form do it."""
     forms = [re.escape(char), rf"(?i:\\u{ord(char):04x})"]
+    if html.escape(char) != char:
+        forms.insert(0, html.escape(char))
+    if char == " ":
+        forms.append(r"\+")
     if char in "\"'\\/":
         forms.insert(0, re.escape("\\" + char))
     for encoding in ("utf-8", "latin-1"):
@@ -88,18 +172,16 @@ def _spelled(char: str) -> str:
 
 def redact(text: str, secrets: tuple[str, ...] = ()) -> str:
     """`text` without the credentials of any URL in it, and without `secrets`
-    — in clear, percent-encoded or escaped.
+    and those of the environment — in clear, percent-encoded or escaped.
 
     For everything that quotes a failed request: `requests` and `http.client`
     put the URL, or the header they refused, into the exception, and a server
     may send either back. A log file is made to be passed on (#534).
     """
     # The longest first: one secret can be a part of another.
-    for secret in sorted(filter(None, secrets), key=len, reverse=True):
-        pattern = "".join(map(_spelled, secret))
-        if len(secret) < 4:  # "x" as a placeholder key: only on its own
-            pattern = rf"(?<![A-Za-z0-9]){pattern}(?![A-Za-z0-9])"
-        text = re.sub(pattern, _REDACTED, text)
+    known = {*secrets, *_environment_secrets()} - {""}
+    for secret in sorted(known, key=len, reverse=True):
+        text = _secret_pattern(secret).sub(_REDACTED, text)
     return _URL_CREDENTIALS.sub(f"://{_REDACTED}@", text)
 
 
@@ -110,9 +192,9 @@ def describe_traceback(exc: BaseException, secrets: tuple[str, ...] = ()) -> str
 
 
 class RedactingFormatter(logging.Formatter):
-    """The log file's formatter: no line carries the credentials of a URL — of
-    a proxy or a model mirror from the environment, say, whose errors reach
-    the log as tracebacks from all over the app."""
+    """The log file's formatter: no line carries the credentials of a URL, or
+    those in the environment — of a proxy or a model mirror, say, whose errors
+    reach the log as tracebacks from all over the app."""
 
     def format(self, record: logging.LogRecord) -> str:
         return redact(super().format(record))

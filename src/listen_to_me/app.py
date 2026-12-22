@@ -853,6 +853,8 @@ def _endpoint_host(url) -> str:
     Never the netloc: a URL may carry "user:password@" in front of the host,
     and a notification is no place for a credential.
     """
+    if netutil.host_is_doubtful(str(url)):
+        return "the configured endpoint"
     try:
         parts = urlsplit(str(url))
         host = parts.hostname or ""

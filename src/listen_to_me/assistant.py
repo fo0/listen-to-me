@@ -7,7 +7,6 @@ OpenWebUI, or a hosted API.
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import re
@@ -195,33 +194,11 @@ def _api_key(acfg: dict) -> str:
     return str(acfg.get("api_key") or "").strip()
 
 
-def _url_credentials(acfg: dict) -> str:
-    """The "user:password" of the base URL as it is typed there, or "". Up to
-    the last "@", although a URL ends it at the first "/", "?" or "#": a
-    password with an unescaped one in it is still a password."""
-    _scheme, _, rest = str(acfg.get("base_url") or "").strip().partition("://")
-    return rest.rpartition("@")[0]
-
-
 def secrets(acfg: dict) -> tuple[str, ...]:
     """What of `acfg` must not appear in a log line or a notification, for
-    `netutil.redact`: the API key, and the credentials of the base URL — also
-    as the Basic authorization header `requests` makes of them."""
-    found = [_api_key(acfg)]
-    typed = _url_credentials(acfg)
-    if re.search("[/?#]", typed):
-        # Not usable as credentials, and an error message quotes the pieces
-        # such a URL falls into.
-        found += [typed, *re.split("[/?#:]", typed)]
-    elif typed:
-        user, colon, password = typed.partition(":")
-        # The user name alone is no secret, unless it is all there is: a token.
-        found.append(password or user)
-        header = unquote(user) + colon + unquote(password)
-        found.append(base64.b64encode(header.encode("latin-1", "replace")).decode())
-    # urllib drops these three from a URL, wherever they are.
-    found += [re.sub("[\t\r\n]", "", secret) for secret in found]
-    return tuple({form for secret in found if secret for form in (secret, unquote(secret))})
+    `netutil.redact`: the API key, and the credentials of the base URL."""
+    url = str(acfg.get("base_url") or "").strip()
+    return netutil.secret_forms(url, _api_key(acfg))
 
 
 def config_problem(acfg: dict) -> tuple[str, str] | None:
@@ -265,7 +242,7 @@ def config_problem(acfg: dict) -> tuple[str, str] | None:
             "the API key contains a character that cannot be sent (a line break, for "
             "example) — enter it again",
         )
-    if _NOT_LATIN_1.search(unquote(_url_credentials(acfg))):
+    if _NOT_LATIN_1.search(unquote(netutil.url_credentials(url)[0])):
         return (
             "base_url",
             "the user name or password in the API base URL contains a character that "
@@ -322,7 +299,7 @@ def _warn_if_key_travels_in_clear(url: str, api_key: str) -> None:
     log.warning(
         "the assistant API key is sent to %s over plain HTTP — the key and every "
         "transcript travel unencrypted; use https:// for a remote endpoint",
-        host or "the configured endpoint",
+        host if host and not netutil.host_is_doubtful(url) else "the configured endpoint",
     )
 
 

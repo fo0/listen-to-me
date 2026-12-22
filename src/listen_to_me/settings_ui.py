@@ -4555,6 +4555,7 @@ class SettingsWindow(QDialog):
         if self._assistant_busy:
             return
         from . import assistant, netutil
+        from .app import _endpoint_host
 
         source = self.a_test_source_combo.currentData() or SOURCE_MIC
         # Kept for the two result slots: they run after the combo may have been
@@ -4603,7 +4604,7 @@ class SettingsWindow(QDialog):
         self.a_test_source_combo.setEnabled(False)
         timeout = values["timeout"]
         secrets = assistant.secrets(values)
-        endpoint = netutil.redact(values["base_url"], secrets)
+        endpoint = _endpoint_host(values["base_url"])
         # Name the wait: a cold local model can take a while to answer, and a
         # button that just sits there reads as a hang rather than as patience.
         self._set_assistant_test_status(
@@ -5017,6 +5018,8 @@ class SettingsWindow(QDialog):
         if self._app_busy():
             self._set_diag_status("Finish the current recording first, then run the test.")
             return
+        from . import netutil
+
         snapshot = self._diag_snapshot()
         device = self._selected_input_device()
         gen, cancel = self._begin_diag("tx")
@@ -5045,7 +5048,7 @@ class SettingsWindow(QDialog):
                 self._dsig.tx_done.emit(gen, text)
             except Exception as exc:  # surfaced in the UI
                 log.exception("transcription test failed")
-                self._dsig.tx_failed.emit(gen, str(exc))
+                self._dsig.tx_failed.emit(gen, netutil.redact(str(exc)))
 
         threading.Thread(target=work, name="diag-transcribe", daemon=True).start()
 
