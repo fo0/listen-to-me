@@ -25831,6 +25831,34 @@ def _running_engine_is_named():
             window.force_close()
 
 
+def _home_names_no_precision_the_cpu_cannot_run():
+    """Home leaves a GPU-only precision out while the engine is on the CPU,
+    by setting or after a CUDA failure (#534): the CPU runs its automatic
+    choice instead (`resolve_runtime`), so "CPU (float16)" was never true."""
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _fallback_app(Path(tmp))
+        window = SettingsWindow(stub)
+        try:
+
+            def shown(device, compute_type):
+                stub.cfg.data.update(device=device, compute_type=compute_type)
+                window.home.refresh_engine()
+                return window.home.card_model.detail.text()
+
+            for gpu_only in ("float16", "int8_float16"):
+                assert shown("cpu", gpu_only) == "faster-whisper · CPU", gpu_only
+            assert shown("cpu", "int8") == "faster-whisper · CPU (int8)"
+            assert shown("cuda", "float16") == "faster-whisper · CUDA (float16)"
+            failed = RuntimeError("cublas64_12.dll is not found")
+            assert stub.transcriber._maybe_force_cpu("cuda", failed, None)
+            assert shown("cuda", "float16") == "faster-whisper · CPU"
+        finally:
+            window.force_close()
+
+
 def _fallback_device_that_fails_runs_on_the_cpu():
     """A fallback engine set to an NPU this PC does not have runs on the CPU,
     as the last resort that keeps dictation going while the graphics memory is
@@ -26263,6 +26291,7 @@ _LIGHT_CHECKS = [
     ("VRAM switch does not flip-flop", _vram_switch_does_not_flip_flop),
     ("engine fallback swaps the transcriber", _engine_fallback_swaps_the_transcriber),
     ("engine fallback: the running engine is named", _running_engine_is_named),
+    ("Home names no precision the CPU cannot run", _home_names_no_precision_the_cpu_cannot_run),
     (
         "engine fallback: a device that fails runs on the CPU",
         _fallback_device_that_fails_runs_on_the_cpu,

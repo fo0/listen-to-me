@@ -53,6 +53,7 @@ from .glyphs import glyph_icon
 from .history import preview_text
 from .keymap import pretty_keys
 from .qtutil import copy_with_feedback, elastic_label, tab_after
+from .transcriber import _GPU_ONLY_COMPUTE
 
 # From the tray, like the floating icon does: the take clock is rendered on
 # three surfaces now and they must never disagree about the same second.
@@ -750,6 +751,8 @@ class HomePage(QWidget):
         dev = self._engine_str("device", "auto")
         ct = self._engine_str("compute_type", "auto")
         dev_label = "Auto" if dev.lower() == "auto" else dev.upper()
+        if dev.lower() == "cpu" and ct in _GPU_ONLY_COMPUTE:
+            ct = "auto"  # as resolve_runtime: the CPU runs its own choice
         if ct and ct.lower() != "auto":
             return f"{short_backend} · {dev_label} ({ct})"
         return f"{short_backend} · {dev_label}"
