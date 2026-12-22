@@ -23,9 +23,12 @@ class Lock:
             K.k32.CloseHandle(self.h); self.h = None
 
 
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
 def run_entries():
     out = {}
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as k:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN) as k:
         i = 0
         while True:
             try:
@@ -52,6 +55,7 @@ KEEP = dict(autostart=True, history_max=1000, recording_retention_days=7, hotkey
 
 
 def locked_start(r, how):
+    run_entries()  # makes the key, which a fresh Windows profile lacks (G11)
     r.start(**KEEP); r.take("fox", "f7"); reg0 = run_entries(); r.stop(); seed(r); cfg0 = (r.confdir / "config.json").read_bytes(); wavs0 = len(list(r.takes.glob("*.wav")))
     lock = None
     if how == "locked":
@@ -116,9 +120,9 @@ def g4(r):
 
 
 def wizard(r, pages=0):
-    r.start(write=False); r.wait("app._wizard is not None", timeout=15); time.sleep(.6)
+    r.start(write=False); r.wait("wiz() is not None", timeout=15); time.sleep(.6)
     for _ in range(pages):
-        r.c("later(app._wizard.next)"); time.sleep(.5)
+        r.c("later(wiz().next)"); time.sleep(.5)
 
 
 @case("G5 Quit in the tray menu while the wizard is open (B9)")
@@ -134,9 +138,9 @@ def g5(r):
             out.append(r.stacks()[-1200:]); subprocess.run(["taskkill", "/F", "/PID", str(r.proc.pid)], capture_output=True); r.gone(5)
     wizard(r); quit_now("page 1")
     wizard(r, 1); quit_now("page 2")
-    wizard(r, 3); r.c("app._wizard.mic_test.button.click()"); time.sleep(.5); quit_now("microphone test running")
-    wizard(r, 1); r.c("later(app._wizard.reject)"); time.sleep(.6); out.append(r.c("dlg()")); quit_now("question open")
-    wizard(r); r.c("ask(btn(app._wizard, 'Change'))"); time.sleep(.8); out.append(r.c("dlg()")); quit_now("key picker open")
+    wizard(r, 3); r.c("wiz().mic_test.button.click()"); time.sleep(.5); quit_now("microphone test running")
+    wizard(r, 1); r.c("later(wiz().reject)"); time.sleep(.6); out.append(r.c("dlg()")); quit_now("question open")
+    wizard(r); r.c("ask(btn(wiz(), 'Change'))"); time.sleep(.8); out.append(r.c("dlg()")); quit_now("key picker open")
     return ok, brief(out)
 
 
@@ -161,12 +165,12 @@ def g6(r):
 
 @case("G7 second start behind the wizard (B10)")
 def g7(r):
-    r.start(write=False); r.wait("app._wizard is not None", timeout=15); time.sleep(.5); r.field(); r.env_extra = {"LTM_DBG_PORT": "53112"}
-    p = r.spawn(); code = p.wait(30); r.env_extra = {}; time.sleep(1.5); fg = K.foreground(); st = r.c("print(win() is None or not win().isVisible(), app._wizard is not None)")
-    r.c("app._wizard.hotkey_edit.setText('<f8>'); app._wizard.language_combo.setCurrentIndex(2)"); lang = r.c("app._wizard._selected_language()")
+    r.start(write=False); r.wait("wiz() is not None", timeout=15); time.sleep(.5); r.field(); r.env_extra = {"LTM_DBG_PORT": "53112"}
+    p = r.spawn(); code = p.wait(30); r.env_extra = {}; time.sleep(1.5); fg = K.foreground(); st = r.c("print(win() is None or not win().isVisible(), wiz() is not None)")
+    r.c("wiz().hotkey_edit.setText('<f8>'); wiz().language_combo.setCurrentIndex(2)"); lang = r.c("wiz()._selected_language()")
     for _ in range(4):
-        r.c("later(app._wizard.next)"); time.sleep(.5)
-    r.c("later(app._wizard.accept)"); time.sleep(2); w = r.c("print(win() is not None and win().isVisible())"); d = r.c("dlg()")
+        r.c("later(wiz().next)"); time.sleep(.5)
+    r.c("later(wiz().accept)"); time.sleep(2); w = r.c("print(win() is not None and win().isVisible())"); d = r.c("dlg()")
     r.c("app._open_settings()"); time.sleep(1); dirty = r.c("win()._is_dirty()"); r.c("later(win().close)"); time.sleep(.6); d2 = r.c("dlg()"); c = r.read_cfg()
     return code == 0 and st == "True True" and dirty == "False" and not d2 and c["hotkey"] == "<f8>" and c["language"] == lang, brief(dict(exit=code, front=fg, state=st, settings_after=w, dlg=d, dirty=dirty, dlg2=d2, cfg=[c["hotkey"], c["language"], lang]))
 
@@ -185,3 +189,19 @@ def g9(r):
     r.start(cpu_threads=1, model="base", beam_size=10); r.take("fox"); r.field(); K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("long")); K.tap("f9"); time.sleep(.15); s = r.state(); r.c("tray('Quit')"); time.sleep(.5); d = r.c("dlg()"); r.c("press('Quit')", timeout=5) if d and d != "None" else None; g2 = r.gone(20)
     out += [s, d, g2]; r.stop(); r.start(write=False, fresh=False); r.c("app._open_history()"); time.sleep(1.5); out.append(r.c("[l.text()[:90] for l in win()._history_rows()[0].findChildren(W.QLabel) if l.text()]"))
     return g1 and g2, brief(out)
+
+
+@case("G11 autostart switched on in a Windows profile without the Run key", repeat=1)
+def g11(r):
+    before = {}
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN) as k:
+        for i in range(winreg.QueryInfoKey(k)[1]):
+            n, v, kind = winreg.EnumValue(k, i); before[n] = (v, kind)
+    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, RUN)
+    try:
+        r.start(autostart=True); time.sleep(1); m = json.loads(r.c("print(json.dumps([m for t, m in MSGS]))")); got = run_entries()
+        return bool(got), brief([got, m, [x for x in r.logfile.read_text(encoding="utf-8", errors="replace").splitlines() if "utostart" in x or "Error" in x]])
+    finally:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN) as k:
+            for n, (v, kind) in before.items():
+                winreg.SetValueEx(k, n, 0, kind, v)

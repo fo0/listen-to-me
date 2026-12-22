@@ -1,2 +1,3 @@
-jobs: lanes update exe
-lanes: ["dictation", "devices", "keys", "start", "known", "misc"]
+jobs: lanes exe
+lanes: ["dictation", "devices", "start", "misc"]
+only: A6 A10 A11 A12 A13 A14 E2 E3 E4 E6 C1 C5 C7 C12 C13 C15 C18 C19 C20 G1 G2 G4 G5 G7 G11 G10 G12 M3 M7 M8 M11 M14

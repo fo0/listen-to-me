@@ -5,6 +5,9 @@ from pathlib import Path
 HERE = Path(__file__).parent.resolve(); sys.path.insert(0, str(HERE))
 import rig  # noqa: E402
 
+for line in (HERE / "plan.txt").read_text().splitlines():
+    if line.startswith("only:"):
+        os.environ.setdefault("LTM_ONLY", line[5:].strip())
 lane, label = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "head"
 src = rig.ROOT / "src" if label == "head" else Path(os.environ["LTM_BASE"]) / "src"
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")

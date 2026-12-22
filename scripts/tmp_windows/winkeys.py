@@ -11,7 +11,7 @@ MARK, LOST = 0x4C544D01, 0x4C544D02
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 VK = {"ctrl": 0xA2, "rctrl": 0xA3, "alt": 0xA4, "shift": 0xA0, "rshift": 0xA1, "win": 0x5B, "space": 0x20, "enter": 0x0D, "esc": 0x1B,
-      "tab": 0x09, "back": 0x08, "del": 0x2E, "end": 0x23, "home": 0x24, **{f"f{i}": 0x6F + i for i in range(1, 25)}}
+      "tab": 0x09, "caps": 0x14, "back": 0x08, "del": 0x2E, "end": 0x23, "home": 0x24, **{f"f{i}": 0x6F + i for i in range(1, 25)}}
 EXT = {0xA3, 0x5B, 0x2E, 0x23, 0x24}
 
 
@@ -137,3 +137,13 @@ def click(x, y, button="left"):
     d, r = (2, 4) if button == "left" else (8, 16)
     for f in (d, r):
         i = IN(0); i.u.mi = MI(0, 0, 0, f, 0, MARK); _send(i); time.sleep(.04)
+
+
+def pid_at(x, y):
+    """Whose window is on top at this point."""
+    u32.WindowFromPoint.argtypes = [wintypes.POINT]; u32.WindowFromPoint.restype = wintypes.HWND
+    return pid_of(u32.WindowFromPoint(wintypes.POINT(int(x), int(y))))
+
+
+def maximize(h, on=True):
+    u32.ShowWindow(h, 3 if on else 9)

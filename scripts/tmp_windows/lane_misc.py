@@ -7,31 +7,62 @@ import pyperclip
 
 import winaudio as A
 import winkeys as K
-from lane_dictation import brief, said, settings
+from lane_dictation import brief, promote, said, settings, tray_choose
 from lane_start import wizard
 from rig import HERE, OUT, SPEECH, Hold, case, speech
 
 
-def user_start(r):
-    """Win+R, a program, Enter: Explorer starts it, as from the Start menu."""
+def user_start(r, allow=False):
+    """Win+R, a program, Enter: Explorer starts it, as from the Start menu.
+    `allow`: what a second start could do for the first, to see if it helps."""
     p = OUT / "second.pyw"
-    p.write_text("import os, runpy, sys\n" + f"os.environ.update({json.dumps({k: v for k, v in r.environ().items() if k.startswith('LTM_') or k in ('APPDATA', 'LOCALAPPDATA', 'HF_HOME', 'PATH')} | {'LTM_DBG_PORT': '53112'})})\n" + f"os.chdir({str(r.dir)!r})\nsys.argv = ['launcher.py']\nrunpy.run_path({str(HERE / 'launcher.py')!r}, run_name='__main__')\n", encoding="utf-8")
+    env = {k: v for k, v in r.environ().items() if k.startswith("LTM_") or k in ("APPDATA", "LOCALAPPDATA", "HF_HOME", "PATH")} | {"LTM_DBG_PORT": "53112"}
+    p.write_text(f"import ctypes, os, runpy, sys\nos.environ.update({env!r})\nos.chdir({str(r.dir)!r})\n" + ("ctypes.windll.user32.AllowSetForegroundWindow(-1)\n" if allow else "") + f"sys.argv = ['launcher.py']\nrunpy.run_path({str(HERE / 'launcher.py')!r}, run_name='__main__')\n", encoding="utf-8")
     K.tap("win+r"); time.sleep(1.2); K.type_text(f'"{sys.executable.replace("python.exe", "pythonw.exe")}" "{p}"'); time.sleep(.3); r.shot("run-box"); K.tap("enter")
 
 
-def front(r):
-    fg = K.foreground(); return [fg[1], "OURS" if fg[2] == r.proc.pid else "other"]
+def seen(r, which):
+    """In front with the keyboard, on top of the others, not minimized."""
+    x, y = json.loads(r.c(f"print(json.dumps(rect({which})))")); fg = K.foreground()
+    return {"keyboard": fg[2] == r.proc.pid, "on top": K.pid_at(x, y) == r.proc.pid, "minimized": r.c(f"{which}.isMinimized()"), "front": fg[1]}
 
 
-@case("G10 the user starts the app a second time: what comes to the front (B10)", repeat=1)
+def covered(r):
+    r.field(); h = K.find("FIELD", r.fieldproc.pid); K.maximize(h); K.focus(h); time.sleep(.5)
+
+
+def visible(x):
+    return x["on top"] and x["minimized"] == "False"
+
+
+@case("G10 the user starts the app a second time: does its window come up (B10)", repeat=1)
 def g10(r):
-    out = []
-    def second(label):
-        r.field(); r.mark(); before = front(r); user_start(r); time.sleep(4.5); out.append((label, before, front(r), r.msgs())); r.shot("g10-" + label.replace(" ", "-")); return front(r)[1] == "OURS"
-    wizard(r); a = second("wizard behind another window")
-    r.c("app._wizard.showMinimized()"); time.sleep(.6); b = second("wizard minimized"); out.append(r.c("app._wizard.isMinimized()"))
-    r.start(); c = second("no window open"); d = second("settings behind another window"); r.c("win().showMinimized()"); time.sleep(.6); e = second("settings minimized"); out.append(r.c("win().isMinimized()"))
-    return a and b and c and d and e, brief([[a, b, c, d, e], out])
+    out = {}
+    def second(label, which, allow=False):
+        covered(r); r.mark(); before = r.c(f"{which} is not None and {which}.isVisible()"); user_start(r, allow); time.sleep(4.5); out[label] = [before, seen(r, which), r.msgs()]; r.shot("g10-" + label.replace(" ", "-")); K.maximize(K.find("FIELD", r.fieldproc.pid), False)
+    wizard(r); second("wizard behind", "wiz()"); second("wizard behind, allowed", "wiz()", True)
+    r.c("wiz().showMinimized()"); time.sleep(.6); second("wizard minimized", "wiz()")
+    r.start(); second("no window open", "win()"); second("settings behind", "win()"); second("settings behind, allowed", "win()", True)
+    r.c("win().showMinimized()"); time.sleep(.6); second("settings minimized", "win()"); second("settings minimized, allowed", "win()", True)
+    return all(visible(v[1]) for k, v in out.items() if "allowed" not in k), brief(out)
+
+
+@case("G12 Settings minimized or behind: 'Settings…' in the tray menu, floating icon menu", repeat=1)
+def g12(r):
+    out = {}; r.start(); time.sleep(2); promote(r); time.sleep(3); settings(r)
+    covered(r); vis = tray_choose(r, "Settings"); time.sleep(1); out["behind, tray"] = [vis, seen(r, "win()")]; r.shot("g12-behind")
+    r.c("win().showMinimized()"); time.sleep(.6); covered(r); vis = tray_choose(r, "Settings"); time.sleep(1); out["minimized, tray"] = [vis, seen(r, "win()")]; r.shot("g12-minimized")
+    r.c("win().showMinimized()"); time.sleep(.6); r.c("app.post('open_history')"); time.sleep(1); out["minimized, open History"] = seen(r, "win()"); r.c("win().showNormal()"); r.c("later(win().close)"); time.sleep(.6)
+    covered(r); vis = tray_choose(r, "Settings"); time.sleep(1.5); out["closed, tray"] = [vis, seen(r, "win()")]
+    return all(visible(v[1] if isinstance(v, list) else v) for v in out.values()), brief(out)
+
+
+@case("M14 user name with umlauts and spaces: config, history, model, temp", repeat=1)
+def m14(r):
+    base = r.dir; tmp = base / "Temp ö"; tmp.mkdir(exist_ok=True); r.env_extra = {"HF_HOME": str(base / "hf ä"), "TEMP": str(tmp), "TMP": str(tmp)}
+    r.start(beep=True); x = r.take("fox"); d = base / "Modelle ü"; r.start(model_dir=str(d)); y = r.take("meeting"); r.stop(); r.start(write=False, fresh=False); z = r.take("report")
+    r.c("app._open_history()"); r.wait("len(win()._history_rows()) > 0", timeout=15); r.c("ask(btn(win()._history_rows()[0], 'Play'))"); time.sleep(1); pl = r.c("app.player.playing")
+    return said(x["text"], "lazy") and said(y["text"], "meeting") and said(z["text"], "report") and len(r.hist()) == 2, brief([str(base), x, y, z, pl, [p.name for p in d.iterdir()] if d.exists() else None, [l for l in r.log().splitlines() if "ERROR" in l or "WARN" in l]])
 
 
 @case("M1 model download through a proxy that never answers (B6)", repeat=1)
@@ -63,7 +94,7 @@ def m2(r):
 
 @case("M3 history off: Transcribe again keeps the recording (B16)", repeat=1)
 def m3(r):
-    r.start(history_enabled=False); r.take("fox"); n = len(list(r.takes.glob("*.wav"))); r.c("app._open_history()"); r.wait("len(win()._history_rows()) > 0", timeout=15); time.sleep(.5)
+    r.start(); r.take("fox"); r.stop(); r.write_cfg(history_enabled=False); r.start(write=False, fresh=False); n = len(list(r.takes.glob("*.wav"))); r.c("app._open_history()"); r.wait("len(win()._history_rows()) > 0", timeout=15); time.sleep(.5)
     lab = r.c("[b.text() for b in win()._history_rows()[0].findChildren(B) if b.isVisible()]"); r.mark(); r.c("ask(btn(win()._history_rows()[0], 'Transcribe again'))"); time.sleep(.5); r.wait_idle(); time.sleep(.5); m = len(list(r.takes.glob("*.wav")))
     return n == m == 1, brief([n, m, lab, r.msgs(), pyperclip.paste()])
 

@@ -47,7 +47,7 @@ def c1(r):
     b2 = r.take("fox", cable="CABLE Input"); out.append(("unplugged, second", b2, device_line(r)))
     plug("hifi", True); A.set_default_by(CABLE)
     c = r.take("report", cable="Hi-Fi Cable Input"); out.append(("replugged", c, device_line(r)))
-    cfg = [r.read_cfg()["input_device"], r.read_cfg()["input_device_name"]]
+    cfg = [r.read_cfg()["input_device"], r.read_cfg().get("input_device_name")]
     ok = said(a["text"], "fox") and said(b["text"], "meeting") and len(b["msgs"]) == 1 and said(b2["text"], "fox") and not b2["msgs"] and said(c["text"], "report")
     return ok, brief(out) + brief(cfg)
 
@@ -112,15 +112,15 @@ def c6(r):
 
 @case("C7 Refresh in the wizard keeps the pick (B32)")
 def c7(r):
-    ready(hifi=False); r.start(write=False); r.wait("app._wizard is not None", timeout=15); time.sleep(.5); out = []
+    ready(hifi=False); r.start(write=False); r.wait("wiz() is not None", timeout=15); time.sleep(.5); out = []
     for _ in range(3):
-        r.c("later(app._wizard.next)"); time.sleep(.6)
-    out.append(r.c("app._wizard.currentPage().title()")); out.append(r.c(f"pick(app._wizard.input_combo, {CABLE!r})"))
+        r.c("later(wiz().next)"); time.sleep(.6)
+    out.append(r.c("wiz().currentPage().title()")); out.append(r.c(f"pick(wiz().input_combo, {CABLE!r})"))
     plug("hifi", True); A.set_default_by(HIFI)
-    r.click("app._wizard._devices_refresh_button"); time.sleep(1.2)
-    out += [r.c("app._wizard._devices_refresh_button.text()"), r.c("print(json.dumps(combo(app._wizard.input_combo)))")]
+    r.click("wiz()._devices_refresh_button"); time.sleep(1.2)
+    out += [r.c("wiz()._devices_refresh_button.text()"), r.c("print(json.dumps(combo(wiz().input_combo)))")]
     cur, items = json.loads(out[3]); r.shot("c7")
-    r.c("later(app._wizard.next)"); time.sleep(.5); r.c("later(app._wizard.accept)"); time.sleep(2)
+    r.c("later(wiz().next)"); time.sleep(.5); r.c("later(wiz().accept)"); time.sleep(2)
     cfg = r.read_cfg(); out.append([cfg["input_device"], cfg["input_device_name"]])
     return CABLE in cur and any("Hi-Fi" in x for x in items) and CABLE in cfg["input_device_name"], brief(out)
 
@@ -185,7 +185,7 @@ def c11(r):
 def c12(r):
     ready(); r.start(**SYS); settings(r); r.c("win()._show_page('Audio')"); time.sleep(.8); out = []
     out.append(r.c("print(json.dumps(combo(win().sys_device_combo)))"))
-    out.append(r.c("pick(win().sys_device_combo, 'Hi-Fi Cable Input')")); r.c("win().apply_button.click()"); time.sleep(.5); out.append(r.read_cfg()["system_audio"]["device_name"])
+    out.append(r.c("pick(win().sys_device_combo, 'Hi-Fi Cable Input')")); r.c("win().apply_button.click()"); time.sleep(.5); out.append(r.read_cfg()["system_audio"].get("device_name"))
     r.c("later(win().close)"); time.sleep(.5)
     a = r.take("report", "f10", cable="Hi-Fi Cable Input"); out.append((a, device_line(r)))
     plug("hifi", False)
@@ -234,6 +234,50 @@ def pulled(r, pick):
     idle = r.wait_idle(60); out += [("idle after", round(time.time() - t, 1), idle), r.text(), r.msgs(), device_line(r)]
     b = r.take("meeting", cable="CABLE Input"); out.append(b)
     return idle and said(r.hist()[0] if len(r.hist()) == 1 else r.hist()[-1], "meeting") and any(said(h, "fox") for h in r.hist()) and max(x[1] for x in seen) < 3, brief(out)
+
+
+@case("C18 system audio 'Automatic' records the output that is the Windows default", repeat=1)
+def c18(r):
+    ready(); out = []; ok = True
+    for render, cable, wav in (("CABLE Input", "CABLE Input", "report"), ("Speakers (VB-Audio Hi-Fi", "Hi-Fi Cable Input", "meeting")):
+        d = A.set_default_by(render, "render"); r.start(**SYS); x = r.take(wav, "f10", cable=cable); good = said(x["text"], wav); ok &= good
+        out.append((good, d, A.defaults()["render"], x["text"], x["msgs"], device_line(r), [l[-140:] for l in r.log().splitlines() if "auto-selected" in l]))
+    A.set_default_by("CABLE Input", "render"); return ok, brief(out)
+
+
+DIAG = "from listen_to_me import winmm, device_scan as d; import sounddevice as sd; print(winmm.recording_devices(), 'changed', d.inputs_changed(), 'scanned', d._scanned_inputs, 'PortAudio', [x.name for x in d.list_inputs() if x.hostapi == 'MME'])"
+
+
+def mme():
+    import ctypes
+    w = ctypes.WinDLL("winmm"); out = []
+    for i in range(w.waveInGetNumDevs()):
+        b = ctypes.create_string_buffer(80); w.waveInGetDevCapsW(ctypes.c_size_t(i), b, 80); out.append(b.raw[8:72].decode("utf-16-le", "replace").split("\0")[0])
+    return out
+
+
+def after_pull(r, pick):
+    """Every take after one whose microphone was pulled while it ran."""
+    ready(default=CABLE if pick else HIFI); r.start(); out = [pick and pick_mic(r, HIFI)]
+    r.field(); r.clear(); r.mark(); K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("fox"), "Hi-Fi Cable Input"); plug("hifi", False, 1.5)
+    out.append(("pulled, take still open", mme(), r.c(DIAG))); K.tap("f9"); r.wait_idle(); out.append((r.text(), r.msgs())); good = []
+    def again(label):
+        d = r.c(DIAG); x = r.take("meeting", cable="CABLE Input"); good.append(said(x["text"], "meeting")); out.append((label, good[-1], x["text"], x["msgs"], device_line(r), "Windows", mme(), "app before", d))
+    again("1st after"); again("2nd after"); time.sleep(20); again("20 s later")
+    settings(r); r.c("win()._show_page('Audio')"); time.sleep(.6); r.mark(); r.c("win()._devices_refresh_button.click()"); time.sleep(1.5); out.append(("Refresh", r.c("win()._devices_refresh_button.text()"), r.c("print(json.dumps(combo(win().input_combo)))"), device_line(r))); r.c("later(win().close)"); time.sleep(.5)
+    again("after Refresh"); plug("hifi", True); A.set_default_by(CABLE); again("after plugging it in again")
+    r.start(fresh=False, write=False); again("after a restart of the app")
+    return all(good[:5]), brief([good, out])
+
+
+@case("C19 the takes after the picked microphone was pulled during one", repeat=1)
+def c19(r):
+    return after_pull(r, True)
+
+
+@case("C20 the takes after the default microphone was pulled during one", repeat=1)
+def c20(r):
+    return after_pull(r, False)
 
 
 @case("C15 the picked microphone is pulled in the middle of a take (BACKLOG 97)")

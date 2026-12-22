@@ -85,6 +85,80 @@ def a6(r):
         K.u32.PostMessageW(0xFFFF, 0x50, 0, ctypes.c_void_p(0x04090409)); time.sleep(.5)
 
 
+def swap_layout(langs, tip, klid, everywhere=True):
+    note = ps(f"Set-WinUserLanguageList -LanguageList {langs} -Force; Set-WinDefaultInputMethodOverride -InputTip '{tip}'; (Get-WinUserLanguageList).InputMethodTips -join ' '")
+    K.u32.LoadKeyboardLayoutW.restype = ctypes.c_void_p; h = K.u32.LoadKeyboardLayoutW(klid, 1)
+    if everywhere:
+        K.u32.PostMessageW(0xFFFF, 0x50, 0, ctypes.c_void_p(h))
+    time.sleep(1); return note.splitlines()[-1:]
+
+
+def back():
+    swap_layout("en-US", "0409:00000409", "00000409")
+
+
+def lay(h):
+    return hex((K.u32.GetKeyboardLayout(K.u32.GetWindowThreadProcessId(h, None)) or 0) & 0xffffffff)
+
+
+def exact(r, text, before=None):
+    """`text` typed by the app; compared character by character."""
+    r.start(injection_mode="type", replacements=f"fox => {text}"); text = f"The quick brown {text} jumps over the lazy dog."; extra = before(r) if before else None
+    x = r.take("fox"); got = x["text"]
+    return got == text, brief({"want": text, "got": got, "app layout": r.c("import ctypes; print(hex(ctypes.windll.user32.GetKeyboardLayout(0) & 0xffffffff))"), "field layout": lay(K.foreground()[0]), "note": extra, "msgs": x["msgs"]})
+
+
+@case("A10 type mode, US-International layout: apostrophes and quotes")
+def a10(r):
+    try:
+        note = swap_layout("en-US", "0409:00020409", "00020409"); ok, why = exact(r, "The dogs' owner said 'em all, dell'amico, 'a' and \"and\" ~ ^ done."); return ok, why + str(note)
+    finally:
+        back()
+
+
+@case("A11 type mode with Caps Lock on")
+def a11(r):
+    def caps(r):
+        r.field(); K.key("caps", True); K.key("caps", False); time.sleep(.2); return K.u32.GetKeyState(0x14) & 1
+    try:
+        return exact(r, "Please call me at 9, thank you.", caps)
+    finally:
+        if K.u32.GetKeyState(0x14) & 1 or r.c("import ctypes; print(ctypes.windll.user32.GetKeyState(0x14) & 1)") == "1":
+            K.key("caps", True); K.key("caps", False)
+
+
+@case("A12 type mode, layout switched with Win+Space after the app started")
+def a12(r):
+    def switch(r):
+        r.field(); K.key("win", True); time.sleep(.1); K.tap("space"); time.sleep(.4); K.key("win", False); time.sleep(1); return lay(K.foreground()[0])
+    try:
+        note = swap_layout("en-US,de-DE", "0409:00000409", "00000409"); ok, why = exact(r, "Don't worry; it's [fine] / see you - John's.", switch); return ok, why + str(note)
+    finally:
+        back()
+
+
+@case("A13 German layout: plain German text, type mode and live typing")
+def a13(r):
+    try:
+        swap_layout("de-DE", "0407:00000407", "00000407"); ok, why = exact(r, "Größe: 5 °C, z. B. „Äpfel“ & Öl – 50 % für max@firma.de; y/z [1] {2} 'so' \"x\" #1 + 2 = 3?!")
+        x = None
+        r.start(injection_mode="type", live_typing=True); x = r.take("long", pause=.6); same = x["text"].strip() == r.hist()[0].strip()
+        return ok and same, why + brief(x)
+    finally:
+        back()
+
+
+@case("A14 another program holds the clipboard open during the insertion")
+def a14(r):
+    r.start(); r.field(); r.clear(); r.mark(); K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("fox")); out = []
+    held = K.u32.OpenClipboard(None)
+    try:
+        K.tap("f9"); r.wait_idle(); time.sleep(1.5); out += [bool(held), r.text(), r.msgs(), [x[-160:] for x in r.log().splitlines() if "lipboard" in x or "inserted" in x]]
+    finally:
+        K.u32.CloseClipboard()
+    y = r.take("meeting"); return bool(out[1] or out[2]) and said(y["text"], "meeting"), brief([out, y])
+
+
 def edit_text(top):
     out = []
     PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -162,7 +236,7 @@ def e3(r):
 @case("E4 floating icon clicked with the mouse, foreign window keeps the focus")
 def e4(r):
     r.start(); r.field(); r.clear(); r.mark(); r.click("app.overlay.win"); st = r.wait("app.state", "recording", 5, .1)
-    fg = K.foreground()[1]; A.play(speech("fox")); time.sleep(.3); time.sleep(.3); r.click("app.overlay.win"); r.wait_idle(); r.shot("e4")
+    fg = K.foreground()[1]; A.play(speech("fox")); time.sleep(.3); r.click("app.overlay.win"); r.wait_idle(); r.shot("e4")
     return st and fg == "FIELD" and said(r.text(), "fox") and not r.msgs(), brief([st, fg, r.text(), r.msgs()])
 
 
@@ -184,6 +258,15 @@ def promote(r):
     return ps("Get-ChildItem 'HKCU:\\Control Panel\\NotifyIconSettings' -EA SilentlyContinue | % { Set-ItemProperty $_.PSPath IsPromoted 1 -Type DWord; (Get-ItemProperty $_.PSPath).ExecutablePath }")
 
 
+def tray_choose(r, word, shot="tray"):
+    """Right click on the tray icon, then an entry of its menu, with the mouse.
+    The icon moves: Windows adds a microphone while one is in use."""
+    g = json.loads(r.c("g = app.tray._icon.geometry(); print(json.dumps([g.x(), g.y(), g.width(), g.height()]))"))
+    K.click(g[0] + g[2] / 2, g[1] + g[3] / 2, "right"); time.sleep(.8); r.shot(shot)
+    got = r.c(f"m = app.tray._menu; a = next(a for a in m.actions() if {word!r} in a.text() and a.isVisible()); g = m.actionGeometry(a).center(); p = m.mapToGlobal(g); print(json.dumps([m.isVisible(), p.x(), p.y()]))")
+    vis, ax, ay = json.loads(got); K.click(ax, ay); return vis
+
+
 @case("E6 tray icon: right click, Start and Stop from its menu")
 def e6(r):
     r.start(); time.sleep(2); note = promote(r); time.sleep(3)
@@ -191,11 +274,7 @@ def e6(r):
     geo = json.loads(r.c("g = app.tray._icon.geometry(); print(json.dumps([g.x(), g.y(), g.width(), g.height()]))")); r.shot("e6-tray")
     if geo[2] <= 0:
         return None, f"tray icon has no place on screen: {geo} {note}"
-    x, y = geo[0] + geo[2] / 2, geo[1] + geo[3] / 2
-    def choose(word):
-        K.click(x, y, "right"); time.sleep(.8); r.shot("e6-" + word)
-        got = r.c(f"m = app.tray._menu; a = next(a for a in m.actions() if {word!r} in a.text() and a.isVisible()); g = m.actionGeometry(a).center(); p = m.mapToGlobal(g); print(json.dumps([m.isVisible(), p.x(), p.y()]))")
-        vis, ax, ay = json.loads(got); K.click(ax, ay); return vis
+    choose = lambda word: tray_choose(r, word, "e6-" + word.replace(" ", "-"))
     v1 = choose("Start recording"); st = r.wait("app.state", "recording", 5, .1); fg1 = K.foreground(); A.play(speech("fox")); time.sleep(.3)
     v2 = choose("Stop"); r.wait_idle(); fg2 = K.foreground(); m = r.msgs()
     ok = st and (said(r.text(), "fox") or (r.text() == "" and any("clipboard" in x for x in m)))

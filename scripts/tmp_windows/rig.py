@@ -27,7 +27,7 @@ class Rig:
     def __init__(self, name, src=None, exe=None, port=53111, env=None):
         self.src = Path(src) if src else ROOT / "src"
         self.exe, self.port, self.env_extra = exe, port, env or {}
-        self.dir = OUT / name; self.dir.mkdir(parents=True, exist_ok=True)
+        self.dir = OUT / name.replace("M14", "Jürgen Müßig & Co M14"); self.dir.mkdir(parents=True, exist_ok=True)
         self.proc = self.fieldproc = None
         self.logpos = 0; self.t0 = 0.0
 
@@ -53,7 +53,10 @@ class Rig:
 
     def hist(self):
         p = self.confdir / "history.json"
-        return [e["text"] for e in json.loads(p.read_text(encoding="utf-8"))] if p.exists() else []
+        try:
+            return [e["text"] for e in json.loads(p.read_text(encoding="utf-8"))] if p.exists() else []
+        except PermissionError:
+            return ["(locked)"]
 
     def wipe(self):
         for d in ("appdata", "local"):
@@ -151,7 +154,7 @@ class Rig:
     def msgs(self):
         got = self.c(f"print(json.dumps([m for t, m in MSGS if t >= {self.t0}]))")
         try:
-            return json.loads(got)
+            return [m for m in json.loads(got) if not m.startswith("Loading Whisper model")]
         except ValueError:
             return [got]
 
@@ -268,10 +271,10 @@ def case(name, base=True, repeat=2):
 
 def run(lane, src_label, make):
     """Every case on its own: one PASS/FAIL line each, a failure is repeated."""
-    only = [x for x in os.environ.get("LTM_ONLY", "").split(",") if x]
+    only = os.environ.get("LTM_ONLY", "").split()
     results = []
     for name, fn, base, repeat in list(CASES):  # a case may import another lane
-        if only and not any(name.startswith(o) for o in only):
+        if only and name.split()[0] not in only:
             continue
         if src_label == "base" and not base:
             continue

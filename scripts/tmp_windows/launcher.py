@@ -61,6 +61,7 @@ PRELUDE = '''
 import time, json, os, sys
 W = QtWidgets; B = W.QPushButton
 def win(): return app._settings_window
+def wiz(): return next((w for w in Q.topLevelWidgets() if type(w).__name__ == "OnboardingWizard" and w.isVisible()), None)
 def later(f): QtCore.QTimer.singleShot(0, f)
 def ask(b): app._keep = b; later(lambda: b.click())
 def btn(w, text): return next(b for b in w.findChildren(B) if b.text().replace("&", "").startswith(text) and not b.isHidden())
