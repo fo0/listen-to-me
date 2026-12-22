@@ -9596,6 +9596,48 @@ def _single_instance_guard():
             first.release()  # unlock so the temp dir can be removed on Windows
 
 
+def _second_start_hands_over_the_foreground():
+    """A second start allows the running instance to come to the front, before
+    it asks it to (W3): Windows lets only the program the user has just started
+    do that, and the window stayed behind with a flashing taskbar button. Off
+    Windows, and where the call fails, the ping goes out all the same."""
+    import threading
+    import types
+
+    from listen_to_me import singleinstance
+
+    order: list = []
+    shown = threading.Event()
+
+    def allow(process):
+        order.append(process)
+        return 1
+
+    def on_activate():
+        order.append("shown")
+        shown.set()
+
+    def ping() -> list:
+        order.clear()
+        shown.clear()
+        assert singleinstance.notify_running_instance(port)
+        assert shown.wait(5.0), "the ping never reached the running instance"
+        return list(order)
+
+    holder = singleinstance.SingleInstance(0)
+    port = holder.start_server(on_activate)
+    assert port
+    try:
+        with _win32(user32=types.SimpleNamespace(AllowSetForegroundWindow=allow)):
+            assert ping() == [0xFFFFFFFF, "shown"], order
+        with _win32():  # no user32 to be had
+            assert ping() == ["shown"], order
+        if sys.platform != "win32":
+            assert ping() == ["shown"], order
+    finally:
+        holder.release()
+
+
 def _activation_port_is_exclusive():
     """A live activation listener owns its port alone — nobody can bind it a
     second time and start answering the "show yourself" pings in our place.
@@ -17740,6 +17782,36 @@ def _settings_window_reopens_as_it_was_left():
         finally:
             reopened.deleteLater()
         assert "settings_geometry" not in stub.cfg.data
+
+
+def _minimized_settings_come_back():
+    """Every way to the settings window brings back a minimized one (W3): the
+    tray's "Settings…", "Open history…" and a second start left it minimized,
+    with the keyboard focus on a window nobody saw. As it was before — a
+    maximized window does not come back smaller."""
+    import types
+
+    from PySide6.QtWidgets import QWidget
+
+    from listen_to_me.app import App
+
+    app = _ensure_qapp()
+    for maximized in (False, True):
+        window = QWidget()
+        host = types.SimpleNamespace(_settings_window=window, _wizard=None)
+        try:
+            (window.showMaximized if maximized else window.show)()
+            app.processEvents()
+            window.showMinimized()
+            app.processEvents()
+            assert window.isMinimized()
+            App._open_settings(host)
+            app.processEvents()
+            assert host._settings_window is window and window.isVisible()
+            assert not window.isMinimized() and window.isMaximized() is maximized, maximized
+        finally:
+            window.close()
+            window.deleteLater()
 
 
 def _settings_can_be_found_by_name():
@@ -27794,6 +27866,7 @@ _LIGHT_CHECKS = [
     ("updater caps the download size", _updater_caps_the_download_size),
     ("recorder counts dropped buffers", _recorder_counts_dropped_buffers),
     ("single-instance guard", _single_instance_guard),
+    ("second start hands over the foreground", _second_start_hands_over_the_foreground),
     ("activation port is exclusive", _activation_port_is_exclusive),
     ("activation socket failure degrades", _activation_socket_failure_degrades),
     ("activation handshake has a deadline", _activation_handshake_has_a_deadline),
@@ -27879,6 +27952,7 @@ _LIGHT_CHECKS = [
     ("tray names the hotkey", _tray_names_the_hotkey),
     ("tray notification click is forwarded", _tray_notification_click_is_forwarded),
     ("settings window reopens as it was left", _settings_window_reopens_as_it_was_left),
+    ("minimized settings come back", _minimized_settings_come_back),
     ("settings can be found by name", _settings_can_be_found_by_name),
     ("settings pages step with Ctrl+Tab", _settings_pages_step_with_ctrl_tab),
     ("settings search takes Ctrl+F", _settings_search_takes_ctrl_f),

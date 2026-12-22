@@ -38,6 +38,7 @@ _LOCK_FILENAME = "instance.lock"
 _ACTIVATE_TOKEN = b"LISTEN-TO-ME ACTIVATE\n"
 _PING_TIMEOUT = 2.0
 _ERROR_ALREADY_EXISTS = 183
+_ASFW_ANY = 0xFFFFFFFF
 
 
 def _set_address_reuse(server: socket.socket) -> None:
@@ -236,6 +237,7 @@ def notify_running_instance(port: int = PORT) -> bool:
     acknowledged the ping (best effort — the caller exits either way)."""
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=_PING_TIMEOUT) as conn:
+            _hand_over_foreground()  # before the ping: the answer to it is the window
             conn.settimeout(_PING_TIMEOUT)
             conn.sendall(_ACTIVATE_TOKEN)
             reply = b""
@@ -248,6 +250,31 @@ def notify_running_instance(port: int = PORT) -> bool:
     except OSError:
         log.debug("could not ping the running instance", exc_info=True)
         return False
+
+
+def _hand_over_foreground() -> None:
+    """Windows: let the running instance put its window in front.
+
+    Only the process the user has just started may do that, and that is this
+    one — without its leave the window stayed behind the others and its taskbar
+    button flashed (#534).
+
+    Granted to any process (ASFW_ANY), not to the running one's id: neither the
+    mutex nor the socket tells that id, and the parent process of the one-file
+    exe, which is the one that can be found by its name, is its bootloader and
+    owns no window. The leave ends with the user's next click or key press.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        allow = ctypes.WinDLL("user32", use_last_error=True).AllowSetForegroundWindow
+        allow.argtypes, allow.restype = (ctypes.c_uint32,), ctypes.c_int
+        if not allow(_ASFW_ANY):
+            log.debug("could not hand over the foreground (error %d)", ctypes.get_last_error())
+    except Exception:
+        log.debug("could not hand over the foreground", exc_info=True)
 
 
 def _acquire_mutex(name: str):

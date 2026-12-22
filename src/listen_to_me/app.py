@@ -3630,6 +3630,8 @@ class App:
             front.raise_()
             front.activateWindow()
             return
+        from PySide6.QtCore import Qt
+
         from .settings_ui import SettingsWindow
 
         window, self._settings_window = self._settings_window, None
@@ -3637,6 +3639,12 @@ class App:
             try:
                 if window.isVisible():
                     self._settings_window = window
+                    if window.isMinimized():
+                        # Not showNormal(): one minimized while maximized is
+                        # to come back maximized.
+                        window.setWindowState(
+                            window.windowState() & ~Qt.WindowState.WindowMinimized
+                        )
                     window.raise_()
                     window.activateWindow()
                     return
