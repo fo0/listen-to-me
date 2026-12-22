@@ -425,7 +425,8 @@ class MuteIntegrations:
         """Undo whatever ``on_recording_start`` did: release held keys and
         re-tap toggle keybinds. Safe to call when inactive.
 
-        Deferred exactly like the activation, and for the same reason: the
+        Returns immediately. The worker lets held keys go at once; only the
+        taps are deferred like the activation, and for the same reason: the
         recording hotkey that just stopped the take is still held, and a toggle
         keybind tapped through it would miss the target and leave it muted.
         """
