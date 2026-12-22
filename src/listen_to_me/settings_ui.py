@@ -573,6 +573,13 @@ class SettingsWindow(QDialog):
         # _reload_model_combo), so leaving that backend puts it back.
         self._model_swapped_from: str | None = None
         self._update_cancel_event: threading.Event | None = None
+        # A finished manual download, waiting for the take or test that still
+        # records (see _install_ready_update). A timer rather than App's state
+        # changes: the tests of this window are no App state.
+        self._ready_update: Path | None = None
+        self._update_wait_timer = QTimer(self)
+        self._update_wait_timer.setInterval(250)
+        self._update_wait_timer.timeout.connect(self._install_ready_update)
         # Model named when a download started — the label its progress reports
         # carry, so a combo changed mid-download doesn't relabel them.
         self._model_download_label = ""
@@ -5051,6 +5058,8 @@ class SettingsWindow(QDialog):
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
             self._report_progress(None, 0, 0)
+        # …and drops one that is downloaded and waits for a take to end.
+        self._drop_ready_update()
         # Same for a running assistant test: its worker would otherwise come
         # back to a status label on a closed page. Detaching costs nothing —
         # nothing was recorded, inserted or written.
@@ -5542,8 +5551,8 @@ class SettingsWindow(QDialog):
         self.update_cancel_button.setAutoDefault(False)
         self.update_cancel_button.setVisible(False)
         self.update_cancel_button.setToolTip(
-            "Stop the running download — nothing is installed, the partial "
-            "file is deleted."
+            "Stop the download — nothing is installed, the downloaded file is "
+            "deleted."
         )
         self.update_cancel_button.clicked.connect(self._cancel_update_download)
         pr.addWidget(self.update_cancel_button)
@@ -6240,6 +6249,11 @@ class SettingsWindow(QDialog):
         self._set_update_status(f"Verifying {self._update_download_label}…")
 
     def _cancel_update_download(self) -> None:
+        if self._ready_update is not None:
+            # No worker left to confirm it: the download is done and waiting.
+            self._drop_ready_update()
+            self._on_update_download_cancelled()
+            return
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
             self._report_progress(None, 0, 0)
@@ -6291,34 +6305,70 @@ class SettingsWindow(QDialog):
     def _on_update_downloaded(self, path: str) -> None:
         from pathlib import Path
 
-        from . import updater
-
+        self._ready_update = Path(path)
         if self._update_cancel_event is not None and self._update_cancel_event.is_set():
             # Cancel arrived between the worker's last check and this handler:
             # never swap the exe after the user said no.
-            try:
-                Path(path).unlink(missing_ok=True)
-            except OSError:
-                log.warning("could not remove cancelled update download %s", path)
+            self._drop_ready_update()
             self._on_update_download_cancelled()
             return
-        self._update_busy = False
-        self._update_downloading = False
         self._report_progress(None, 0, 0)  # the icon's download display is done
-        self.update_cancel_button.setVisible(False)
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(100)
+        self._install_ready_update()
+
+    def _install_ready_update(self) -> None:
+        """Swap the finished download in and quit — once nothing records.
+
+        The download runs beside dictation, so it can end in the middle of a
+        take, and quitting then drops the recording. Until the take is recorded
+        *and* transcribed (or a test of this window has let go of the
+        microphone) the file waits and the page says so. No quiet time on top,
+        unlike the automatic update (ADR-0014): this restart was asked for.
+
+        The check, the swap and the quit are one step on the main thread:
+        _app_busy drains the event queue first, so a hotkey press already made
+        counts as a take, and a posted "quit" would let one start behind the
+        check.
+        """
+        busy = self._app_busy()
+        if self._ready_update is None:
+            return  # cancelled, or the app quit, by an event drained just now
+        if busy or (self._diag_busy and self._diag_kind in ("tx", "mic")):
+            if not self._update_wait_timer.isActive():
+                self._update_wait_timer.start()
+                self._set_update_banner_headline(
+                    "Update ready — installs after this recording"
+                )
+                self._set_update_status(
+                    f"{self._update_download_label} is downloaded. "
+                    f"{APP_NAME} restarts as soon as the recording is transcribed."
+                )
+            return
+        self._update_wait_timer.stop()
+        path, self._ready_update = self._ready_update, None
+        from . import updater
 
         try:
-            updater.apply_update_windows(Path(path))
+            updater.apply_update_windows(path)
         except Exception as exc:  # surfaced in the UI
             log.exception("could not apply update")
             self._end_update_download(f"Could not apply update: {exc}", error=True)
             return
-        self._set_update_banner_headline("Restarting to install…")
-        self._set_update_status("Update downloaded — restarting…")
         # Quit so the detached swapper can replace the (now unlocked) exe.
-        self.app.post("quit")
+        self.app._quit()
+
+    def _drop_ready_update(self) -> None:
+        """Delete a finished download that will not be installed; a no-op
+        without one."""
+        self._update_wait_timer.stop()
+        path, self._ready_update = self._ready_update, None
+        if path is None:
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.warning("could not remove cancelled update download %s", path)
 
     def _end_update_download(self, status: str, *, error: bool = False) -> None:
         """Put the page back into its idle state after a download ended badly.
@@ -8309,13 +8359,20 @@ class SettingsWindow(QDialog):
         return True
 
     def _confirm_abort_update_download(self) -> bool:
-        """Ask before cancelling an active update download on window close."""
+        """Ask before cancelling an active update download — or a finished
+        one that waits for a take to end — on window close."""
         if self._force_close or not self._update_downloading:
             return True
+        question = (
+            "A download is still in progress. Cancel the download and close?"
+            if self._ready_update is None
+            else "The downloaded update installs after this recording. "
+            "Cancel the update and close?"
+        )
         confirm = QMessageBox.question(
             self,
             APP_NAME,
-            "A download is still in progress. Cancel the download and close?",
+            question,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

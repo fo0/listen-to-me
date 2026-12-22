@@ -8360,6 +8360,94 @@ def _auto_update_switches():
         updater.can_self_update, netutil.verify = saved
 
 
+def _manual_update_waits_for_a_running_take():
+    """A finished manual download never quits the app over a take.
+
+    The download runs beside dictation and used to swap and quit the moment it
+    ended: a recording that ran then was dropped in mid-sentence. While
+    anything records or transcribes — a hotkey press still in App's queue and
+    a recording test of the window included — the file waits, the page says
+    so, and neither the swap nor the quit has started. Cancel and closing the
+    window drop the file."""
+    import threading
+
+    from listen_to_me import updater
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    real_apply = updater.apply_update_windows
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        done: list = []
+        updater.apply_update_windows = lambda path: done.append(("swap", stub.state, path))
+        stub._quit = lambda: done.append(("quit", stub.state))
+        window = SettingsWindow(stub)
+        new_exe = Path(tmp) / "ListenToMe.update.exe"
+
+        def downloaded():
+            done.clear()
+            new_exe.write_bytes(b"new build")
+            window._update_busy = window._update_downloading = True
+            window._update_download_label = "v2099.1.1"
+            window._update_cancel_event = threading.Event()
+            window._on_update_downloaded(str(new_exe))
+
+        def waiting():
+            return (
+                not done
+                and new_exe.exists()
+                and window._update_wait_timer.isActive()
+                and not window.update_cancel_button.isHidden()
+                and window.update_banner_title.text()
+                == "Update ready — installs after this recording"
+            )
+
+        try:
+            window.update_cancel_button.setVisible(True)
+            # A press the poll timer has not delivered yet is a take already.
+            stub.queued_state = "recording"
+            downloaded()
+            assert waiting(), (done, window.update_banner_title.text())
+            for state in ("recording", "processing"):
+                stub.state = state
+                window._install_ready_update()
+                assert waiting(), (state, done)
+            stub.state = "idle"
+            for kind in ("tx", "mic"):  # this window's own recording tests
+                window._diag_busy, window._diag_kind = True, kind
+                window._install_ready_update()
+                assert waiting(), (kind, done)
+            window._diag_busy, window._diag_kind = False, None
+            window._install_ready_update()
+            assert done == [("swap", "idle", new_exe), ("quit", "idle")], done
+            assert not window._update_wait_timer.isActive()
+            # The quit closes the window: the file the swapper moves must stay.
+            window._cancel_diagnostics()
+            assert new_exe.exists()
+
+            # Nothing running: at once.
+            downloaded()
+            assert [step[0] for step in done] == ["swap", "quit"], done
+
+            # Cancel while it waits, then closing the window while it waits.
+            stub.state = "recording"
+            downloaded()
+            assert waiting()
+            window.update_cancel_button.click()
+            assert not done and not new_exe.exists() and not window._update_busy
+            assert "nothing was installed" in window.update_status.text()
+            window.update_cancel_button.setVisible(True)
+            downloaded()
+            assert waiting()
+            window._force_close = True  # force_close() on a window never shown
+            window.reject()
+            assert not done and not new_exe.exists(), "a closed window still installs"
+            assert not window._update_wait_timer.isActive()
+        finally:
+            updater.apply_update_windows = real_apply
+            _delete_now(app, window)
+
+
 def _updater_release_history_window():
     """The window the Updates page's release history shows (#314), Qt-free.
 
@@ -22738,6 +22826,7 @@ _LIGHT_CHECKS = [
     ("automatic update rules", _auto_update_rules),
     ("automatic update cycle", _auto_update_cycle),
     ("automatic update switches", _auto_update_switches),
+    ("manual update waits for a running take", _manual_update_waits_for_a_running_take),
     ("updater follows the insecure-SSL switch", _updater_follows_insecure_ssl_switch),
     ("insecure SSL switch", _insecure_ssl_switch),
     ("insecure SSL huggingface httpx API", _insecure_ssl_hub_httpx),

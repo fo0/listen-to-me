@@ -385,6 +385,11 @@ it, the Windows `.exe` build keeps itself current without a click:
   has been idle for two minutes: not recording, not transcribing or typing,
   no download running, no recording playing, and no settings window, setup
   wizard, message box or menu of the app open. Until then it waits.
+  An update you start yourself on the Updates page installs as soon as its
+  download is done, without that quiet time — but never over a take: while one
+  is recorded or transcribed the page says **Update ready — installs after this
+  recording** and the app restarts once the text is there. **Cancel download**
+  still stops it, and so does closing the settings window, which asks first.
 - **The restart.** The app closes, the new version replaces the program file
   (same path, so shortcuts and the autostart entry keep working) and comes
   back **in the tray without opening a window**, like a start with Windows. A
