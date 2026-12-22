@@ -1042,15 +1042,15 @@ def _stop_playback(app) -> None:
         log.exception("could not stop the playback")
 
 
-def _fallback_take_failed(app, exc: BaseException) -> None:
-    """Tell the VRAM fallback that a take failed — a fallback engine that
+def _fallback_take_failed(app, exc: BaseException, transcriber) -> None:
+    """Tell the VRAM fallback that a take failed on `transcriber` — one that
     cannot load hands back to the main engine (`EngineFallback.take_failed`).
     getattr: `App._process` runs on stubs that predate the fallback."""
     fallback = getattr(app, "engine_fallback", None)
     if fallback is None:
         return
     try:
-        fallback.take_failed(exc)
+        fallback.take_failed(exc, transcriber)
     except Exception:
         log.exception("could not hand the failed take to the engine fallback")
 
@@ -2323,6 +2323,9 @@ class App:
         # diagnosed from everything the microphone delivered, not from
         # whatever tail was left over — and it is what is kept for a retry.
         captured = audio
+        # The engine that transcribes this take, whatever a save swaps in
+        # while it runs — and so the one the checks below ask about.
+        transcriber = self.transcriber
         # This take's recording in the store, "pending" until one of the ways
         # out below settles it. Outside the try, so the failure path can
         # always read it; it never raises (and never costs the take).
@@ -2355,9 +2358,9 @@ class App:
                 # Once more by itself after a failure, for a fresh take
                 # ("transcription_auto_retry"); a manual retry runs once.
                 try:
-                    text = transcribe(self, audio, auto_retry=retry is None)
+                    text = transcribe(self, transcriber, audio, auto_retry=retry is None)
                 except Exception as exc:
-                    _fallback_take_failed(self, exc)
+                    _fallback_take_failed(self, exc, transcriber)
                     raise
             full_text = f"{prefix} {text}" if prefix and text else (prefix or text)
             if not full_text:
@@ -2429,13 +2432,17 @@ class App:
                 # pasted. Skipped after live typing like the filter above, and
                 # only the Whisper backends read the prompt they could echo.
                 seconds = len(audio) / SAMPLE_RATE
-                whisper = self.cfg["backend"] in ("faster-whisper", "openvino")
+                # Asked of the engine that ran, not of the config, which names
+                # the main engine also while the VRAM fallback transcribes
+                # (#534). getattr: `_process` runs on stubs without the name.
+                backend = getattr(transcriber, "backend", self.cfg["backend"])
+                whisper = backend in ("faster-whisper", "openvino")
                 prompt = self.cfg["initial_prompt"] if whisper else ""
                 # What the decode actually read, where the backend says: the
                 # OpenVINO one gives a take under 3 s of (trimmed) audio no
                 # prompt at all, and a prompt nobody gave cannot be echoed —
                 # "Kubernetes, Docker, Helm." is then just those three words.
-                prompt = getattr(self.transcriber, "last_prompt", prompt)
+                prompt = getattr(transcriber, "last_prompt", prompt)
                 # The length rule only for the microphone: nobody speaks 30
                 # characters a second, but a recording played at 2× does. The
                 # loop and echo rules hold for both sources.

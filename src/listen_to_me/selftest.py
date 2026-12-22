@@ -4575,6 +4575,62 @@ def _implausible_take_inserts_nothing():
         assistant_module.refine = real_refine
 
 
+def _echo_check_asks_the_engine_that_ran():
+    """The prompt-echo check goes by the engine that transcribed the take, not
+    by the configured main engine (#534): while the VRAM fallback runs, a
+    dictation of vocabulary words was dropped as an echo of a prompt Parakeet
+    never reads, and a real echo from a Whisper fallback was inserted. The
+    engine is the take's own, also for a retried recording and when a save
+    swaps `App.transcriber` while the take runs."""
+    import types
+
+    from listen_to_me import app as app_module
+    from listen_to_me.app import App
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.config import Config
+
+    words = "Kubernetes, Docker, Helm."
+
+    def take(cfg, backend, swapped_to=None, retry=None):
+        """What became of `words` said to an engine of the kind `backend`:
+        "inserted", "refused" — or the same of a retried recording."""
+        done: list[str] = []
+        stub = types.SimpleNamespace(cfg=cfg, post=lambda *a: None, progress=lambda *a: None)
+        stub.notify = lambda message, force=False: done.append("refused") if force else None
+        stub._beep = lambda cue: None
+        stub._insert_transcript = lambda text: done.append("inserted")
+
+        def transcribe(audio, notify=None, progress=None):
+            if swapped_to is not None:
+                stub.transcriber = types.SimpleNamespace(backend=swapped_to)
+            return words
+
+        stub.transcriber = types.SimpleNamespace(
+            backend=backend, ensure_loaded=lambda **kw: None, transcribe=transcribe
+        )
+        real = app_module.finish_retry, app_module.implausible_retry
+        app_module.finish_retry = lambda *a: done.append("inserted")
+        app_module.implausible_retry = lambda *a: done.append("refused")
+        try:
+            App._process(stub, [0.0] * (2 * SAMPLE_RATE), None, SOURCE_MIC, retry=retry)
+        finally:
+            app_module.finish_retry, app_module.implausible_retry = real
+        return done
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Config(path=Path(tmp) / "config.json")
+        cfg["initial_prompt"] = words
+        cfg["history_enabled"] = False
+        for retry in (None, {"id": "kept"}):
+            cfg["backend"] = "faster-whisper"
+            assert take(cfg, "parakeet", retry=retry) == ["inserted"], retry
+            assert take(cfg, "faster-whisper", "parakeet", retry=retry) == ["refused"], retry
+            cfg["backend"] = "parakeet"
+            assert take(cfg, "faster-whisper", retry=retry) == ["refused"], retry
+            assert take(cfg, "parakeet", "faster-whisper", retry=retry) == ["inserted"], retry
+
+
 def _assistant_failure_is_actionable():
     """A failing assistant interrupts a real dictation, so its notification has
     to say what to do — not print the `requests` transport chain. The app's own
@@ -25500,6 +25556,7 @@ _LIGHT_CHECKS = [
     ("filler phrases report what was skipped", _filler_phrases_report_what_was_skipped),
     ("filler take inserts nothing", _filler_take_inserts_nothing),
     ("implausible take inserts nothing", _implausible_take_inserts_nothing),
+    ("echo check asks the engine that ran", _echo_check_asks_the_engine_that_ran),
     ("withheld transcript is not inserted", _withheld_transcript_is_not_inserted),
     ("failed take is kept and retried", _failed_take_is_kept_and_retried),
     ("notifications lead to the place they name", _notifications_lead_to_the_place_they_name),

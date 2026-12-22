@@ -287,13 +287,15 @@ class EngineFallback:
         # The new engine is not loaded here: its model loads when the next
         # recording starts, like any model — a switch only frees memory.
 
-    def take_failed(self, exc: BaseException) -> None:
-        """A take failed on `app.transcriber` — any thread. A fallback engine
+    def take_failed(self, exc: BaseException, transcriber=None) -> None:
+        """A take failed on `transcriber` (default: the active one, which a
+        save may have replaced meanwhile) — any thread. A fallback engine
         whose model did not load fails every take for as long as the card
         stays full, so the app goes back to the main engine, says so once and
         leaves the fallback engine off until it is changed in Settings. A
         model that loaded and then failed one take is no reason to."""
-        if not self._active or self.app.transcriber is not self.fallback:
+        transcriber = self.app.transcriber if transcriber is None else transcriber
+        if not self._active or transcriber is not self.fallback:
             return
         if _is_loaded(self.fallback):
             return

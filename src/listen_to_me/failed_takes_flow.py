@@ -170,9 +170,11 @@ def note_stored(app, take: KeptTake, stored: bool) -> None:
     app.unstored_since = time.time() if take.time is None else take.time
 
 
-def transcribe(app, audio, *, auto_retry: bool) -> str:
+def transcribe(app, transcriber, audio, *, auto_retry: bool) -> str:
     """Load the model and transcribe `audio` — and, with `auto_retry` and the
     "transcription_auto_retry" setting on, once more after a failure (#506).
+    `transcriber` is the engine the take started on: a save can replace
+    `app.transcriber` while it runs.
 
     Between the two attempts the model is unloaded, so the second one starts
     from a fresh load: a session that went bad is what one more attempt can
@@ -189,8 +191,8 @@ def transcribe(app, audio, *, auto_retry: bool) -> str:
     """
 
     def attempt() -> str:
-        app.transcriber.ensure_loaded(notify=app.notify, progress=app.progress)
-        return app.transcriber.transcribe(audio, notify=app.notify, progress=app.progress)
+        transcriber.ensure_loaded(notify=app.notify, progress=app.progress)
+        return transcriber.transcribe(audio, notify=app.notify, progress=app.progress)
 
     try:
         return attempt()
@@ -203,7 +205,7 @@ def transcribe(app, audio, *, auto_retry: bool) -> str:
             raise
         log.warning("transcription failed (%s) — trying once more", _error_of(exc), exc_info=True)
     try:
-        unload = getattr(app.transcriber, "unload", None)
+        unload = getattr(transcriber, "unload", None)
         if unload is not None:
             log.info("model before the second attempt: %s", unload())
     except Exception:
