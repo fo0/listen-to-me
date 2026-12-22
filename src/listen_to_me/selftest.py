@@ -583,6 +583,7 @@ def _unreadable_config_deletes_and_unregisters_nothing():
             # reads what stands in it as the user's settings.
             app.cfg["overlay"]["enabled"] = False
             assert app.cfg.save() is True and app.cfg.load_failed is False
+            assert app.cfg["auto_update"] is False, "the default swaps the exe without a click"
             app.apply_settings()
             untouched(261, "after an unrelated save")
             app = start()

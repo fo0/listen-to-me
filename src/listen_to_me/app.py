@@ -1122,10 +1122,12 @@ def _keep_everything_stored(cfg) -> None:
     from then on whatever stands in it is the user's setting, which Settings
     shows and the next start acts on. The history stays on for the same
     reason: a transcript stored by mistake can be deleted, one not stored is
-    gone."""
+    gone. Automatic updates go off, because "on" is only the default and the
+    file may say otherwise (`autoupdate.checks_enabled`)."""
     cfg["history_max"] = 5000  # the most Settings offers
     cfg["history_days"] = 0  # no age limit
     cfg["recording_retention_days"] = MAX_RETENTION_DAYS
+    cfg["auto_update"] = False
     try:
         cfg["autostart"] = autostart.stored_command() is not None
     except Exception:
@@ -1357,7 +1359,7 @@ class App:
         self.qapp = None
         self.overlay = None
         self._settings_window = None
-        self._wizard = None  # the setup wizard while it is open
+        self._wizard = None  # the setup wizard while it is open (_run_onboarding)
         # Size, position and maximized state of the last settings window that
         # was closed (QWidget.saveGeometry), so the next one opens the same
         # way. Session only — see SettingsWindow.done.
@@ -1443,8 +1445,6 @@ class App:
         # True while a factory reset is running its (modal, nested) wizard —
         # see _factory_reset.
         self._resetting = False
-        # The setup wizard while it is open (see _run_onboarding).
-        self._wizard = None
         # True while a download is showing on the icon/tray (see _set_progress).
         self._progress_active = False
         # Latest update check result — populated on the main thread via

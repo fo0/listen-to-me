@@ -153,10 +153,10 @@ When `config.json` cannot be read at start (locked by a virus scanner at logon,
 or damaged), the app runs on the defaults except for those that would delete
 something: **Transcripts to keep** is at its maximum with no age limit,
 recordings are kept for 7 days, and **Start with the system** follows the entry
-that is registered. Settings shows these values, and saving anything stores
-them, so they stay until you change them. New transcripts are stored even if you
-had switched the history off — the app cannot know, and one too many can be
-deleted.
+that is registered. **Install updates automatically** is off, in case you had
+switched it off. Settings shows these values, and saving anything stores them,
+so they stay until you change them. New transcripts are stored even if you had
+switched the history off — the app cannot know, and one too many can be deleted.
 
 One thing lives elsewhere on purpose: while the history is on, the audio of
 every take (`.wav`) and its status and error (`.json`) are kept for the days set
