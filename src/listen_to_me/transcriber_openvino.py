@@ -38,7 +38,7 @@ from .openvino_models import (
 )
 from .prompt_window import PROMPT_TOKEN_BUDGET, estimate_prompt_tokens, prompt_tail
 from .silence_trim import trim_silence
-from .transcriber import _PREVIEW_WINDOW_SECONDS, unload_model
+from .transcriber import _PREVIEW_WINDOW_SECONDS, cpu_notice_words, unload_model
 
 log = logging.getLogger(__name__)
 
@@ -292,11 +292,7 @@ class OpenVinoTranscriber:
         self._pipe = None
         self._key = None
         if notify is not None:
-            now, field = "switched to CPU", "Intel device"
-            if getattr(self.cfg, "is_fallback", False):
-                # Not handed back to the main engine, whose memory is what the
-                # switch freed: the CPU keeps the dictation going.
-                now, field = "the fallback engine runs on the CPU", "Fallback device"
+            now, field = cpu_notice_words(self.cfg, "Intel device")
             notify(
                 f"Intel {device} acceleration unavailable — {now} for "
                 "this session. Check your Intel GPU/NPU driver, or set "

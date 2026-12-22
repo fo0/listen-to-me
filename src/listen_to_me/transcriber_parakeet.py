@@ -38,7 +38,7 @@ from .parakeet_models import (
     model_path,
     parakeet_model,
 )
-from .transcriber import _PREVIEW_WINDOW_SECONDS, unload_model
+from .transcriber import _PREVIEW_WINDOW_SECONDS, cpu_notice_words, unload_model
 
 log = logging.getLogger(__name__)
 
@@ -246,10 +246,11 @@ class ParakeetTranscriber:
             # forever is exactly the failure mode this app must not have.
             log.warning("CUDA requested, but this onnxruntime build offers no CUDA provider")
             if notify is not None:
+                field = cpu_notice_words(self.cfg)[1]
                 notify(
-                    "Device = CUDA is set, but the installed onnxruntime has "
+                    f"{field} = CUDA is set, but the installed onnxruntime has "
                     "no CUDA support — Parakeet runs on the CPU. Install "
-                    "onnxruntime-gpu, or set Device = CPU in Settings → "
+                    f"onnxruntime-gpu, or set {field} = CPU in Settings → "
                     "Engine.",
                     True,  # force: important even when notifications are off
                 )
@@ -287,10 +288,11 @@ class ParakeetTranscriber:
                 exc,
             )
             if notify is not None:
+                now, field = cpu_notice_words(self.cfg)
                 notify(
-                    "GPU acceleration unavailable for Parakeet — switched to "
-                    "CPU for this session. Check the NVIDIA driver/CUDA "
-                    "libraries, or set Device = CPU in Settings → Engine.",
+                    f"GPU acceleration unavailable for Parakeet — {now} "
+                    "for this session. Check the NVIDIA driver/CUDA "
+                    f"libraries, or set {field} = CPU in Settings → Engine.",
                     True,  # force: important even when notifications are off
                 )
             providers = ["CPUExecutionProvider"]
@@ -348,10 +350,11 @@ class ParakeetTranscriber:
             self._model = None
             self._key = None
             if notify is not None:
+                now, field = cpu_notice_words(self.cfg)
                 notify(
-                    "GPU acceleration unavailable for Parakeet — switched to "
-                    "CPU for this session. Check the NVIDIA driver/CUDA "
-                    "libraries, or set Device = CPU in Settings → Engine.",
+                    f"GPU acceleration unavailable for Parakeet — {now} "
+                    "for this session. Check the NVIDIA driver/CUDA "
+                    f"libraries, or set {field} = CPU in Settings → Engine.",
                     True,  # force: important even when notifications are off
                 )
             self._ensure_loaded_locked(None)

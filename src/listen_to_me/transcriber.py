@@ -222,6 +222,16 @@ def unload_model(backend, logger, model_attr: str, *cleared: str) -> str:
     return "unloaded"
 
 
+def cpu_notice_words(cfg, field: str = "Device") -> tuple[str, str]:
+    """(what happened, the setting to change) for a backend's notice that its
+    device failed and the CPU took over. The VRAM fallback engine is not handed
+    back to the main one, whose memory is what the switch freed, and its device
+    is a field of its own on the Engine page (`FallbackConfig`, #534)."""
+    if getattr(cfg, "is_fallback", False):
+        return "the fallback engine runs on the CPU", "Fallback device"
+    return "switched to CPU", field
+
+
 def create_transcriber(cfg):
     """Build the transcription backend selected by cfg["backend"].
 
@@ -436,10 +446,11 @@ class Transcriber:
         self._key = None
         self._runtime = None
         if notify is not None:
+            now, field = cpu_notice_words(self.cfg)
             notify(
-                "GPU acceleration unavailable — switched to CPU for this "
+                f"GPU acceleration unavailable — {now} for this "
                 "session. Open the tray menu → Help to enable your GPU, or set "
-                "Device = CPU in Settings → Engine.",
+                f"{field} = CPU in Settings → Engine.",
                 True,  # force: important even when notifications are off
             )
         return True

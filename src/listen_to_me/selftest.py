@@ -25831,6 +25831,83 @@ def _running_engine_is_named():
             window.force_close()
 
 
+def _cpu_notices_name_the_fallbacks_own_field():
+    """Every backend's notice that its device failed names "Fallback device"
+    and the fallback engine when it is the fallback that moved to the CPU, and
+    the main engine's own field otherwise (#534). The card offers no GPU to
+    faster-whisper and Parakeet, but a hand-written `cuda` or `auto` gets
+    there. Parakeet has three such notices: no CUDA provider in the installed
+    onnxruntime, a session that cannot be created, and a failing inference."""
+    import types
+
+    from listen_to_me import transcriber_parakeet as pk
+    from listen_to_me.config import Config
+    from listen_to_me.engine_fallback import FallbackConfig
+    from listen_to_me.transcriber import create_transcriber
+
+    said: list[str] = []
+
+    def notify(message, force=False):
+        if force:
+            said.append(message)
+
+    def load_model(name, path, quantization=None, providers=()):
+        if len(providers) > 1:
+            raise RuntimeError("the session cannot be created")
+        return object()
+
+    def parakeet_notices(cfg):
+        gpu, cpu = "CUDAExecutionProvider", "CPUExecutionProvider"
+        for offered in ([cpu], [gpu, cpu]):
+            pk._resolve_providers = lambda device, offered=offered: offered
+            create_transcriber(cfg).ensure_loaded(notify=notify)
+        engine = create_transcriber(cfg)
+        engine._providers = [gpu, cpu]
+        assert engine._recover_on_cpu(RuntimeError("device lost"), notify)
+
+    def whisper_notices(cfg):
+        failed = RuntimeError("cublas64_12.dll is not found")
+        assert create_transcriber(cfg)._maybe_force_cpu("cuda", failed, notify)
+
+    fakes = {
+        "_model_is_cached": lambda *a: True,
+        "fetch_files": lambda *a, **kw: "folder",
+        "_preload_cuda_dlls": lambda: None,
+        "_resolve_providers": None,
+    }
+    real = {name: getattr(pk, name) for name in fakes}
+    real_module = sys.modules.get("onnx_asr")
+    sys.modules["onnx_asr"] = types.SimpleNamespace(load_model=load_model)
+    try:
+        for name, fake in fakes.items():
+            setattr(pk, name, fake)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(path=Path(tmp) / "config.json")
+            for backend, notices, count in (
+                ("faster-whisper", whisper_notices, 1),
+                ("parakeet", parakeet_notices, 3),
+            ):
+                cfg.data.update(backend=backend, device="cuda")
+                cfg["vram_fallback"].update(backend=backend, device="cuda")
+                for view, field in ((cfg, "Device"), (FallbackConfig(cfg), "Fallback device")):
+                    del said[:]
+                    notices(view)
+                    assert len(said) == count, (backend, said)
+                    for text in said:
+                        assert f"set {field} = CPU in Settings → Engine" in text, text
+                    now = "the fallback engine runs on the CPU"
+                    if view is cfg:
+                        now = "switched to CPU"
+                    assert f" — {now} for this session." in said[-1], said
+    finally:
+        for name, original in real.items():
+            setattr(pk, name, original)
+        if real_module is None:
+            sys.modules.pop("onnx_asr", None)
+        else:
+            sys.modules["onnx_asr"] = real_module
+
+
 def _home_names_no_precision_the_cpu_cannot_run():
     """Home leaves a GPU-only precision out while the engine is on the CPU,
     by setting or after a CUDA failure (#534): the CPU runs its automatic
@@ -26291,6 +26368,7 @@ _LIGHT_CHECKS = [
     ("VRAM switch does not flip-flop", _vram_switch_does_not_flip_flop),
     ("engine fallback swaps the transcriber", _engine_fallback_swaps_the_transcriber),
     ("engine fallback: the running engine is named", _running_engine_is_named),
+    ("CPU notices name the fallback's own field", _cpu_notices_name_the_fallbacks_own_field),
     ("Home names no precision the CPU cannot run", _home_names_no_precision_the_cpu_cannot_run),
     (
         "engine fallback: a device that fails runs on the CPU",
