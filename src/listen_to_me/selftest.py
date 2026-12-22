@@ -5826,9 +5826,18 @@ def _quit_asks_while_a_take_would_be_lost():
     """Quit from the tray or the floating icon asks first while a take is
     recording or transcribing, quits straight away when idle, re-reads the
     state after the question, ignores a second Quit while the question is
-    open, and both menus post the asking event — never the bare "quit" the
-    updater's restart uses. The box itself is stubbed (`_confirm_quit`): a
-    modal question would hang this run."""
+    open, and both menus post the asking event — never the bare "quit", which
+    asks nothing. The box itself is stubbed (`_confirm_quit`): a modal question
+    would hang this run.
+
+    While it is open the event queue drains: inside the poll timer's own slot
+    Qt would not fire that timer again, and the hotkey press that stops the
+    take in question sat there until the box was answered."""
+    import queue
+    import time
+
+    from PySide6.QtCore import QEventLoop, QTimer
+
     from listen_to_me import tray as tray_module
     from listen_to_me.app import (
         STATE_IDLE,
@@ -5917,7 +5926,45 @@ def _quit_asks_while_a_take_would_be_lost():
     shutting_down._request_quit()
     assert not shutting_down.asked and shutting_down.quits == 0
 
-    _ensure_qapp()
+    qt = _ensure_qapp()
+
+    class _Polled(_App):
+        _poll = App._poll
+        overlay = None
+        _check_length_warning = _check_silent_microphone = lambda self: None
+        _check_silence_auto_stop = _tick_recording_clock = lambda self: None
+
+        def __init__(self):
+            super().__init__(STATE_RECORDING)
+            self.events: queue.Queue = queue.Queue()
+            self.events.put(("quit_request", None))
+
+        def _handle(self, kind, payload):
+            if kind == "stops the take":
+                self.state = STATE_IDLE
+            else:
+                App._handle(self, kind, payload)
+
+        def _confirm_quit(self, question):
+            self.asked.append(question)
+            self.events.put(("stops the take", None))
+            loop = QEventLoop()  # what the box runs
+            QTimer.singleShot(300, loop.quit)
+            loop.exec()
+            self.state_behind_the_box = self.state
+            return False
+
+    polled = _Polled()
+    timer = QTimer()
+    timer.timeout.connect(polled._poll)
+    timer.start(5)
+    deadline = time.monotonic() + 5
+    while not hasattr(polled, "state_behind_the_box") and time.monotonic() < deadline:
+        qt.processEvents()
+    timer.stop()
+    assert polled.state_behind_the_box == STATE_IDLE, "the queue stood still behind the box"
+    assert len(polled.asked) == 1 and polled.quits == 0
+
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
         tray = tray_module.Tray(stub)

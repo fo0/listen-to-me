@@ -1863,7 +1863,12 @@ class App:
         elif kind == "factory_reset":
             self._factory_reset()
         elif kind == "quit_request":
-            self._request_quit()
+            from PySide6.QtCore import QTimer
+
+            # From its own timer, for the reason _factory_reset gives: the
+            # question inside this slot would keep the queue from draining, and
+            # with it the hotkey press that ends the take it asks about.
+            QTimer.singleShot(0, self._request_quit)
         elif kind == "quit":
             self._quit()
 
@@ -3774,12 +3779,13 @@ class App:
         """Quit chosen in the tray or floating-icon menu: ask first while a take
         would be lost (`quit_question`), quit straight away otherwise.
 
-        Only the menus come through here. The updater's restart posts "quit"
+        Only the menus come through here. The updater's restart calls `_quit`
         directly and must never stall on a question nobody may be there to
         answer. The box runs a nested event loop, during which the queue keeps
-        draining: a second Quit click is dropped instead of stacking a second
-        box, and a shutdown that began meanwhile (the updater) is not run a
-        second time.
+        draining (`_handle` starts this outside the poll timer's slot): the
+        take can be stopped and finishes behind it, a second Quit click is
+        dropped instead of stacking a second box, and a shutdown that began
+        meanwhile (the updater) is not run a second time.
         """
         if self._quitting or self._quit_asking:
             return
