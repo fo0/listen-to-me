@@ -11023,14 +11023,14 @@ def _manual_update_waits_for_a_running_take():
             window._update_cancel_event = threading.Event()
             window._on_update_downloaded(str(new_exe))
 
-        def waiting():
+        def waiting(until="the recording is transcribed"):
             return (
                 not done
                 and new_exe.exists()
                 and window._update_wait_timer.isActive()
                 and not window.update_cancel_button.isHidden()
-                and window.update_banner_title.text()
-                == "Update ready — installs after this recording"
+                and window.update_banner_title.text() == f"Update ready — installs once {until}"
+                and f"as soon as {until}." in window.update_status.text()
             )
 
         try:
@@ -11052,7 +11052,7 @@ def _manual_update_waits_for_a_running_take():
             # use until the files are complete.
             window._diag_kind = "model"
             window._install_ready_update()
-            assert not done and "as soon as the model is loaded" in window.update_status.text()
+            assert waiting("the model is loaded"), (done, window.update_status.text())
             window._diag_busy, window._diag_kind = False, None
 
             # Edits made while it waits are named, and no longer once applied.
@@ -11077,7 +11077,7 @@ def _manual_update_waits_for_a_running_take():
                     try:
                         stub.state = "idle"
                         window._install_ready_update()  # what the timer does
-                        assert waiting(), ("overtook the question", done)
+                        assert waiting("the open dialog is closed"), ("overtook it", done)
                     finally:
                         box.done(0)
                         box.deleteLater()
@@ -11089,7 +11089,7 @@ def _manual_update_waits_for_a_running_take():
             finally:
                 settings_ui.QMessageBox = QMessageBox
             assert len(asked) == 1 and "Cancel the update" in asked[0], asked
-            assert waiting(), "No on the question dropped the update"
+            assert waiting("the open dialog is closed"), "No on the question dropped the update"
             window._install_ready_update()
             assert done == [("swap", "idle", new_exe), ("quit", "idle")], done
             assert not window._update_wait_timer.isActive()

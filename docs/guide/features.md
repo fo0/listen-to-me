@@ -405,11 +405,12 @@ it, the Windows `.exe` build keeps itself current without a click:
   wizard, message box or menu of the app open. Until then it waits.
   An update you start yourself on the Updates page installs as soon as its
   download is done, without that quiet time — but never over a take: while one
-  is recorded or transcribed the page says **Update ready — installs after this
-  recording** and the app restarts once the text is there. Settings you changed
-  meanwhile and did not apply are lost then; the page says so. **Cancel
-  download** still stops the update, and so does closing the settings window,
-  which asks first.
+  is recorded or transcribed the page says **Update ready — installs once the
+  recording is transcribed** and the app restarts when the text is there. The
+  same goes for a test or model download in Settings and for an open question.
+  Settings you changed meanwhile and did not apply are lost then; the page says
+  so. **Cancel download** still stops the update, and so does closing the
+  settings window, which asks first.
 - **The restart.** The app closes, the new version replaces the program file
   (same path, so shortcuts and the autostart entry keep working) and comes
   back **in the tray without opening a window**, like a start with Windows. A

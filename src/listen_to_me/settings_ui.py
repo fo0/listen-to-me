@@ -6523,12 +6523,18 @@ class SettingsWindow(QDialog):
         busy = self._app_busy()
         if self._ready_update is None:
             return  # cancelled, or the app quit, by an event drained just now
-        if busy or self._diag_busy or QApplication.activeModalWidget() is not None:
-            loading = not busy and self._diag_busy and self._diag_kind == "model"
+        waits_until = ""
+        if busy or (self._diag_busy and self._diag_kind != "model"):
+            waits_until = "the recording is transcribed"
+        elif self._diag_busy:
+            waits_until = "the model is loaded"
+        elif QApplication.activeModalWidget() is not None:
+            waits_until = "the open dialog is closed"
+        if waits_until:
             self._update_wait_timer.start()
             status = (
-                f"{self._update_download_label} is downloaded. {APP_NAME} restarts as soon as "
-                f"the {'model is loaded' if loading else 'recording is transcribed'}."
+                f"{self._update_download_label} is downloaded. "
+                f"{APP_NAME} restarts as soon as {waits_until}."
             )
             # Asked about before the download, but edited since: the restart
             # closes the window without a question.
@@ -6538,11 +6544,7 @@ class SettingsWindow(QDialog):
             # again and again.
             if self.update_status.text() != status:
                 self._set_update_status(status)
-                self._set_update_banner_headline(
-                    "Update ready — installs once the model is loaded"
-                    if loading
-                    else "Update ready — installs after this recording"
-                )
+                self._set_update_banner_headline(f"Update ready — installs once {waits_until}")
             return
         self._update_wait_timer.stop()
         path, self._ready_update = self._ready_update, None
@@ -8718,13 +8720,13 @@ class SettingsWindow(QDialog):
 
     def _confirm_abort_update_download(self) -> bool:
         """Ask before cancelling an active update download — or a finished
-        one that waits for a take to end — on window close."""
+        one that still waits — on window close."""
         if self._force_close or not self._update_downloading:
             return True
         question = (
             "A download is still in progress. Cancel the download and close?"
             if self._ready_update is None
-            else "The downloaded update installs after this recording. "
+            else "The downloaded update is about to be installed. "
             "Cancel the update and close?"
         )
         confirm = QMessageBox.question(
