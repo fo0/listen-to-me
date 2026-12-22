@@ -643,12 +643,14 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 ### Fixed
 
 - **Installing an update no longer cuts off a recording.** A finished manual
-  download waits until the take is transcribed, says so on the Updates page and
-  can still be cancelled. (#534)
+  download waits until the take is transcribed, or until a test or model
+  download in Settings is over, says so on the Updates page and can still be
+  cancelled. (#534)
 - **An unreadable settings file costs no data.** The app removed the autostart
   entry, purged recordings and trimmed the history by the default values; now
-  all of them stay, also after the next change you save. A `config.json` saved
-  with a byte order mark is read normally. (#534)
+  all of them stay, also after the next change you save. Automatic updates are
+  off then, in case the file said so. A `config.json` saved with a byte order
+  mark is read normally. (#534)
 - **Audio devices that come and go are noticed while the app runs.** An
   unplugged microphone no longer makes every recording fail: the system default
   records until it is back, then the picked one is used again, and **Refresh**
