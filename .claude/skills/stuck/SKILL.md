@@ -49,15 +49,15 @@ If you can't articulate the attempts as distinct approaches → that itself is t
 
 ### 3. Diagnose Loop Type
 
-| Pattern                                              | Likely cause                                                         | Action                                   |
-| ---------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------- |
-| Same fix re-applied because the Qt smoke still fails | Import order / cross-thread / lazy-import regression                 | Re-read the threading model in CLAUDE.md |
-| Import / module-not-found that "should work"         | A heavy import got hoisted to module scope                           | Move it back inside the function         |
-| CUDA / GPU error surviving every attempt             | Wrong fallback path, or a transient OOM misread as "GPU unavailable" | Re-read `transcriber.py` fallback logic  |
-| Qt error only offscreen / only in CI                 | Widget touched off the main thread                                   | Route through `App.post`                 |
-| Check flake (passes/fails non-deterministically)     | Race / shared state / timing                                         | Treat as flake → BACKLOG.md              |
-| Network / external-API error                         | Unmocked external dep                                                | Apply zero-cost rule — mock              |
-| CI infra (apt install / timeout / OOM)               | NOT a code defect                                                    | Surface to CI skill, do not "fix" code   |
+| Pattern                                              | Likely cause                                                         | Action                                                   |
+| ---------------------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------- |
+| Same fix re-applied because the Qt smoke still fails | Import order / cross-thread / lazy-import regression                 | Re-read `agent_docs/key-patterns.md` → _Threading model_ |
+| Import / module-not-found that "should work"         | A heavy import got hoisted to module scope                           | Move it back inside the function                         |
+| CUDA / GPU error surviving every attempt             | Wrong fallback path, or a transient OOM misread as "GPU unavailable" | Re-read `transcriber.py` fallback logic                  |
+| Qt error only offscreen / only in CI                 | Widget touched off the main thread                                   | Route through `App.post`                                 |
+| Check flake (passes/fails non-deterministically)     | Race / shared state / timing                                         | Treat as flake → BACKLOG.md                              |
+| Network / external-API error                         | Unmocked external dep                                                | Apply zero-cost rule — mock                              |
+| CI infra (apt install / timeout / OOM)               | NOT a code defect                                                    | Surface to CI skill, do not "fix" code                   |
 
 ### 4. Surface to User
 

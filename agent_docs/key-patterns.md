@@ -1,6 +1,6 @@
 # Key Patterns — full reference
 
-Offloaded from `CLAUDE.md` (context budget). CLAUDE.md keeps the top-5 index; everything below is the complete set, including the per-module roles.
+Offloaded from `CLAUDE.md` (context budget). CLAUDE.md keeps an index of three; everything below is the complete set, including the per-module roles.
 
 All modules referenced here live in `src/listen_to_me/`. The app is a **flat single package** — there are no sub-packages. Find files via glob/grep.
 
