@@ -47,7 +47,9 @@ target app reads the same keyboard you are still holding. In **hold** mode the
 start tap has to go out _while_ you hold the hotkey, so a toggle target whose
 keybind shares a key with the hotkey or uses a modifier is skipped for that
 take and you are told so (pick a plain function key as the hotkey, or switch the
-target to hold mode). Add as many apps as you like; the master
+target to hold mode). A **hold** target with a modifier in its keybind rules out
+live typing: text typed under a held `Ctrl` would be a shortcut. Settings names
+the app and refuses the pair. Add as many apps as you like; the master
 switch turns the whole feature off without losing your entries. Two apps that
 share a keybind (Discord and Teams both default to `Ctrl+Shift+M`) are sent it
 **once** — one press reaches both, and sending it twice would toggle each of

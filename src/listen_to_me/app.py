@@ -91,7 +91,7 @@ from .hallucination import implausible_reason
 from .history import TranscriptHistory, start_prune
 from .hotkeys import Hotkeys
 from .injector import Injector, ModifierHeldError, sanitize_typed_text
-from .integrations import MuteIntegrations
+from .integrations import MuteIntegrations, modifier_hold_target
 from .livetype import LiveTyper
 from .playback import EVENT as PLAYBACK_DONE, Player
 from .system_audio import resolve_loopback_device, system_audio_help
@@ -2109,6 +2109,9 @@ class App:
         Toggle mode tolerates modifier chords (our plain typing never completes
         them), but a bare typable key as the toggle hotkey would be pressed by
         our own injected keystrokes and toggle-stop the take mid-sentence.
+
+        A push-to-mute keybind with a modifier keeps that key down for the whole
+        take, whatever the hotkey is (`modifier_hold_target`).
         """
         if not hasattr(self.transcriber, "preview_segments"):
             return "backend provides no live segments"
@@ -2124,6 +2127,9 @@ class App:
                 return "hold-mode hotkey contains a typable key"
         elif has_typable and not has_modifier:
             return "hotkey is a bare typable key our own typing would press"
+        target = modifier_hold_target(self.cfg["integrations"])
+        if target is not None:
+            return f"muting {target.get('name') or 'an app'} holds a modifier key down"
         return None
 
     def _take_active(self, recording_id: int) -> bool:

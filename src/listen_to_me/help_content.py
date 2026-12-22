@@ -344,7 +344,8 @@ pauses automatically while <code>Ctrl</code>, <code>Alt</code>,
 cannot trigger.</li>
 <li><b>Requirements:</b> requires the <b>faster-whisper</b> backend (not
 available on OpenVINO or Parakeet). In <b>hold</b> mode, use a modifier-free
-hotkey such as <code>F9</code> so holding the key does not block typing.</li>
+hotkey such as <code>F9</code> so holding the key does not block typing. The same
+goes for the keybind of an app set to <b>Push-to-mute</b>.</li>
 <li><b>Assistant note:</b> live typing skips Assistant post-processing because
 text has already been typed at the cursor.</li>
 </ul>

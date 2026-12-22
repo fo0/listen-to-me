@@ -130,7 +130,7 @@ from .fillers import describe_filler_phrases
 from .glyphs import glyph_icon
 from .home_page import HomePage
 from .hotkeys import Hotkeys
-from .integrations import own_hotkey_fired
+from .integrations import modifier_hold_target, own_hotkey_fired
 from .keymap import hotkey_label
 from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, app_busy
 from .mute_target_row import MuteTargetRow
@@ -1419,7 +1419,8 @@ class SettingsWindow(QDialog):
             "such a key is held). Already-typed words are final: they are never corrected, and "
             "the assistant post-processing is skipped. Words typed live use the faster preview "
             "decoding, so their accuracy can be slightly lower. faster-whisper backend only; "
-            "with a hold (push-to-talk) hotkey it needs a modifier-free key such as F9."
+            "with a hold (push-to-talk) hotkey it needs a modifier-free key such as F9, and so "
+            "does the keybind of an app set to push-to-mute."
         )
         self.chk_live_typing = self._checkbox(
             "Type while you speak (live)",
@@ -3743,6 +3744,7 @@ class SettingsWindow(QDialog):
         self._sync_find_setting_shortcut()
         # A revealed API key does not outlive the visit to the Assistant page.
         self._set_api_key_shown(False)
+        self._update_live_typing_hint()  # the muted apps may have changed since
         # Home always re-reads config + history — cheap, and it may have gone
         # stale while the user edited other pages or dictated.
         if index == self._home_index:
@@ -7823,15 +7825,28 @@ class SettingsWindow(QDialog):
             )
         return None
 
+    @staticmethod
+    def _live_typing_mute_problem(target: dict) -> str:
+        """Why live typing could not run next to this mute target, which
+        integrations.modifier_hold_target named."""
+        return (
+            f"muting “{target['name'] or 'an app'}” holds {target['hotkey']} down while you "
+            "speak, and text typed under a held Ctrl/Alt/Shift/Win would turn into "
+            "shortcuts. Under Integrations, set that app to “Toggle mute” or give it a key "
+            "without a modifier, or turn live typing off."
+        )
+
     def _update_live_typing_hint(self, *_args) -> None:
         """Say under the live-typing box why it is greyed out or would stay
         off, instead of leaving that to the tooltip and a log line.
 
-        Two reasons, one label: the backend (the box is disabled, and a
+        Three reasons, one label: the backend (the box is disabled, and a
         greyed-out control with no visible reason reads as broken — same rule
-        as the Parakeet note under the model rows) and the hotkey (see
-        _live_typing_problem). Hidden when neither applies. Slot for several
-        signals whose arguments are not needed, hence *_args.
+        as the Parakeet note under the model rows), the hotkey (see
+        _live_typing_problem) and an app muted with a held modifier (edited on
+        the Integrations page, so _on_page_changed calls this as well). Hidden
+        when none applies. Slot for several signals whose arguments are not
+        needed, hence *_args.
         """
         if getattr(self, "backend_combo", None) is None:
             return  # General is built before Engine; _on_backend_changed calls again
@@ -7847,6 +7862,13 @@ class SettingsWindow(QDialog):
         elif self.chk_live_typing.isChecked():
             mode = "hold" if self.rb_hold.isChecked() else "toggle"
             problem = self._live_typing_problem(self.hotkey_edit.text().strip(), mode)
+            # The Integrations page is built after this ran for the first time.
+            if problem is None and getattr(self, "_target_rows", None):
+                target = modifier_hold_target({
+                    "mute_while_recording": self.chk_mute_enabled.isChecked(),
+                    "targets": [row.values() for row in self._target_rows],
+                })
+                problem = target and self._live_typing_mute_problem(target)
             if problem is not None:
                 text = f"Live typing would stay off: {problem} Save refuses this combination."
         self._live_typing_hint.setText(text)
@@ -8157,7 +8179,8 @@ class SettingsWindow(QDialog):
         # Only for faster-whisper: on the other backends live typing is inert
         # (the box is greyed out but keeps its value), so refusing would block
         # Save for a setting that cannot even be changed there.
-        if values["live_typing"] and values["backend"] == "faster-whisper":
+        live_typing = values["live_typing"] and values["backend"] == "faster-whisper"
+        if live_typing:
             problem = self._live_typing_problem(hotkey, values["hotkey_mode"])
             if problem is not None:
                 self._show_page("General")
@@ -8263,6 +8286,7 @@ class SettingsWindow(QDialog):
         # same reason the hotkey and assistant branches above put it there —
         # focus is otherwise still on Save, and a screen reader never reads
         # the row the box just named. Focusing also scrolls the row into view.
+        blocker = modifier_hold_target(values["integrations"]) if live_typing else None
         for row, target in zip(self._target_rows, values["integrations"]["targets"]):
             if not target["enabled"]:
                 continue
@@ -8309,6 +8333,16 @@ class SettingsWindow(QDialog):
                     f"{fired[0]} hotkey ({fired[1]}).\n\nGive the app a different "
                     "combination, or change the hotkey — otherwise muting the app would "
                     "also start/stop your recording.",
+                )
+                row.hotkey_edit.setFocus()
+                return False
+            if target is blocker:
+                self._show_page("Integrations")
+                QMessageBox.critical(
+                    self,
+                    APP_NAME,
+                    "Live typing is switched on, but it could not run: "
+                    f"{self._live_typing_mute_problem(target)}",
                 )
                 row.hotkey_edit.setFocus()
                 return False

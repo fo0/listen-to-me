@@ -99,7 +99,8 @@ Everything Listen To Me does, in detail. The short version is in the
   append-only (never deletes or corrects) and plain text only — no Enter/Tab,
   and typing pauses while Ctrl/Alt/Shift/Win is held so no accidental key
   combination can ever fire (modifier detection is Windows-only; with a hold
-  hotkey the feature requires a modifier-free key such as F9 on any platform).
+  hotkey the feature requires a modifier-free key such as F9 on any platform,
+  and so does the keybind of an app muted by **push-to-mute**).
 - **Floating status icon** — a small animated always-on-top icon you can drag
   anywhere, in one of three sizes (Settings → Overlay → _Icon size_) and, if
   you like, faded while idle (_Fade the icon while idle_ — solid again while

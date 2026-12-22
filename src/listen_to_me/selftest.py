@@ -7684,6 +7684,109 @@ def _mute_keybind_survives_a_superseded_stop():
     assert not mute._lock.locked(), "the lock must be released either way"
 
 
+def _mute_keybind_does_not_wait_for_itself():
+    """A push-to-mute keybind with a modifier is let go the moment the take is
+    over (B30). The stop waited for the keyboard to go quiet first, and what it
+    saw held was that very keybind: the app stayed muted and the text waited
+    for the full timeout. The wait stays for the tap of a toggle target.
+
+    And while such a key is down nothing can be typed, so live typing names
+    the app in its way instead of silently typing nothing."""
+    import types
+
+    from listen_to_me import injector, settings_ui
+    from listen_to_me.app import App
+    from listen_to_me.integrations import MuteIntegrations, modifier_hold_target
+    from listen_to_me.settings_ui import SettingsWindow
+
+    obs = {"name": "OBS", "enabled": True, "mode": "hold", "hotkey": "<ctrl>+<shift>+<f8>"}
+    discord = {"name": "Discord", "enabled": True, "mode": "toggle", "hotkey": "<alt>+m"}
+
+    class _FakeCriticalBox:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        shown: list = []
+
+        @classmethod
+        def critical(cls, *args, **_kwargs):
+            cls.shown.append(args[-1])
+
+    real_down, real_box = injector.modifiers_down, settings_ui.QMessageBox
+    _ensure_qapp()
+    with _fake_pynput() as send, tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["integrations"]["mute_while_recording"] = True
+        polls: list = []
+
+        def held() -> int:
+            """How many keys the app itself has down."""
+            return sum(1 if kind == "+" else -1 for kind, _key in send.sent)
+
+        def user_lets_go_on_the_third_poll():
+            polls.append(held())
+            return held() > 0 or len(polls) < 3
+
+        try:
+            for targets, start, polled in (([obs], 3, []), ([obs, discord], 7, [0, 0, 0])):
+                stub.cfg["integrations"]["targets"] = targets
+                mute = MuteIntegrations(stub.cfg)
+                injector.modifiers_down = lambda: False
+                send.sent.clear()
+                mute._activate(mute._generation, mute._active_targets())
+                assert (len(send.sent), held()) == (start, 3), send.sent
+                polls.clear()
+                injector.modifiers_down = user_lets_go_on_the_third_poll
+                mute._deactivate(mute._generation)
+                assert polls == polled, polls  # never while it holds the keybind
+                assert held() == 0 and mute._held == [] == mute._toggles, send.sent
+                assert len(send.sent) == start + 3 + (4 if discord in targets else 0), send.sent
+        finally:
+            injector.modifiers_down = real_down
+
+        # Only an enabled, sound push-to-mute keybind with a modifier counts.
+        def blocker(on=True, **changes):
+            return modifier_hold_target(
+                {"mute_while_recording": on, "targets": [discord, 7, {**obs, **changes}]}
+            )
+
+        assert blocker()["name"] == "OBS"
+        for changes in (
+            {"on": False}, {"enabled": False}, {"mode": "toggle"}, {"hotkey": "<f8>"},
+            {"hotkey": "nonsense"}, {"hotkey": ""},
+        ):
+            assert blocker(**changes) is None, changes
+        assert modifier_hold_target(None) is None
+
+        # The take itself …
+        stub.cfg["integrations"]["targets"] = [obs]
+        stub.cfg["hotkey"], stub.cfg["live_typing"] = "<f9>", True
+        app = types.SimpleNamespace(
+            cfg=stub.cfg, transcriber=types.SimpleNamespace(preview_segments=None)
+        )
+        reason = App._live_typing_gate(app)
+        assert reason is not None and "OBS" in reason, reason
+        # … the hint under the box, which follows an edit on the other page …
+        settings_ui.QMessageBox = _FakeCriticalBox
+        window = SettingsWindow(stub)
+        try:
+            window._show_page("General")
+            hint = window._live_typing_hint
+            assert not hint.isHidden() and "“OBS”" in hint.text(), hint.text()
+            # … and Save, which puts the caret where it can be changed.
+            assert window._validate(window._collect()) is False
+            assert "“OBS”" in _FakeCriticalBox.shown[-1], _FakeCriticalBox.shown
+            row = window._target_rows[0]
+            assert window.focusWidget() is row.hotkey_edit
+            row.hotkey_edit.setText("<f8>")
+            window._show_page("General")
+            assert hint.isHidden(), hint.text()
+            assert window._validate(window._collect()) is True, _FakeCriticalBox.shown
+            stub.cfg["integrations"]["targets"] = [{**obs, "hotkey": "<f8>"}]
+            assert App._live_typing_gate(app) is None
+        finally:
+            settings_ui.QMessageBox = real_box
+            window.force_close()
+
+
 def _mute_keybind_worker_failure_is_logged():
     """A keybind worker that dies must leave a log line behind.
 
@@ -24378,6 +24481,7 @@ _LIGHT_CHECKS = [
     ("mute keybind uses virtual keys", _mute_keybind_uses_virtual_keys),
     ("mute keybind waits for the hotkey", _mute_keybind_waits_for_the_hotkey),
     ("mute keybind survives a superseded stop", _mute_keybind_survives_a_superseded_stop),
+    ("mute keybind does not wait for itself", _mute_keybind_does_not_wait_for_itself),
     ("mute keybind worker failure is logged", _mute_keybind_worker_failure_is_logged),
     ("mute presets are usable", _mute_presets_are_usable),
     ("mute targets are validated", _mute_targets_are_validated),

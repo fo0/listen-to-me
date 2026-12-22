@@ -245,6 +245,32 @@ def own_hotkey_fired(
     return None
 
 
+def modifier_hold_target(settings) -> dict | None:
+    """The first mute target of an ``integrations`` section that keeps a
+    Ctrl/Alt/Shift/Win key down for the whole take, or None.
+
+    Live typing cannot run in such a take: every word typed under the held key
+    would be a shortcut in the focused window. Where the keyboard state can be
+    polled (Windows) the typing pauses until the take is over; elsewhere the
+    shortcuts would really fire. So the feature stays off, and Settings names
+    the app that is in its way.
+    """
+    if not isinstance(settings, dict) or not settings.get("mute_while_recording", False):
+        return None
+    from .hotkeys import Hotkeys
+
+    stored = settings.get("targets")
+    for target in stored if isinstance(stored, list) else []:
+        if target_problem(target) is not None or not target["enabled"]:
+            continue
+        keybind = target["hotkey"].strip()
+        if target.get("mode", "hold") != "hold" or not Hotkeys.validate(keybind):
+            continue
+        if Hotkeys.combo_flags(keybind)[0]:
+            return target
+    return None
+
+
 def _synth_keys(keys: list, key_code_cls) -> list:
     """`keys` (one parsed pynput combination) with every character key replaced
     by its virtual-key equivalent, so the combination can be synthesized as
@@ -614,6 +640,18 @@ class MuteIntegrations:
     def _deactivate(self, generation: int, settle: bool = True) -> None:
         """Worker: release held keybinds and re-tap toggle ones."""
         if settle:
+            lock = self._claim(generation)
+            if lock is None:
+                return
+            try:
+                # Before the wait: a held Ctrl of our own is what it would see,
+                # and the app stayed muted, and the insertion waited, until it
+                # timed out. Only a tap needs the keyboard to be quiet.
+                self._release_held()
+                if not self._toggles:
+                    return
+            finally:
+                lock.release()
             _wait_for_quiet_modifiers()
         lock = self._claim(generation)
         if lock is None:
@@ -627,13 +665,7 @@ class MuteIntegrations:
         """Put every activated keybind back. Caller holds self._lock."""
         if self._controller is None:
             return
-        # Release hold-mode keys in reverse press order (modifiers last).
-        for key in reversed(self._held):
-            try:
-                self._controller.release(key)
-            except Exception:
-                log.debug("mute integration: release failed", exc_info=True)
-        self._held = []
+        self._release_held()
         # Re-tap toggle-mode keybinds to switch mute back off.
         for keys in self._toggles:
             try:
@@ -641,6 +673,16 @@ class MuteIntegrations:
             except Exception:
                 log.exception("mute integration: could not deactivate toggle target")
         self._toggles = []
+
+    def _release_held(self) -> None:
+        """Release the hold-mode keys in reverse press order (modifiers last).
+        Caller holds self._lock."""
+        for key in reversed(self._held):
+            try:
+                self._controller.release(key)
+            except Exception:
+                log.debug("mute integration: release failed", exc_info=True)
+        self._held = []
 
     # --------------------------------------------------------------- helpers
 
