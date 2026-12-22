@@ -373,24 +373,24 @@ jobs:
           if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) { exit 1 }
           if ($log -notmatch "RESULT: PASS") { exit 1 }
       - name: Report the self-test
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         run: echo "exe --selftest - ${{ steps.smoke.outcome }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Set up audio
-        if: always()
+        if: ${{ !cancelled() }}
         continue-on-error: true
         shell: pwsh
         run: |
           pip install --quiet pycaw psutil py-spy
           scripts/tmp_windows/audio.ps1
       - name: Dictate with the exe
-        if: always()
+        if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 12
         shell: pwsh
         run: python scripts/tmp_windows/exe_e2e.py dist/ListenToMe.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: tmp-lane-exe
           path: |
@@ -400,7 +400,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: tmp-listentome-exe
           path: dist/ListenToMe.exe

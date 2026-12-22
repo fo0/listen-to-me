@@ -1,2 +1,2 @@
 jobs: lanes update exe
-lanes: ["dictation", "devices", "keys", "start", "known"]
+lanes: ["dictation", "devices", "keys", "start", "known", "misc"]
