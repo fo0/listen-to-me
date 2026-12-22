@@ -481,6 +481,17 @@ def _unreadable_config_deletes_and_unregisters_nothing():
             app.history.add("the first dictation")
             untouched(261, "first dictation")
 
+            # The file cannot be moved aside either (still locked): not saved,
+            # still unreadable, and applying the settings deletes nothing.
+            real_replace = os.replace
+            os.replace = lambda *_args: (_ for _ in ()).throw(PermissionError("locked"))
+            try:
+                assert app.cfg.save() is False and app.cfg.load_failed is True
+            finally:
+                os.replace = real_replace
+            app.apply_settings()
+            untouched(261, "after a refused save")
+
             # A save of anything else writes the whole dict: the next start
             # reads what stands in it as the user's settings.
             app.cfg["overlay"]["enabled"] = False
