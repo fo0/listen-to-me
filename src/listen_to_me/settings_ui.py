@@ -3353,21 +3353,20 @@ class SettingsWindow(QDialog):
         # something. The Help page has had it since its find field existed and
         # already assumes this page owns the same key; without it the search
         # field could only be reached by mouse, and it sits above a scroll area
-        # a long history has already scrolled past. Bound to this page only —
-        # a window-wide shortcut would have to guess which of the two searches
-        # was meant.
+        # a long history has already scrolled past. Owned by this page, and Qt
+        # offers a key only while its owner is visible: it works from anywhere
+        # in the window — switching pages leaves the focus in the sidebar —
+        # while History is shown, and never competes with Help's own search.
         find_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), page)
-        find_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         find_shortcut.activated.connect(self._focus_history_filter)
         # F5 reloads the list, as it does in every browser and file manager —
         # the page does not follow the history file while it is open, and a
         # dictation made in the meantime was otherwise one trip to the bottom
-        # of a long list away. Page-scoped like Ctrl+F, and named on the
+        # of a long list away. Owned by the page like Ctrl+F, and named on the
         # button it presses.
         self.history_refresh_shortcut = QShortcut(
             QKeySequence(QKeySequence.StandardKey.Refresh), page
         )
-        self.history_refresh_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.history_refresh_shortcut.activated.connect(self._reload_history)
         refresh_keys = self.history_refresh_shortcut.key().toString(
             QKeySequence.SequenceFormat.NativeText
@@ -3464,24 +3463,21 @@ class SettingsWindow(QDialog):
         self._render_help()
         layout.addWidget(browser, 1)
 
-        # Ctrl+F belongs to this page only: the History page owns the same key
-        # for its own search, and a window-wide shortcut would have to guess
-        # which of the two the user meant.
+        # Ctrl+F is owned by this page, like the History page's: it works from
+        # anywhere in the window, the sidebar included, but only while Help is
+        # shown, so the two searches never compete for the key.
         find_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), page)
-        find_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         find_shortcut.activated.connect(self._focus_help_find)
         # F3 / Shift+F3 — the keys that step through matches in every editor
         # and browser. Enter in the find field already steps, but only while
         # the caret is still in it: reading a hit means clicking into the
         # document or scrolling it, and from there the only way on was the
-        # mouse, back up to "Next". Same page scope as Ctrl+F above, so the
-        # History page's own search never sees them.
+        # mouse, back up to "Next". Owned by the page like Ctrl+F above.
         for standard, backwards in (
             (QKeySequence.StandardKey.FindNext, False),
             (QKeySequence.StandardKey.FindPrevious, True),
         ):
             step = QShortcut(QKeySequence(standard), page)
-            step.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             step.activated.connect(
                 lambda back=backwards: self._step_help_find(backwards=back)
             )
@@ -3821,8 +3817,8 @@ class SettingsWindow(QDialog):
 
     def _sync_find_setting_shortcut(self) -> None:
         """Ctrl+F finds a setting on every page but History and Help, whose
-        page-scoped Ctrl+F opens their own find field. getattr: the sidebar
-        selects its first page before the footer creates the shortcut."""
+        own Ctrl+F opens their find field. getattr: the sidebar selects its
+        first page before the footer creates the shortcut."""
         shortcut = getattr(self, "find_setting_shortcut", None)
         if shortcut is not None:
             own_find = (self._history_index, self._help_index)

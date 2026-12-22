@@ -16142,6 +16142,66 @@ def _settings_search_takes_ctrl_f():
             window.deleteLater()
 
 
+def _page_keys_work_from_the_sidebar():
+    """Ctrl+F and F5 on History, Ctrl+F and F3 on Help work with the focus in
+    the sidebar, where switching pages leaves it (#534): bound to the page's
+    own widgets they did nothing until a click into the page. Pressed for
+    real, so two live shortcuts on one key — Qt fires neither — fail here too.
+    A dialog on top takes the keys for itself."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    ctrl, plain = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.NoModifier
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            reloads: list[bool] = []
+            window._refresh_history = lambda: reloads.append(True) or True
+            window.help_find_edit.setText("OpenVINO")
+            window.show()
+            window.activateWindow()
+            app.processEvents()
+
+            def press(title, key, modifier=plain):
+                window._show_page(title)
+                window.nav.setFocus()
+                app.processEvents()
+                reloads.clear()
+                QTest.keyClick(app.focusWidget(), key, modifier)
+                app.processEvents()
+                return window.focusWidget()
+
+            assert press("General", Qt.Key.Key_F, ctrl) is window.settings_search_edit
+            assert press("History", Qt.Key.Key_F, ctrl) is window.history_filter_edit
+            assert press("Help", Qt.Key.Key_F, ctrl) is window.help_find_edit
+            before = window._help_browser.textCursor().position()
+            press("Help", Qt.Key.Key_F3)
+            assert window._help_browser.textCursor().position() != before, "F3 did not step"
+            press("History", Qt.Key.Key_F5)
+            assert reloads, "F5 reloaded nothing"
+            press("General", Qt.Key.Key_F5)
+            assert not reloads, "F5 reached a page that is not shown"
+            dialog = QDialog(window)
+            dialog.setModal(True)
+            window._show_page("History")
+            window.nav.setFocus()
+            reloads.clear()
+            dialog.show()
+            dialog.activateWindow()
+            app.processEvents()
+            QTest.keyClick(dialog, Qt.Key.Key_F5)
+            QTest.keyClick(dialog, Qt.Key.Key_F, ctrl)
+            app.processEvents()
+            assert not reloads and window.focusWidget() is window.nav, "a dialog let them through"
+        finally:
+            window.force_close()
+            _delete_now(app, window)
+
+
 def _settings_pages_step_with_ctrl_tab():
     """Ctrl+Tab / Ctrl+PgDown and back step through the sidebar's pages like a
     tabbed dialog's tabs: section headers are skipped and both ends wrap.
@@ -17441,7 +17501,7 @@ def _help_page_find():
             bound = [
                 shortcut.key()
                 for shortcut in help_page.findChildren(QShortcut)
-                if shortcut.context() == _QtStep.ShortcutContext.WidgetWithChildrenShortcut
+                if shortcut.context() == _QtStep.ShortcutContext.WindowShortcut
             ]
             for standard in (
                 QKeySequence.StandardKey.Find,
@@ -21725,8 +21785,9 @@ def _gui_construction():
 
         # Ctrl+F reaches the search field from anywhere on this page — the key
         # everyone presses to find something, and the one the Help page's own
-        # find field already assumes this page owns. Scoped to the page, so the
-        # two searches never compete for it, and it selects what is already in
+        # find field already assumes this page owns. Live only while the page is
+        # shown, so the two searches never compete for it (pressed for real in
+        # `_page_keys_work_from_the_sidebar`), and it selects what is already in
         # the field so pressing it twice replaces the term instead of appending.
         from PySide6.QtCore import Qt as _QtFind
         from PySide6.QtGui import QKeySequence, QShortcut
@@ -21740,7 +21801,7 @@ def _gui_construction():
         assert len(find_shortcuts) == 1, find_shortcuts
         assert (
             find_shortcuts[0].context()
-            == _QtFind.ShortcutContext.WidgetWithChildrenShortcut
+            == _QtFind.ShortcutContext.WindowShortcut
         )
         window.history_filter_edit.setText("corrupt")
         window._focus_history_filter()
@@ -21761,8 +21822,8 @@ def _gui_construction():
         window._refresh_history()
 
         # F5 presses Refresh from anywhere on the page — the list does not
-        # follow the file while the window is open. Page-scoped like Ctrl+F,
-        # named on the button, and it reloads through the button's own path,
+        # follow the file while the window is open. Owned by the page like
+        # Ctrl+F, named on the button, and it reloads through the button's own path,
         # so the key confirms itself the same way a click does.
         refresh_shortcuts = [
             shortcut
@@ -21772,7 +21833,7 @@ def _gui_construction():
         assert refresh_shortcuts == [window.history_refresh_shortcut], refresh_shortcuts
         assert (
             refresh_shortcuts[0].context()
-            == _QtFind.ShortcutContext.WidgetWithChildrenShortcut
+            == _QtFind.ShortcutContext.WindowShortcut
         )
         refresh_keys = refresh_shortcuts[0].key().toString(
             QKeySequence.SequenceFormat.NativeText
@@ -25323,6 +25384,7 @@ _LIGHT_CHECKS = [
     ("settings can be found by name", _settings_can_be_found_by_name),
     ("settings pages step with Ctrl+Tab", _settings_pages_step_with_ctrl_tab),
     ("settings search takes Ctrl+F", _settings_search_takes_ctrl_f),
+    ("page keys work from the sidebar", _page_keys_work_from_the_sidebar),
     ("tray counts the recording time", _tray_counts_the_recording_time),
     ("transcription is counted", _transcription_is_counted),
     ("too short take explains hold mode", _too_short_take_explains_hold_mode),
