@@ -1,2 +1,3 @@
-jobs: selftest lanes update exe smoke
-lanes: ["guard", "front", "secure", "known", "dictation", "devices", "keys", "start", "misc"]
+jobs: selftest exe smoke short lanes
+lanes: ["guard", "front", "secure"]
+only: H6 H7 H8 H10 E16 A21

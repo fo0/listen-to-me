@@ -125,7 +125,7 @@ def e15(r):
 @case("E16 the window's taskbar button is clicked just as the transcription ends", repeat=1)
 def e16(r):
     from lane_dictation import edit_text
-    out = []; tally = {}; r.start(); r.c("front_spy()"); r.take("fox"); pad = subprocess.Popen(["notepad.exe"]); time.sleep(4); h = next(h for h, t, p in K.windows() if "Notepad" in t); r.field(); button = K.uia("^FIELD", "^Shell_TrayWnd$"); print("   button", button)
+    out = []; tally = {}; r.start(); r.c("front_spy()"); r.take("fox"); pad = subprocess.Popen(["notepad.exe"]); time.sleep(4); h = next(h for h, t, p in K.windows() if "Notepad" in t); r.field(); button = [b for b in K.uia("FIELD|[Pp]ython", "^Shell_TrayWnd$") if b[3] != "Pane"]; print("   button", button)
     try:
         for d in range(12):
             wait = .25 + d * .06; r.field(); r.clear(); K.focus(h); [K.u32.SendMessageW(e, 0xC, 0, None) for e in edits(h)] ; r.mark(); pyperclip.copy("OLD CLIP"); K.tap("f9"); r.wait("app.state", "recording", 5, .1); A.play(speech("fox")); time.sleep(.2); r.c("front_spy()"); K.tap("f9"); time.sleep(wait); t0 = time.time() % 1000; K.press(*button[0][:2]); r.wait_idle(); time.sleep(.4)

@@ -382,7 +382,7 @@ jobs:
           pip install --quiet pycaw psutil py-spy
           scripts/tmp_windows/audio.ps1
       - name: Dictate with the exe
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !contains(needs.plan.outputs.jobs, 'short') }}
         continue-on-error: true
         timeout-minutes: 20
         shell: pwsh
