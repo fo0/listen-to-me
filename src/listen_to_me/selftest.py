@@ -24649,6 +24649,18 @@ def _home_whats_new_and_persistent_update_state():
             assert voiced.endswith(home._alert_action.toolTip()), voiced
             assert window._updates_auto_checked is True, "Updates page would re-query network"
             assert future_tag in window.update_banner_title.text(), window.update_banner_title.text()
+
+            # A check from the page itself read only the latest releases: the
+            # next window, filled from App's copy, must not call them all (#534).
+            for complete, hint in (
+                (False, "Showing the latest 1 release."), (True, "Showing 1 release."),
+            ):
+                window._on_update_check_done([release], complete)
+                again = SettingsWindow(stub)
+                try:
+                    assert again.update_more_hint.text() == hint, again.update_more_hint.text()
+                finally:
+                    _delete_now(app, again)
         finally:
             _delete_now(app, window)
             tray.stop()

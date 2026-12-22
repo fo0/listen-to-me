@@ -5925,7 +5925,7 @@ class SettingsWindow(QDialog):
             if callable(record):
                 self._recording_update_check = True
                 try:
-                    record(list(self._releases), stamp)
+                    record(list(self._releases), stamp, complete=complete)
                 except Exception:
                     log.debug("could not record update check on App", exc_info=True)
                 finally:
