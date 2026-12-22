@@ -25,7 +25,6 @@ GPU provider is active forces the CPU for the session and retries once.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 
 from . import netutil
@@ -34,7 +33,7 @@ from .parakeet_models import (
     MODELS,
     ParakeetModel,
     download_filter,
-    fetch_pinned,
+    fetch_files,
     missing_files,
     model_path,
     parakeet_model,
@@ -129,27 +128,16 @@ def _preload_cuda_dlls() -> None:
 def _model_is_cached(model: ParakeetModel, quantization: str | None, model_dir) -> bool:
     """Whether `model` is already on disk, so loading won't download.
 
-    An onnx-asr preset in a custom model_dir downloads into a subdirectory the
-    backend fully controls, so that directory existing is the answer (onnx-asr
-    itself treats it that way). Otherwise probe the Hugging Face cache offline
-    for the encoder of the selected quantization — the file the download could
-    least plausibly be missing. A pinned model is fetched by this module, so
-    every file of the quantization is checked, in its folder or in the cached
-    snapshot of its commit. Any uncertainty counts as "not cached", same
-    contract as the other backends.
+    Every file of the quantization is checked, in the model's own folder under
+    a custom model_dir or in the cached snapshot: an interrupted download, or
+    the other quantization, is not "cached". Any uncertainty counts as "not
+    cached", same contract as the other backends.
     """
     try:
-        path = model_path(model, model_dir)
-        if model.revision is not None:
-            folder = path or fetch_pinned(model, quantization, None, offline=True)
-            return not missing_files(model, folder, quantization)
-        if path is not None:
-            return os.path.isdir(path)
-        from huggingface_hub import hf_hub_download
-
-        suffix = f".{quantization}" if quantization else ""
-        hf_hub_download(model.repo, f"encoder-model{suffix}.onnx", local_files_only=True)
-        return True
+        folder = model_path(model, model_dir) or fetch_files(
+            model, quantization, None, offline=True
+        )
+        return not missing_files(model, folder, quantization)
     except Exception:
         return False
 
@@ -211,9 +199,9 @@ class ParakeetTranscriber:
 
         Downloads the ONNX model from Hugging Face on first use (into
         cfg["model_dir"] or the Hugging Face cache) and loads from disk on
-        every later run — onnx-asr resolves its presets offline-first, and a
-        pinned model is fetched with ``local_files_only`` once it is cached,
-        so restarts never re-download or even ask the network.
+        every later run — the files are only located with ``local_files_only``
+        once they are cached, so restarts never re-download or even ask the
+        network.
 
         `progress` follows the same contract as the other backends: called
         from a background thread while the download runs, and once with
@@ -268,10 +256,14 @@ class ParakeetTranscriber:
         if "CUDAExecutionProvider" in providers:
             _preload_cuda_dlls()
 
-        # Where onnx-asr reads the model from: a preset's own folder (None =
-        # onnx-asr's lookup in the HF cache), or the pinned download's folder.
-        where = path
-        watch = not cached and progress is not None
+        # The download is this module's own, onnx-asr then only reads the
+        # folder. Done ahead of the session fallback below on purpose: a
+        # download that fails is no GPU problem.
+        if cached or progress is None:
+            where = fetch_files(spec, quantization, path, offline=cached)
+        else:
+            with _download_watcher(spec, quantization, model_dir, progress):
+                where = fetch_files(spec, quantization, path, offline=False)
 
         def load(chosen):
             return onnx_asr.load_model(
@@ -281,37 +273,8 @@ class ParakeetTranscriber:
                 providers=chosen,
             )
 
-        if spec.revision is not None:
-            # A pinned model is this module's own download, which onnx-asr
-            # then only reads. Done ahead of the session fallback below on
-            # purpose: a download that fails is no GPU problem.
-            if watch:
-                with _download_watcher(spec, quantization, model_dir, progress):
-                    where = fetch_pinned(spec, quantization, path, offline=cached)
-            else:
-                where = fetch_pinned(spec, quantization, path, offline=cached)
-            watch = False  # on disk now — the load below fetches nothing
         try:
-            if not watch:
-                model = load(providers)
-            else:
-                # Only the downloading load is watched: onnx-asr fetches its
-                # presets itself, so the bytes are counted where they land.
-                with _download_watcher(spec, quantization, model_dir, progress):
-                    model = load(providers)
-        except FileNotFoundError:
-            # onnx-asr treats an *existing* custom model directory as a
-            # complete offline copy — an interrupted first download leaves it
-            # permanently incomplete. Make the fix obvious instead of
-            # surfacing a bare "file not found". (A pinned model's folder is
-            # completed by fetch_pinned instead, which names what is missing.)
-            if spec.revision is None and path is not None and os.path.isdir(path):
-                raise RuntimeError(
-                    f"The Parakeet model folder '{path}' is incomplete "
-                    "(interrupted download?) — delete that folder and try "
-                    "again to re-download."
-                ) from None
-            raise
+            model = load(providers)
         except Exception as exc:
             # A GPU provider that is available but broken (driver/DLL) can
             # still fail at session creation. Retry once on the CPU alone so
@@ -331,7 +294,6 @@ class ParakeetTranscriber:
                     True,  # force: important even when notifications are off
                 )
             providers = ["CPUExecutionProvider"]
-            # No watcher: the files are on disk by the time a provider fails.
             model = load(providers)
         self._model = model
         self._key = key

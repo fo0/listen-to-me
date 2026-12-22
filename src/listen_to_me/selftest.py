@@ -11004,7 +11004,7 @@ def _parakeet_model_registry():
     assert default.onnx_asr_model == "nemo-parakeet-tdt-0.6b-v3"
     assert default.repo == "istupakov/parakeet-tdt-0.6b-v3-onnx"
     assert default.dirname == "parakeet-tdt-0.6b-v3-onnx"
-    assert default.revision is None  # onnx-asr's own preset download, as before
+    assert default.revision is None  # the main branch, as onnx-asr fetched it before
     assert default.language is None  # multilingual, detected
     german = parakeet_model("parakeet-primeline-de")
     assert german.repo == "OpenVoiceOS/primeline-parakeet-onnx"
@@ -11051,7 +11051,7 @@ def _parakeet_model_registry():
         "encoder-model.onnx.data",
         "vocab.txt",
     ], fp32
-    # What is counted is what is fetched: the pinned download asks for these.
+    # What is counted is what is fetched: the download asks for these.
     assert sorted(model_files(german, "int8")) == int8
     assert sorted(model_files(german, None)) == fp32
     assert model_files(default, "int8") == model_files(german, "int8")
@@ -11168,6 +11168,87 @@ def _parakeet_model_registry():
         pk_module._UNKNOWN_MODELS_LOGGED.add(repr("no-such-parakeet-model"))  # keep the log quiet
         cfg["parakeet_model"] = "no-such-parakeet-model"
         assert t._current_key() == key
+
+
+def _parakeet_completes_a_partial_folder():
+    """An interrupted download, or the int8 files after a switch to fp32, is
+    not a downloaded default model (#534): onnx-asr takes any existing folder
+    for a complete copy, so the first take failed with "delete that folder"
+    while the status card said "downloaded". The status names it as missing,
+    the load fetches the files of the selected quantization — into a custom
+    folder beside what is there, into the Hugging Face cache without one — and
+    hands onnx-asr the finished folder. Fakes huggingface_hub and onnx_asr at
+    the module boundary; no network."""
+    import types
+
+    from listen_to_me.config import DEFAULTS
+    from listen_to_me.diagnostics import model_cache_status
+    from listen_to_me.parakeet_models import DEFAULT_MODEL, MODELS, model_files
+    from listen_to_me.transcriber_parakeet import ParakeetTranscriber
+
+    model = MODELS[DEFAULT_MODEL]
+    downloads: list = []
+    loads: list = []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp) / "hub-cache"
+        cache.mkdir()
+
+        def snapshot_download(repo, *, revision, allow_patterns, local_dir, local_files_only):
+            assert (repo, revision) == (model.repo, None)
+            folder = Path(local_dir or cache)
+            if not local_files_only:
+                downloads.append(sorted(allow_patterns))
+                folder.mkdir(parents=True, exist_ok=True)
+                for name in allow_patterns:
+                    if not (folder / name).exists():
+                        (folder / name).write_text("fetched")
+            return str(folder)
+
+        def load_model(name, path, *, quantization, providers):
+            assert name == model.onnx_asr_model
+            loads.append((str(path), quantization))
+            return object()
+
+        hub = types.ModuleType("huggingface_hub")
+        hub.snapshot_download = snapshot_download
+        onnx_asr = types.ModuleType("onnx_asr")
+        onnx_asr.load_model = load_model
+        fakes = {"huggingface_hub": hub, "onnx_asr": onnx_asr}
+        saved = {name: sys.modules.get(name) for name in fakes}
+        try:
+            sys.modules.update(fakes)
+            for model_dir, folder in ((tmp, Path(tmp) / model.dirname), (None, cache)):
+                folder.mkdir(exist_ok=True)
+                # Cut off after the first graph: the encoder alone is no model.
+                for name in ("config.json", "encoder-model.int8.onnx"):
+                    (folder / name).write_text("kept")
+                for quantization, onnx_asr_name in (("int8", "int8"), ("fp32", None)):
+                    cfg = dict(
+                        DEFAULTS,
+                        backend="parakeet",
+                        device="cpu",
+                        model_dir=model_dir,
+                        parakeet_quantization=quantization,
+                    )
+                    where = (model_dir, quantization)
+                    downloads.clear()
+                    loads.clear()
+                    assert not model_cache_status(cfg)["cached"], where
+                    ParakeetTranscriber(cfg).ensure_loaded()
+                    assert downloads == [sorted(model_files(model, onnx_asr_name))], where
+                    assert loads == [(str(folder), onnx_asr_name)], (where, loads)
+                    # Complete now: the next start loads it without a download.
+                    assert model_cache_status(cfg)["cached"], where
+                    ParakeetTranscriber(cfg).ensure_loaded()
+                    assert len(downloads) == 1 and len(loads) == 2, where
+                assert (folder / "encoder-model.int8.onnx").read_text() == "kept", model_dir
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
 
 
 def _cpu_threads_resolution():
@@ -23351,6 +23432,7 @@ _LIGHT_CHECKS = [
     ("openvino decode carries the hallucination guards", _openvino_decode_guards),
     ("parakeet backend logic", _parakeet_backend_logic),
     ("parakeet model registry", _parakeet_model_registry),
+    ("Parakeet completes a partial model folder", _parakeet_completes_a_partial_folder),
     ("CPU threads resolution", _cpu_threads_resolution),
     ("diagnostics engine", _diagnostics_engine),
     ("hardware/status probes", _hardware_probes),
