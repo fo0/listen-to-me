@@ -7671,14 +7671,15 @@ class SettingsWindow(QDialog):
     def _restore_history_view(self, value: int, key: str | None, top: int) -> None:
         """Scroll the re-rendered list so the row `key` names is where it was,
         whatever was added above it — or back to `value` without that row: Qt
-        scrolls along when the focused control is deleted. The new rows are
-        laid out here already: Qt would do that with the next events, and
-        paint the list in the wrong place until then."""
+        scrolls along when the focused control is deleted. What is new in the
+        list, the note above the rows included, is laid out here already: Qt
+        would do that with the next events, and paint the list in the wrong
+        place until then."""
         rows = self._history_rows()
         row = next((r for r in rows if r.property("historyKey") == key), None)
         if value > 0:
-            for widget in rows:
-                widget.show()
+            for index in range(self._history_layout.count() - 1):  # not the stretch
+                self._history_layout.itemAt(index).widget().show()
             self._history_layout.activate()
             QApplication.sendEvent(self._history_scroll, QEvent(QEvent.Type.LayoutRequest))
         bar = self._history_scroll.verticalScrollBar()

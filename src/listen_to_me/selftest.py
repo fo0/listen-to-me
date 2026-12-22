@@ -19040,6 +19040,25 @@ def _history_page_joins_recordings_to_transcripts():
             focused = window.focusWidget()
             assert focused is body, focused
             assert focused.selectedText() == "transcript", focused.selectedText()
+            # The note above a capped list is as new as the row, and Qt lays it
+            # out only once it is shown: the list moved by its height with
+            # every take.
+            real_limit = _settings_module._HISTORY_RENDER_LIMIT
+            _settings_module._HISTORY_RENDER_LIMIT = 12  # of 15 it counts
+            try:
+                window.history_changed()
+                assert "most recent of" in page_text(), page_text()
+                view = window._history_view()
+                assert view[1] is not None and bar.value() > 0, (view, bar.value())
+                stub.history.add("One above the cap.", timestamp=newest + 1)
+                window.history_changed()
+                for _ in range(5):
+                    app.processEvents()
+                assert window._history_view()[1:] == view[1:], (view, window._history_view())
+            finally:
+                _settings_module._HISTORY_RENDER_LIMIT = real_limit
+            stub.history.remove("One above the cap.", newest + 1)
+            window.history_changed()
             # A take builds its own row, at both ends of its transcription, and
             # no other: 300 of them blocked the main thread for a second each
             # time (#534). An expanded one therefore stays expanded, and Tab
