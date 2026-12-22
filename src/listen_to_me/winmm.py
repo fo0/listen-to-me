@@ -39,7 +39,7 @@ class _WaveInCaps(ctypes.Structure):
 def recording_devices() -> tuple[str, ...] | None:
     """The names of the recording devices in WinMM's order, or None when they
     cannot be told: not on Windows, or the call failed (logged once — it runs
-    before every take that has a device of its own)."""
+    before every take)."""
     global _failure_logged
     if sys.platform != "win32":
         return None

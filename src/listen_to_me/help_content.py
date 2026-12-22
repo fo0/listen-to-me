@@ -564,9 +564,10 @@ recording.</li>
 microphone</b> to see a live level bar and an immediate verdict (<i>works</i>,
 <i>too quiet</i>, or <i>no signal</i>).</li>
 <li><b>Unplugged USB headset:</b> if your configured microphone disappears,
-{app} records from the system default while it is gone and notifies you once
-rather than failing with an audio error. It stays selected: the first dictation
-after you plug it in again uses it.</li>
+{app} records from the system default while it is gone and notifies you
+rather than failing with an audio error. It stays selected and is used again once
+it is plugged in. If a notification names a microphone that is not yours, select
+yours again under <b>Settings → Audio</b>.</li>
 <li><b>Quick switch:</b> change the active microphone directly from the
 <b>Tray menu → Microphone</b> submenu without opening Settings.</li>
 </ul>

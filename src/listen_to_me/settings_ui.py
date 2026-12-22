@@ -5025,7 +5025,7 @@ class SettingsWindow(QDialog):
         if self._app_busy():
             self._set_diag_status("Finish the current recording first, then run the test.")
             return
-        device, reason = testable_microphone(self._selected_microphone())
+        device, reason = self._testable_microphone()
         if reason is not None:
             self._set_diag_status(reason, error=True)
             return
@@ -5100,7 +5100,7 @@ class SettingsWindow(QDialog):
             return ""  # another test owns the recorder; its button says so
         if self._app_busy():
             return APP_BUSY_TEXT
-        return testable_microphone(self._selected_microphone())[1]
+        return self._testable_microphone()[1]
 
     def _on_mic_test_started(self) -> None:
         # The widget runs its own worker and cancel event; this is the busy
@@ -8195,6 +8195,12 @@ class SettingsWindow(QDialog):
 
     def _selected_input_device(self) -> int | None:
         return self._selected_microphone().index
+
+    def _testable_microphone(self) -> tuple[int | None, str | None]:
+        """`choices.testable_microphone` of the selected one, by a list that is
+        not out of date."""
+        reason = device_picks.rescan_if_changed(self.cfg, self.devices_rescanned)
+        return (None, reason) if reason else testable_microphone(self._selected_microphone())
 
     def _microphone_values(self, pick: Pick | None = None) -> dict:
         """The config keys of `pick`, left out: of the selected microphone."""

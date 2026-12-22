@@ -376,7 +376,10 @@ class OnboardingWizard(QWizard):
         hotkey still records behind the wizard)."""
         if app_busy(self._app):
             return APP_BUSY_TEXT
-        return testable_microphone(microphone_in_combo(self.input_combo))[1]
+        return (
+            device_picks.rescan_if_changed(self.cfg, self.devices_rescanned)
+            or testable_microphone(microphone_in_combo(self.input_combo))[1]
+        )
 
     def _on_mic_test_started(self) -> None:
         self._hotkeys_paused_for_mic = self._pause_app_hotkeys()

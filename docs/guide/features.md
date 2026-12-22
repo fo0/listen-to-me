@@ -94,11 +94,15 @@ Everything Listen To Me does, in detail. The short version is in the
   selected microphone is stored by its name, because the numbers audio devices
   have shift whenever a USB headset is unplugged or anything else is plugged
   in. While it is gone, takes are recorded with the **system default** instead
-  of failing with an audio error, and a notification says so once each time it
-  disappears, so the swap is never silent. It stays selected — Settings → Audio
-  shows it as “not available right now” — and the first dictation after you
-  plug it in again uses it. Of two devices with the same name, unplugging the
-  selected one never moves the selection to the other.
+  of failing with an audio error, and a notification says so, so the swap is
+  never silent. It stays selected — Settings → Audio shows it as “not available
+  right now” — and the first dictation after you plug it in again uses it. Two
+  limits: of devices with the same name, the app can tell which one was unplugged
+  only while it runs, and a second microphone of the same name plugged in later
+  can take over the selection. And a microphone selected in an older version is
+  known by its number alone: the first recording stores the name of the device
+  that has that number by then, and a notification names it — if it is not
+  yours, select yours again.
 - **Live typing (experimental)** — start typing while you are still speaking:
   parts of the transcript that have become stable are typed at the cursor
   during the recording, the rest follows right after you stop. Strictly

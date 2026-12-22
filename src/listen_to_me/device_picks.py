@@ -210,3 +210,21 @@ def rescan(cfg) -> Scan | None:
     if any(changed):
         cfg.save()  # logs its own failure; this session goes by the new values
     return scan
+
+
+def rescan_if_changed(cfg, refill) -> str | None:
+    """Ahead of a microphone test: :func:`rescan` where Windows lists other
+    recording devices than the last scan did, as a take does — by the old list
+    the test records the neighbour (`winmm`), and passes. `refill` gets the
+    scan, for the list on screen that says which microphone to test. The reason
+    not to test when an open stream rules the re-scan out."""
+    if not device_scan.inputs_changed():
+        return None
+    scan = rescan(cfg)
+    if scan is None:
+        return (
+            "The audio devices have changed while one is still in use — stop what is "
+            "playing or wait a moment, then run the test again."
+        )
+    refill(scan)
+    return None

@@ -1060,14 +1060,16 @@ def _devices_outdated(source: str, pick: device_picks.Pick, unusable: bool) -> b
     record from.
 
     Where Windows says cheaply whether its recording devices changed, that
-    decides — also for a pick that is listed, because its MME number may open
-    the device behind it (`winmm`). It says nothing about outputs, so a missing
-    system-audio device is always looked for, as is everything where nothing
-    says anything: only a new scan finds a device that is back."""
-    if source == SOURCE_MIC and pick.index is None:
-        return False  # the system default is asked for by no index
+    decides — also for a pick that is listed and for the system default: both
+    are MME numbers of the last scan, which may open the device behind them by
+    now (`winmm`). It says nothing about outputs, so a missing system-audio
+    device is always looked for, as is everything where nothing says anything:
+    only a new scan finds a device that is back. And so is a pick that no scan
+    has missed yet: found missing by a later one, it would be reported twice."""
     changed = device_scan.inputs_changed()
-    return bool(changed) or (unusable and (changed is None or source == SOURCE_SYSTEM))
+    return bool(changed) or (
+        unusable and (changed is None or pick.missing is None or source == SOURCE_SYSTEM)
+    )
 
 
 def _name_picked_device(app, source: str) -> None:
@@ -1079,6 +1081,21 @@ def _name_picked_device(app, source: str) -> None:
     devices = device_scan.list_inputs()
     if device_picks.remember_name(app.cfg, source, devices):
         app._refill_device_lists(device_scan.Scan(devices, devices))
+        _say_adopted_device(app, source)
+
+
+def _say_adopted_device(app, source: str) -> None:
+    """Say which device has just been given a name by its index alone: whether
+    it is the one that was picked, the index cannot tell. A missing one is
+    named by the note of the take that misses it."""
+    pick = device_picks.stored(app.cfg, source)
+    if pick.name and pick.missing is None:
+        app.notify(
+            f"Selected device ({source_label(source)}): “{pick.name}”. Only its number "
+            "was stored so far, and numbers shift — if this is not the one you picked, "
+            "select it again under Settings → Audio.",
+            force=True,
+        )
 
 
 def _fallback_take_failed(app, exc: BaseException, transcriber) -> None:
@@ -1973,6 +1990,8 @@ class App:
         nothing was re-scanned."""
         # Its stream would rule the re-scan out, and the take ends it anyway.
         _stop_playback(self)
+        sources = (SOURCE_MIC, SOURCE_SYSTEM)
+        unnamed = [key for key in sources if not device_picks.stored(self.cfg, key).name]
         try:
             scan = device_picks.rescan(self.cfg)
         except Exception:
@@ -1981,6 +2000,8 @@ class App:
         if scan is None:
             return False
         self._refill_device_lists(scan)
+        for source in unnamed:
+            _say_adopted_device(self, source)
         return True
 
     def _refill_device_lists(self, scan: device_scan.Scan) -> None:
@@ -2027,13 +2048,19 @@ class App:
             )
         # After the resolution, whose reading of the list may be this session's
         # first scan. Once: what the new list does not have is not there.
-        if (
-            not rescanned
-            and _devices_outdated(source, pick, device_note is not None)
-            and self._rescan_devices()
-        ):
-            self._start_recording(source, rescanned=True)
-            return
+        if not rescanned and _devices_outdated(source, pick, device_note is not None):
+            if self._rescan_devices():
+                self._start_recording(source, rescanned=True)
+                return
+            if device_scan.inputs_changed():
+                # Something still has a stream open, a playback on its way out
+                # for one, and by the old list any device may be another one.
+                self.notify(
+                    "The audio devices have just changed while one was still in use — "
+                    "nothing was recorded. Press the hotkey again.",
+                    force=True,
+                )
+                return
         if system:
             if choice.refuse:
                 note = choice.note or (
