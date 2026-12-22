@@ -188,6 +188,12 @@ jobs:
           persist-credentials: false
           ref: 389c09b25b6f7e0074d57ef867312a0ec84cb048 # before the fixes
           path: before
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.lane == 'guard'
+        with:
+          persist-credentials: false
+          ref: 39e2244c5d73ee12238f06d4d2c743839c491f46
+          path: mid
       - name: Install dependencies
         run: |
           python -m pip install --quiet --upgrade pip
@@ -204,6 +210,14 @@ jobs:
         timeout-minutes: 24
         shell: pwsh
         run: python scripts/tmp_windows/drive.py ${{ matrix.lane }} head
+      - name: Before the review follow-ups (39e2244)
+        if: matrix.lane == 'guard'
+        continue-on-error: true
+        timeout-minutes: 14
+        shell: pwsh
+        env:
+          LTM_BASE: ${{ github.workspace }}/mid
+        run: python scripts/tmp_windows/drive.py ${{ matrix.lane }} mid
       - name: Before the fixes (389c09b)
         continue-on-error: true
         timeout-minutes: 14

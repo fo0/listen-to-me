@@ -1,3 +1,2 @@
 jobs: selftest lanes update exe smoke
-lanes: ["dictation", "front", "known", "devices", "start", "misc"]
-only: A6 A10 A11 A17 E6 E8 E9 E10 E11 E12 E13 H1 H1b H1c H2 H2b H3 H4 H4b C11 C12 C18 C24 C25 C26 G8 G11 G10 G12 M11 F7 F8 F9
+lanes: ["guard", "front", "secure", "known", "dictation", "devices", "keys", "start", "misc"]

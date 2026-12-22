@@ -58,7 +58,10 @@ def second(label):
     h = K.find("FIELD", r.fieldproc.pid); K.maximize(h); K.focus(h); time.sleep(.6); n = len(pids()); user_start(r, r.exe); t = time.time()
     while time.time() - t < 40 and not (K.foreground()[1] == "Listen To Me" and len(pids()) == n and time.time() - t > 4):
         time.sleep(.3)
-    time.sleep(1); f = K.foreground(); w = K.find("Listen To Me"); out = {"front": f[1], "program": K.image(f[2]), "on top": K.image(K.pid_at(960, 540)), "minimized": bool(w and K.u32.IsIconic(w)), "maximized": bool(w and K.u32.IsZoomed(w)), "after s": round(time.time() - t, 1), "processes": (n, len(pids()))}
+    time.sleep(1); f = K.foreground(); w = K.find("Listen To Me"); seen = [(round(time.time() - t, 1), bool(K.u32.IsIconic(f[0])), f[0] == w)]
+    while K.u32.IsIconic(w) and time.time() - t < 15:
+        time.sleep(.2)
+    seen.append((round(time.time() - t, 1), bool(K.u32.IsIconic(f[0])))); print("   iconic:", seen); out = {"front": f[1], "program": K.image(f[2]), "on top": K.image(K.pid_at(960, 540)), "minimized": bool(w and K.u32.IsIconic(w)), "maximized": bool(w and K.u32.IsZoomed(w)), "after s": round(time.time() - t, 1), "processes": (n, len(pids()))}
     r.shot("x7-" + label.replace(" ", "-")); K.maximize(h, False); return w, out
 
 

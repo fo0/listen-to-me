@@ -131,3 +131,14 @@ def show_endpoint(hint, on, flow="capture"):
 
 def pnp_state(instance):
     return _ps(f"Get-PnpDevice -InstanceId '{instance}' | % {{ $_.Status + ' ' + $_.Problem }}")
+
+
+def rename(endpoint_id, name):
+    """The name of an endpoint, as the Sound settings change it."""
+    from comtypes import GUID
+    from pycaw.api.mmdeviceapi.depend.structures import PROPERTYKEY, PROPVARIANT
+    from pycaw.pycaw import AudioUtilities
+    _com(); store = AudioUtilities.GetDeviceEnumerator().GetDevice(endpoint_id).OpenPropertyStore(2)
+    key = PROPERTYKEY(); key.fmtid = GUID("{a45c254e-df1c-4efd-8020-67d146a850e0}"); key.pid = 2
+    old = store.GetValue(ctypes.byref(key)).GetValue()
+    v = PROPVARIANT(); v.vt = 31; v.union.pwszVal = name; store.SetValue(ctypes.byref(key), ctypes.byref(v)); store.Commit(); time.sleep(1); return old

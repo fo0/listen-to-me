@@ -216,3 +216,30 @@ def screen(w, h):
     if u32.EnumDisplaySettingsW(None, -1, mode):
         struct.pack_into("<I", mode, 72, 0x180000); struct.pack_into("<II", mode, 172, w, h); u32.ChangeDisplaySettingsW(mode, 0)
     return [u32.GetSystemMetrics(i) for i in (0, 1)]
+
+
+def press(x, y, held=.12):
+    """A mouse click as slow as a human one."""
+    u32.SetCursorPos(int(x), int(y)); time.sleep(.04); i = IN(0); i.u.mi = MI(0, 0, 0, 2, 0, MARK); _send(i); time.sleep(held); i = IN(0); i.u.mi = MI(0, 0, 0, 4, 0, MARK); _send(i)
+
+
+_DESK = {}
+
+
+def secure(on):
+    """Another input desktop, which is what the lock screen and the UAC prompt
+    are: programs of the user's desktop cannot type while it is on."""
+    u32.CreateDesktopW.restype = u32.OpenDesktopW.restype = ctypes.c_void_p; u32.SwitchDesktop.argtypes = [ctypes.c_void_p]
+    u32.CreateDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]; u32.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    if not _DESK:
+        _DESK[True] = u32.CreateDesktopW("LTMsecure", None, None, 0, 0x10000000, None); _DESK[False] = u32.OpenDesktopW("Default", 0, False, 0x10000000)
+    return u32.SwitchDesktop(_DESK[on])
+
+
+def input_desktop():
+    """The name of the desktop that has the keyboard, or why it is not told."""
+    u32.OpenInputDesktop.restype = ctypes.c_void_p; h = u32.OpenInputDesktop(0, False, 1)
+    if not h:
+        return f"closed to us (error {ctypes.get_last_error()})"
+    b = ctypes.create_unicode_buffer(80); n = wintypes.DWORD(); u32.GetUserObjectInformationW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+    u32.GetUserObjectInformationW(h, 2, b, 160, ctypes.byref(n)); return b.value

@@ -83,6 +83,22 @@ def go(e):
 def combo(c): return [c.currentText(), [c.itemText(i) for i in range(c.count())]]
 def pick(c, text):
     k = next(i for i in range(c.count()) if text in c.itemText(i)); c.setCurrentIndex(k); c.activated.emit(k); return c.currentText()
+def front_spy():
+    from listen_to_me import foreground as F
+    if not hasattr(app, "_fs"):
+        app._fs = []; o = F._shell_in_front
+        def look():
+            v = o(); app._fs.append((round(time.time() % 1000, 2), v)); return v
+        F._shell_in_front = look
+    app._fs.clear()
+class KeyLog(QtCore.QObject):
+    def eventFilter(self, o, e):
+        if e.type() in (QtCore.QEvent.Type.KeyPress, QtCore.QEvent.Type.KeyRelease, QtCore.QEvent.Type.ShortcutOverride):
+            self.got.append((e.type().name, e.key(), e.isAutoRepeat(), e.timestamp(), e.nativeScanCode(), e.modifiers().value))
+        return False
+def keylog():
+    if not hasattr(app, "_kl"): app._kl = KeyLog()
+    app._kl.got = []; win().windowHandle().installEventFilter(app._kl)
 def spy():
     if not hasattr(app, "_ev"):
         app._ev = []; h = app._handle

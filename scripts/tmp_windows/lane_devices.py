@@ -336,3 +336,23 @@ def lost(r, latency=None):
 @case("C26 the first system-audio take after a start is complete (nothing lost while the model loads)", repeat=1)
 def c26(r):
     ready(); out = {k: [lost(r, k) for _ in range(4)] for k in (None, .5)}; return all(x[1] - x[0] < 20 for x in out[None]), "speech in ms, first and second take, texts, overflow lines; by latency given to PortAudio: " + brief(out)
+
+
+@case("C27 the default output has an emoji in a long name (W4: compared as MME cuts it)", repeat=1)
+def c27(r):
+    ready(); e = next(e for e in A.endpoints() if e["flow"] == "render" and "Hi-Fi Cable Input" in (e["name"] or "")); old = A.rename(e["id"], "Headset \U0001F3A7 of the living room no. 1")
+    try:
+        d = A.set_default_by("VB-Audio Hi-Fi", "render"); r.start(**SYS); time.sleep(.5); out = [old, d, A.defaults()["render"], r.c("from listen_to_me import winmm; print(ascii(winmm.default_output()))")]; x = r.take("meeting", "f10", cable="Hi-Fi Cable)"); lines = [ascii(l[-150:]) for l in r.log().splitlines() if "auto-selected" in l or "re-scanned" in l or "no loopback device" in l]
+        return said(x["text"], "tomorrow") and "living room" in str(lines) and "re-scanned" not in str(lines), brief([out, x, lines])
+    finally:
+        A.rename(e["id"], old); A.set_default_by("CABLE Input", "render")
+
+
+@case("C28 a default output without a loopback device (its name is simulated): one re-scan, then none", repeat=1)
+def c28(r):
+    ready(); r.start(**SYS); out = []; good = []
+    for name in ("LG TV (NVIDIA High Definition A", "Other TV (NVIDIA High Definitio"):
+        r.c(f"from listen_to_me import winmm; winmm.default_output = lambda: {name!r}")
+        for n in range(3):
+            x = r.take("report", "f10"); lines = r.log().splitlines(); scans, warned = sum("re-scanned the input devices" in l for l in lines), [l[-150:] for l in lines if "no loopback device for" in l]; good.append(said(x["text"], "report") and scans == len(warned) == (n == 0)); out.append((name[:8], n + 1, scans, warned, x["text"], x["msgs"]))
+    return all(good), brief([good, out])
