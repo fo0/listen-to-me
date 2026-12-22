@@ -326,9 +326,9 @@ def _store(app, retry: dict, text: str) -> str:
 
     The write is strict: the lenient default only logs a failed write, which
     here would report a transcript that never reached the disk. The take is
-    asked for twice, around the write, so a Delete… or "Clear history…"
-    (which removes the take first) can never land between the two and leave
-    the transcript of a deleted recording in the history. Taking it back out
+    asked for twice, around the write, so a Delete… or "Clear history…" that
+    lands between the two (it takes the transcript, then the recording) cannot
+    leave a transcript of a deleted recording in the history. Taking it out
     restores the transcript it replaced — unless the history was cleared
     meanwhile, which `remove` tells by not finding the new one.
     """
