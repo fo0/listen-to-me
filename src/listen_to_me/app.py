@@ -2707,7 +2707,7 @@ class App:
                 owed = ((" " if typed_any else "") + rest if rest else "") + tail
                 leftover = ""
                 # As in _insert_transcript: a take stopped on the Home page.
-                front = textless_front(self)
+                front = textless_front(self, foreground.PASSING_S) if owed else ""
                 if owed:
                     leftover = owed if front else self.injector.type_plain_blocking(owed)
                     if tail:
@@ -2825,11 +2825,12 @@ class App:
         Home page's button — or the Windows taskbar, the target window is not
         known, so the text goes to the clipboard. Decided now, not when the
         take was stopped: whoever changed to the target meanwhile gets the
-        insertion.
+        insertion — also while the taskbar still has the focus from the click
+        that changes to it.
         """
         # What `_process` just noted about this very transcript.
         kept = not getattr(self, "last_transcript_unstored", False)
-        front = textless_front(self)
+        front = textless_front(self, foreground.PASSING_S)
         if front:
             log.info("transcript not inserted — %s has the focus", front)
             where = (

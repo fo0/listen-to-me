@@ -8971,7 +8971,8 @@ def _tray_menu_gives_the_front_back():
     window give the front back to it, not only the ones for a take — also when a flyout, Start or Task View was open in
     between. Where that cannot be had — the window was closed, minimized or
     cloaked, Windows refuses, the user came from the desktop — the taskbar
-    counts like an own window: clipboard and a notification."""
+    counts like an own window: clipboard and a notification. Not while it is in
+    front only for the click that changes to another window."""
     import ctypes
     import types
 
@@ -8987,6 +8988,12 @@ def _tray_menu_gives_the_front_back():
     screen = types.SimpleNamespace(
         front=editor, minimized=False, refuses=False, owner=700, cloaked=0
     )
+    clock = types.SimpleNamespace(now=0.0, at=None)  # `at`: when the editor is up
+
+    def sleep(seconds):
+        clock.now += seconds
+        if clock.at is not None and clock.now >= clock.at:
+            screen.front, clock.at = editor, None
 
     def class_name(window, name, _size):
         name.value = classes[window]
@@ -9028,6 +9035,8 @@ def _tray_menu_gives_the_front_back():
         app = _StoringApp(Path(tmp))
         app.insert = lambda text: app.inserted.append(text)
         app.type_plain = lambda text: app.inserted.append(text) or ""
+        app.type_plain_blocking = app.type_plain
+        app.cursor_text, app.trailing_space = lambda text: text, lambda: ""
         app.clipboard_mode = lambda: "on_failure"
         app._insert_transcript, app._beep = App._insert_transcript.__get__(app), lambda _cue: None
         stub = _StubApp(Path(tmp))
@@ -9045,16 +9054,19 @@ def _tray_menu_gives_the_front_back():
             action.trigger()
             return screen.front
 
-        def told() -> str:
+        def told(**kwargs) -> str:
             app.messages.clear()
             app.inserted.clear()
             app.clipboard.clear()
-            app.take("These words.")
+            app.take("These words.", **kwargs)
             assert bool(app.inserted) != bool(app.messages), (app.inserted, app.messages)
             return app.messages[0][0] if app.messages else ""
 
+        real_time = foreground.time
+        foreground.time = types.SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
         try:
-            with _win32(user32=user32, dwmapi=dwmapi):
+            # No winmm: the microphone submenu goes by PortAudio's list alone.
+            with _win32(user32=user32, dwmapi=dwmapi), _quiet("winmm"):
                 foreground._user32.cache_clear()
                 foreground._dwmapi.cache_clear()
                 for action, event in (
@@ -9149,6 +9161,24 @@ def _tray_menu_gives_the_front_back():
                     assert choose(tray._act_toggle) == editor
                     screen.front = taskbar
                     assert told().startswith("The taskbar has the focus")
+                # Changing windows during the transcription: up after 0.2 s.
+                typed = types.SimpleNamespace(  # a live take with nothing typed yet
+                    committed_text="", committed_frames=0, join=lambda timeout: None,
+                    is_alive=lambda: False, hand_over=lambda: ("", False),
+                )
+                for live_take in (None, typed):
+                    screen.front, clock.at = taskbar, clock.now + 0.2
+                    assert told(live=live_take) == "" and app.inserted, live_take
+                # Never up, and an own window, which nothing waits for.
+                screen.front, since = taskbar, clock.now
+                assert told() and 0.3 <= clock.now - since < 0.4, clock.now - since
+                since, app.own_window_focused = clock.now, True
+                assert told() and clock.now == since
+                live._flush_pending()
+                assert clock.now == since
+                app.own_window_focused = False
+                live._flush_pending()
+                assert clock.now == since, "live typing has the next tick to look again"
                 # From the desktop no window is brought up that was left before.
                 for classes[desktop] in ("Progman", "WorkerW"):
                     assert choose(tray._act_toggle, desktop) == taskbar
@@ -9161,6 +9191,7 @@ def _tray_menu_gives_the_front_back():
                 assert app.inserted[-1] == "and then" and not live.pending
             assert foreground.textless_front(app) == "" or sys.platform == "win32"
         finally:
+            foreground.time = real_time
             foreground._user32.cache_clear()
             foreground._dwmapi.cache_clear()
             foreground._worked_in = None

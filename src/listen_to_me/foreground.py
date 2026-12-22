@@ -22,6 +22,7 @@ import ctypes
 import functools
 import logging
 import sys
+import time
 
 from . import APP_NAME
 
@@ -56,6 +57,11 @@ _OVERLAYS = frozenset(
 )
 
 _DWMWA_CLOAKED = 14
+
+# How long a finished transcript waits for the taskbar to leave the front: it is
+# there from the click on a window's button until that window is up.
+PASSING_S = 0.3
+_PASSING_POLL_S = 0.03
 
 # The window the user worked in and its process, or None. The process because
 # Windows gives the number of a closed window to a new one.
@@ -221,10 +227,17 @@ def _shell_in_front(user32) -> str:
     return "The taskbar" if name in _TASKBAR else "The desktop"
 
 
-def textless_front(app) -> str:
+def textless_front(app, patience: float = 0.0) -> str:
     """Who has the focus where text inserted now would be lost, as a message
-    names it; "" when there is nothing to say against inserting. Any thread.
+    names it; "" when there is nothing to say against inserting. Any thread —
+    but not Qt's with `patience`, the seconds to wait for the taskbar or the
+    desktop to give way. An own window stays, so nothing waits for it.
     getattr for the self-test's stubs."""
-    if getattr(app, "own_window_focused", False):
-        return APP_NAME
-    return _shell_in_front()
+    deadline = time.monotonic() + patience
+    while True:
+        if getattr(app, "own_window_focused", False):
+            return APP_NAME
+        front = _shell_in_front()
+        if not front or time.monotonic() >= deadline:
+            return front
+        time.sleep(_PASSING_POLL_S)
