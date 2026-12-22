@@ -10793,6 +10793,58 @@ def _autostart_refresh():
             autostart._launch_args = original
 
 
+def _autostart_creates_a_missing_run_key():
+    """Autostart can be switched on in a Windows profile where no program has
+    registered itself yet (W5): the Run key does not exist there, and opening
+    it to write failed. Reading and removing take a missing key for "no
+    entry" and leave none behind."""
+    import types
+
+    from listen_to_me import autostart
+
+    keys: dict[str, dict[str, str]] = {}
+
+    @contextlib.contextmanager
+    def opened(_root, path, _reserved=0, _access=0):
+        if path not in keys:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        yield path
+
+    def create(root, path, reserved=0, access=0):
+        assert access == winreg.KEY_SET_VALUE, "more access than writing takes"
+        keys.setdefault(path, {})
+        return opened(root, path)
+
+    def query(path, name):
+        if name not in keys[path]:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        return keys[path][name], 1
+
+    winreg = types.ModuleType("winreg")
+    winreg.HKEY_CURRENT_USER, winreg.KEY_SET_VALUE, winreg.REG_SZ = "HKCU", 2, 1
+    winreg.OpenKey, winreg.CreateKeyEx, winreg.QueryValueEx = opened, create, query
+    winreg.SetValueEx = lambda path, name, _reserved, _kind, value: keys[path].update({name: value})
+    winreg.DeleteValue = lambda path, name: keys[path].pop(name)
+    real, args = sys.modules.get("winreg"), autostart._launch_args
+    sys.modules["winreg"], autostart._launch_args = winreg, lambda: ["ListenToMe.exe"]
+    try:
+        with _win32():
+            assert autostart.stored_command() is None
+            autostart.disable()
+            assert not keys, keys
+            autostart.enable()
+            assert autostart.stored_command() == "ListenToMe.exe", keys
+            assert list(keys) == [autostart._WIN_RUN_KEY], keys
+            autostart.disable()
+            assert autostart.stored_command() is None
+    finally:
+        autostart._launch_args = args
+        if real is None:
+            del sys.modules["winreg"]
+        else:
+            sys.modules["winreg"] = real
+
+
 def _autostart_reporting():
     """A registration that doesn't take must be reported, not assumed: the
     Windows startup block is decoded, enable() reads its own write back, and
@@ -27952,6 +28004,7 @@ _LIGHT_CHECKS = [
     ("icon render", _icon_render),
     ("key picker key mapping", _key_mapping),
     ("autostart entry refresh", _autostart_refresh),
+    ("autostart creates a missing Run key", _autostart_creates_a_missing_run_key),
     ("autostart reports a failed registration", _autostart_reporting),
     ("updater version logic", _updater_logic),
     ("updater release history window", _updater_release_history_window),
