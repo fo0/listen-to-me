@@ -650,13 +650,15 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   all of them stay, also after the next change you save. A `config.json` saved
   with a byte order mark is read normally. (#534)
 - **Audio devices that come and go are noticed while the app runs.** An
-  unplugged microphone no longer makes every recording fail, one that comes
-  back is used again, and **Refresh** finds newly plugged devices. A picked
-  device is remembered by its name, not only by its place in the list. (#534)
+  unplugged microphone no longer makes every recording fail: the system default
+  records until it is back, then the picked one is used again, and **Refresh**
+  finds newly plugged devices. The pick is stored by its name
+  (`input_device_name`, `system_audio.device_name`), so another device that
+  takes its place in the list is no longer recorded instead. (#534)
 - **A device picked under "Other input devices" is really used** for system
   audio, as long as its name still matches. (#534)
 - **The setup wizard keeps the microphone you picked** when you press
-  **Refresh**, closes when you quit the app from the tray, and stays in front
+  **Refresh**, also one that is unplugged at the moment, closes when you quit the app from the tray, and stays in front
   when the app is started a second time — Settings opened behind it could
   overwrite its choices. (#534)
 - **Two hotkeys where one contains the other no longer fire both.** With
