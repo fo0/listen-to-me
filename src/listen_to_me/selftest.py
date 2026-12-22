@@ -9025,6 +9025,21 @@ def _mute_keybind_survives_a_superseded_stop():
     assert ("press", "shift") in events, "a toggle target must be re-tapped"
     assert mute._held == [] and mute._toggles == []
 
+    # A tap that fails midway leaves no key down, nor on the books, where the
+    # hotkeys ask what the app holds.
+    def _fails(key):
+        if key == "x":
+            raise RuntimeError("the key could not be sent")
+        events.append(("press", key))
+
+    events.clear()
+    mute._controller.press = _fails
+    mute._toggles = [["shift", "x"]]
+    with mute._lock:
+        mute._undo()
+    assert ("press", "shift") in events and ("release", "shift") in events, events
+    assert mute._held == [], mute._held
+
     # A worker whose generation was bumped must not touch a key at all.
     events.clear()
     mute._held = ["ctrl"]

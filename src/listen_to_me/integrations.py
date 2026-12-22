@@ -684,6 +684,7 @@ class MuteIntegrations:
             except Exception:
                 log.exception("mute integration: could not deactivate toggle target")
         self._toggles = []
+        self._release_held()  # what a tap that failed midway left down
 
     def _release_held(self) -> None:
         """Release the hold-mode keys in reverse press order (modifiers last).
