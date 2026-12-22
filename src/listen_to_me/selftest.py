@@ -17519,6 +17519,110 @@ def _history_page_joins_recordings_to_transcripts():
             again.deleteLater()
 
 
+def _history_delete_takes_the_recording_only_with_the_transcript():
+    """Delete… and "Clear history…" delete a take's recording only once its
+    transcript is off the disk (#534). A history that cannot be read, or not
+    be written, keeps both, and the message says that nothing was deleted —
+    the recording used to be gone by then. A row that is only a recording can
+    be deleted while the history is unreadable. Both go in one step under the
+    history's lock, so a retry finishing in between cannot store a transcript
+    for a recording that is being deleted."""
+    import time
+
+    from listen_to_me import history as history_module
+    from listen_to_me import settings_ui as _settings_module
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.failed_takes import FailedTakes
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+
+    from PySide6.QtWidgets import QMessageBox
+
+    class _YesBox:
+        StandardButton = QMessageBox.StandardButton
+        warned: list[str] = []
+
+        @staticmethod
+        def question(*_args, **_kwargs):
+            return QMessageBox.StandardButton.Yes
+
+        @classmethod
+        def warning(cls, _parent, _title, text, *_args, **_kwargs):
+            cls.warned.append(text)
+
+    def _full_disk(path, data):
+        raise OSError(28, "No space left on device")
+
+    audio = [0.1] * 16000
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.history.clear()
+        stub.failed_takes = store = FailedTakes(Path(tmp) / "failed-takes")
+        stub.retrying_take = None
+        stub.player = _FakePlayer()
+        now = time.time()
+        take = store.keep(audio, SOURCE_MIC, timestamp=now - 10, status="ok")
+        stub.history.add("Both or neither.", timestamp=take["time"])
+        alone = store.keep(audio, SOURCE_MIC, "boom", timestamp=now - 20)
+        entry = {"time": take["time"], "text": "Both or neither.", "recording": take}
+        path = stub.history.path
+        stored = path.read_text(encoding="utf-8")
+        window = SettingsWindow(stub)
+        real_box, real_write = _settings_module.QMessageBox, history_module.atomic_write_json
+        _settings_module.QMessageBox = _YesBox
+        try:
+            window._show_page("History")
+            path.write_text("{ truncated", encoding="utf-8")
+            window._delete_history_entry(entry)
+            assert len(_YesBox.warned) == 1, _YesBox.warned
+            assert "nothing was deleted" in _YesBox.warned[-1], _YesBox.warned
+            assert store.exists(take["id"]), "the recording went although nothing was deleted"
+            # …while a recording without a transcript needs no history.
+            window._delete_recording(dict(alone, recording_only=True))
+            assert not store.exists(alone["id"]) and len(_YesBox.warned) == 1, _YesBox.warned
+
+            path.write_text(stored, encoding="utf-8")
+            history_module.atomic_write_json = _full_disk
+            for delete in (lambda: window._delete_history_entry(entry), window._clear_history):
+                delete()
+                assert "nothing was deleted" in _YesBox.warned[-1], _YesBox.warned
+                assert store.exists(take["id"]) and path.read_text(encoding="utf-8") == stored
+            history_module.atomic_write_json = real_write
+            assert len(_YesBox.warned) == 3, _YesBox.warned
+
+            # It can be written again: both go, the recording inside the
+            # history's lock and after the transcript.
+            seen: list[tuple[bool, bool]] = []
+            for name in ("remove", "clear"):
+                def _seen(*args, _real=getattr(store, name)):
+                    on_disk = "Both or neither." in path.read_text(encoding="utf-8")
+                    seen.append((stub.history._lock.locked(), on_disk))
+                    return _real(*args)
+
+                setattr(store, name, _seen)
+            window._delete_history_entry(entry)
+            assert store.entries() == [] and stub.history.entries() == []
+            again = store.keep(audio, SOURCE_MIC, status="ok")
+            stub.history.add("Both or neither.", timestamp=again["time"])
+            window._clear_history()
+            assert store.entries() == [] and stub.history.entries() == []
+            assert seen == [(True, False)] * 2, seen
+            assert len(_YesBox.warned) == 3, _YesBox.warned
+            # A transcript already gone (trimmed meanwhile): its recording
+            # goes as announced, and the message says so.
+            again = store.keep(audio, SOURCE_MIC, status="ok")
+            window._delete_history_entry(
+                {"time": again["time"], "text": "Trimmed.", "recording": again}
+            )
+            assert store.entries() == [] and "its recording is deleted" in _YesBox.warned[-1]
+        finally:
+            history_module.atomic_write_json = real_write
+            _settings_module.QMessageBox = real_box
+            window.force_close()
+            window.deleteLater()
+
+
 def _playback_plays_a_kept_recording():
     """`playback.Player` (#506) through a fake `sounddevice` module — no
     device needed: it reads the wav on a worker thread, opens the stream at
@@ -24588,6 +24692,8 @@ _LIGHT_CHECKS = [
     ("surfaces name an unreadable history", _surfaces_name_an_unreadable_history),
     ("history page lists a failed take", _history_page_lists_a_failed_take),
     ("history page joins recordings to transcripts", _history_page_joins_recordings_to_transcripts),
+    ("history delete takes the recording only with the transcript",
+     _history_delete_takes_the_recording_only_with_the_transcript),
     ("playback plays a kept recording", _playback_plays_a_kept_recording),
     ("settings window edits the new options", _settings_window_edits_the_new_options),
     ("settings engine offers the Parakeet model and CPU threads",

@@ -22,6 +22,7 @@ import math
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .config import atomic_write_json
@@ -592,7 +593,12 @@ class TranscriptHistory:
                 return ""
         return entries[-1]["text"] if entries else ""
 
-    def remove(self, text: str, timestamp: float | None = None) -> bool:
+    def remove(
+        self,
+        text: str,
+        timestamp: float | None = None,
+        then: Callable[[], object] | None = None,
+    ) -> bool:
         """Delete a single stored transcript; True when one was removed.
 
         "Clear history" used to be the only way out of the store, so a single
@@ -613,8 +619,17 @@ class TranscriptHistory:
         so instead of reporting the transcript as already gone. A file that
         cannot be *written* re-raises the write error (logged by `_save`):
         the transcript is still on disk, and True would say otherwise.
+
+        `then` deletes what belongs to the transcript — its kept recording.
+        It is called once the transcript is known to be off the disk, matched
+        or not, and never when this raises: a recording deleted ahead of a
+        history that then could not be changed was gone under a message that
+        said nothing was (#534). It runs under the lock, so a retry storing
+        the same take's transcript comes either before all of this or after
+        the recording is gone, which it checks (`failed_takes_flow._store`).
         """
         text = str(text or "")
+        removed = False
         with self._lock:
             entries = self._load()
             for index in range(len(entries) - 1, -1, -1):
@@ -625,10 +640,13 @@ class TranscriptHistory:
                     continue
                 del entries[index]
                 self._save(entries, strict=True)
-                return True
-        return False
+                removed = True
+                break
+            if then is not None:
+                then()
+        return removed
 
-    def clear(self) -> None:
+    def clear(self, then: Callable[[], object] | None = None) -> None:
         """Drop every stored transcript.
 
         Writes without reading, deliberately: this is also the way back from a
@@ -637,10 +655,13 @@ class TranscriptHistory:
         action that cannot repair the file it exists to replace.
 
         Re-raises a failed write (see `remove`): the user asked for the
-        transcripts to be gone, and they are not.
+        transcripts to be gone, and they are not. `then` deletes the kept
+        recordings, after the write and under the lock (see `remove`).
         """
         with self._lock:
             self._save([], strict=True)
+            if then is not None:
+                then()
 
     # -------------------------------------------- internal (lock held by caller)
 

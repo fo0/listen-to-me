@@ -7377,9 +7377,10 @@ class SettingsWindow(QDialog):
         the list is re-rendered either way and says so.
 
         A transcript whose recording is still kept (#506) loses it too — the
-        question says so. The recording goes first, for the reason "Clear
-        history…" removes the takes first: a retry running now checks its
-        take right before and after storing its transcript.
+        question says so. Only once the transcript is off the disk, though,
+        and in one step with it (`then` of TranscriptHistory.remove): a
+        history that cannot be read or written keeps both, which is what the
+        message then says (#534).
         """
         from .history import HistoryUnavailable
 
@@ -7404,15 +7405,21 @@ class SettingsWindow(QDialog):
         unreadable = False
         failed = False
         audio_kept = False
-        if take_id:
-            self._stop_playback(take_id)
+
+        def remove_recording() -> None:
+            nonlocal audio_kept
             try:
                 self.app.failed_takes.remove(take_id)
             except Exception:
                 log.exception("could not delete the recording of the transcript")
                 audio_kept = True
+
+        if take_id:
+            self._stop_playback(take_id)
         try:
-            removed = self.app.history.remove(text, entry.get("time"))
+            removed = self.app.history.remove(
+                text, entry.get("time"), then=remove_recording if take_id else None
+            )
         except HistoryUnavailable:
             # Nothing was deleted, and saying "no longer in the history" here
             # would report the transcript as gone when the whole file is what
@@ -7436,13 +7443,15 @@ class SettingsWindow(QDialog):
         elif failed:
             QMessageBox.warning(
                 self, APP_NAME,
-                "The transcript could not be deleted — the history file could not be "
-                "written. See the log file.",
+                "The history file could not be written, so nothing was deleted. "
+                "See the log file.",
             )
         elif not removed:
             QMessageBox.warning(
                 self, APP_NAME,
-                "That transcript is no longer in the history — the list has been refreshed.",
+                "That transcript is no longer in the history"
+                + (" and its recording is deleted" if take_id and not audio_kept else "")
+                + " — the list has been refreshed.",
             )
         if audio_kept:
             QMessageBox.warning(
@@ -7575,22 +7584,30 @@ class SettingsWindow(QDialog):
             return
         cleared = takes_cleared = True
         self._stop_playback()
-        # The kept recordings first, and whatever the listing above said: one
-        # that could not be listed (and so was not counted) still holds audio,
-        # and "Clear" promises it is gone. First, because a retry running now
-        # checks its take right before and after storing its transcript —
-        # removing the take before the history is what keeps that transcript
-        # from landing in the history this click just emptied.
         store = getattr(self.app, "failed_takes", None)
-        if store is not None:
+
+        def clear_recordings() -> None:
+            # Whatever the listing above said: a recording that could not be
+            # listed (and so was not counted) still holds audio, and "Clear"
+            # promises it is gone.
+            nonlocal takes_cleared
+            if store is None:
+                return
             try:
                 store.clear()
             except Exception:
                 log.exception("could not delete the kept recordings")
                 takes_cleared = False
-        if count != 0:
+
+        if count == 0:
+            clear_recordings()  # no transcript to delete, so no file to write
+        else:
+            # In one step with the transcripts and only once those are gone
+            # (`then` of TranscriptHistory.remove): a history that cannot be
+            # written keeps the recordings too, and a retry running now does
+            # not store its transcript in the history this just emptied.
             try:
-                self.app.history.clear()
+                self.app.history.clear(then=clear_recordings)
             except Exception:
                 # Logged by the store. The list keeps every transcript, which
                 # without a word reads as a click that never registered.
@@ -7599,7 +7616,7 @@ class SettingsWindow(QDialog):
         if not cleared:
             QMessageBox.warning(
                 self, APP_NAME,
-                "The history could not be cleared — its file could not be written. "
+                "The history file could not be written, so nothing was deleted. "
                 "See the log file.",
             )
         if not takes_cleared:
