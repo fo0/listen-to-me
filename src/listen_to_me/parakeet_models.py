@@ -2,14 +2,14 @@
 
 A registry (``MODELS``, keyed by ``cfg["parakeet_model"]``) plus the file
 helpers both the backend and the Settings status card need: which files a
-quantization consists of, whether they are all on disk, and the pinned
-download of a model onnx-asr cannot fetch itself. Split out of
+quantization consists of, whether they are all on disk, and the download.
+Split out of
 ``transcriber_parakeet`` so the surfaces that only *name* the selected model
 (the Home card, the tray, the diagnostics) reach it without the backend, and
 so the backend module stays about loading and decoding.
 
 Qt-free and stdlib-only at import time — huggingface_hub is imported inside
-`fetch_pinned`, the one function that downloads.
+`fetch_files`, the one function that downloads.
 """
 
 from __future__ import annotations
@@ -26,13 +26,13 @@ class ParakeetModel:
     """One entry of the Parakeet model registry — what ``cfg["parakeet_model"]``
     selects.
 
-    Two ways to get the files. A ``revision`` of None is one of onnx-asr's own
-    presets: ``onnx_asr_model`` is the preset name and onnx-asr downloads it
-    itself (from the repo's main branch — it cannot pin anything). With a
-    revision the app downloads that exact commit through huggingface_hub and
-    hands the folder to onnx-asr, ``onnx_asr_model`` then naming the model
-    *type*; onnx-asr's ``load_model`` fetches nothing but its presets, and a
-    pinned commit keeps a third-party repo from changing under the app.
+    The app downloads the files itself (`fetch_files`) and hands the folder to
+    onnx-asr, for its own presets too: given a folder that exists, onnx-asr
+    takes it for a complete offline copy and never fetches what is missing.
+    A ``revision`` of None is such a preset, ``onnx_asr_model`` its name and
+    the repo's main branch what is downloaded, as onnx-asr would. With a
+    revision ``onnx_asr_model`` names the model *type*, and the pinned commit
+    keeps a third-party repo from changing under the app.
     """
 
     id: str  # the config value
@@ -44,7 +44,7 @@ class ParakeetModel:
     # mixes with the CT2/OpenVINO model folders — or the other Parakeet model —
     # in the same directory.
     dirname: str
-    revision: str | None = None  # pinned commit, None = an onnx-asr preset
+    revision: str | None = None  # pinned commit, None = an onnx-asr preset, from main
     # The one language the model understands; None = multilingual, detected.
     language: str | None = None
     # Whether every graph of either quantization keeps its weights in an
@@ -178,17 +178,38 @@ def missing_files(model: ParakeetModel, folder, quantization: str | None) -> lis
     ]
 
 
+def present_size(model: ParakeetModel, quantization: str | None, path) -> int:
+    """Bytes of the files of `quantization` a `fetch_files` into `path` (None =
+    the Hugging Face cache) finds in place and does not download. Offline; a
+    file that cannot be asked for counts as missing."""
+    total = 0
+    for name in model_files(model, quantization):
+        try:
+            file = os.path.join(str(path), name) if path is not None else None
+            if file is None:
+                from huggingface_hub import try_to_load_from_cache
+
+                file = try_to_load_from_cache(model.repo, name, revision=model.revision)
+            if isinstance(file, str):  # not None, nor the hub's "no such file" marker
+                total += os.path.getsize(file)
+        except Exception:
+            log.debug("no size on disk for %s of %s", name, model.repo, exc_info=True)
+    return total
+
+
 def model_path(model: ParakeetModel, model_dir) -> str | None:
     """The backend's own folder under a custom model_dir; None = the HF cache."""
     return os.path.join(str(model_dir), model.dirname) if model_dir else None
 
 
-def fetch_pinned(model: ParakeetModel, quantization: str | None, path, *, offline: bool) -> str:
-    """Download (or, offline, locate) the pinned commit of `model` — only the
-    files of `quantization`, so an int8 choice never fetches the 2.4 GB fp32
-    weights — and return the folder holding them.
+def fetch_files(model: ParakeetModel, quantization: str | None, path, *, offline: bool) -> str:
+    """Download (or, offline, locate) the files of `model` — only those of
+    `quantization`, so an int8 choice never fetches the 2.4 GB fp32 weights —
+    and return the folder holding them.
 
     Into `path` when a custom model folder is set, else the Hugging Face cache.
+    What is already there stays and is not fetched again: an interrupted
+    download is completed, and a second quantization lands beside the first.
     A download that came back without every file — huggingface_hub returns an
     existing local folder as-is when the Hub cannot be reached — is reported
     here, by name, instead of as a cryptic ONNX Runtime error later.
@@ -223,9 +244,8 @@ def download_filter(model: ParakeetModel, quantization: str | None):
 
     Each repo ships both variants side by side (int8 ≈ 0.7 GB next to fp32 ≈
     2.5 GB), so counting all of it would leave an int8 download stuck at a
-    fifth of the bar. The files counted are exactly the ones fetched: the
-    pinned download asks for `model_files` by name, and onnx-asr's own preset
-    download asks for the same set by pattern.
+    fifth of the bar. The files counted are exactly the ones fetched:
+    `fetch_files` asks for `model_files` by name.
     """
     wanted = frozenset(model_files(model, quantization))
 

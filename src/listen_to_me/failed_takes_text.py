@@ -31,7 +31,7 @@ DEFAULT_RETENTION_DAYS = 1
 # "pending" before the transcription starts, then settled.
 STATUS_PENDING = "pending"  # being transcribed — or interrupted, until the next start
 STATUS_OK = "ok"  # a transcript exists
-STATUS_EMPTY = "empty"  # no speech recognized, or dropped as filler
+STATUS_EMPTY = "empty"  # no speech recognized, or dropped as filler or by the rules
 STATUS_FAILED = "failed"  # the transcription raised
 STATUSES = (STATUS_PENDING, STATUS_OK, STATUS_EMPTY, STATUS_FAILED)
 
@@ -41,6 +41,14 @@ STATUSES = (STATUS_PENDING, STATUS_OK, STATUS_EMPTY, STATUS_FAILED)
 # before it was changed would then be wrong.
 KEPT_NOTE = "The recording is kept — retry it in Settings → History."
 NOT_KEPT_NOTE = "The recording could not be kept — see the log file."
+# A transcript the history did not take, as the end of a sentence about it: with
+# its recording still kept (whatever the retention, a day at least), the words
+# are one "Transcribe again" away; without it, only the reason is left to name.
+UNWRITTEN_NOTE = "could not be saved to the history. See the log file."
+UNWRITTEN_KEPT_NOTE = (
+    "could not be saved to the history, but the recording is kept — transcribe it "
+    "again in Settings → History."
+)
 STAYS_NOTE = "The recording stays in Settings → History."
 RETRY_DONE = "Retry worked — the transcript is in Settings → History."
 RETRY_BUSY = "Finish the current recording first, then retry it."
@@ -55,15 +63,27 @@ RETRY_DELETED = (
 # A retry that failed after its take's retention ran out: the pin kept it for
 # the retry only, and the next listing purges it.
 EXPIRED_NOTE = "Its retention time is over, so the recording is deleted now."
-# A re-transcription of a take that already has a transcript did not deliver:
-# the transcript it has is not touched.
-TRANSCRIPT_STAYS_NOTE = "The transcript it already has stays in Settings → History."
+# A re-transcription of a take that already has a transcript stored nothing:
+# recording and transcript are not touched.
+TRANSCRIPT_STAYS_NOTE = (
+    "The recording and the transcript it already has stay in Settings → History."
+)
 # The one automatic second attempt ("transcription_auto_retry").
 AUTO_RETRY_NOTE = "Transcription failed — trying once more."
 # A take cut short by a quit or a crash, as its row says it at the next start.
 INTERRUPTED_ERROR = "The app was closed before the transcription finished."
 EMPTY_NO_SPEECH = "No speech was recognized."
 EMPTY_FILLER = "Dropped as filler — the recording carried no signal."
+# The user's own rules deleted every word ("thank you. =>"): the row's reason,
+# and what the notification of a fresh take and of a retry says.
+EMPTY_REPLACED = "Your text replacement rules removed the whole transcript."
+REPLACED_NOTE = (
+    "Nothing to insert — your text replacement rules (Settings → Engine) removed the "
+    "whole transcript."
+)
+RETRY_REPLACED = (
+    "Your text replacement rules (Settings → Engine) removed the whole transcript of the retry."
+)
 # "Don't insert this transcript" during a retry, which never inserts anything.
 RETRY_WITHHOLD = "Nothing to hold back — a retried recording is never inserted at the cursor."
 
@@ -153,6 +173,7 @@ def delete_prompt(entry: dict) -> str:
 # (`row_status`), and the line under it when the take stored no error.
 ROW_FAILED = "Transcription failed"
 ROW_EMPTY = "No speech recognized"
+ROW_EMPTIED = "No text left"  # speech was recognized; the user's rules deleted it
 ROW_TRANSCRIBING = "Transcribing…"
 ROW_NO_TRANSCRIPT = "Recording — its transcript is not in the history"
 NO_ERROR_RECORDED = "No error message was recorded."
@@ -175,7 +196,7 @@ def row_status(entry: dict, transcribing: bool = False) -> tuple[str, str, str]:
     if status == STATUS_OK:
         return ROW_NO_TRANSCRIPT, "hint", ""
     if status == STATUS_EMPTY:
-        return ROW_EMPTY, "hint", error
+        return ROW_EMPTIED if error == EMPTY_REPLACED else ROW_EMPTY, "hint", error
     if status == STATUS_PENDING:
         if transcribing:
             return ROW_TRANSCRIBING, "hint", ""

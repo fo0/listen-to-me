@@ -42,14 +42,17 @@ from .choices import (
     SOURCE_MIC,
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
-    known_input_device_name,
     language_label,
+    microphone_in_use,
     source_label,
 )
+from .config import inserts_system_audio
+from .engine_fallback import running_config
 from .glyphs import glyph_icon
 from .history import preview_text
 from .keymap import pretty_keys
 from .qtutil import copy_with_feedback, elastic_label, tab_after
+from .transcriber import _GPU_ONLY_COMPUTE
 
 # From the tray, like the floating icon does: the take clock is rendered on
 # three surfaces now and they must never disagree about the same second.
@@ -103,7 +106,7 @@ _BACKEND_SHORT = {
 
 # The hero button's tooltip while it starts a take. Set per state, not once at
 # construction: the same button becomes the "Stop" of whichever take is
-# running, and "Start a recording now" on a button labelled "Stop & insert" is
+# running, and "Start a recording now" on a button labelled "Stop & transcribe" is
 # not terse, it is wrong.
 _START_TOOLTIP = (
     "Start a recording now — same as pressing the global hotkey. "
@@ -649,6 +652,13 @@ class HomePage(QWidget):
         self._refresh_recent()
         self.set_state(getattr(self._app, "state", "idle"))
 
+    def refresh_engine(self) -> None:
+        """The app switched engines by itself (the VRAM fallback): only the
+        parts that name the engine. A full `refresh` would rebuild the recent
+        transcripts under a user who did nothing."""
+        self._refresh_stats()
+        self._refresh_active_features()
+
     @staticmethod
     def _clear_layout(layout) -> None:
         """Remove and delete every widget in `layout`. Detach + hide first:
@@ -706,9 +716,14 @@ class HomePage(QWidget):
         self._fill_caps(self._sys_chips_row, system, sys_caption)
         self._sys_chips_wrap.setVisible(bool(system))
 
-    def _cfg_str(self, key: str, default: str) -> str:
+    def _engine_str(self, key: str, default: str) -> str:
+        """One setting of the running engine, as text. A device that failed
+        this session is the CPU, whatever the setting says."""
+        if key in ("device", "openvino_device"):
+            if getattr(getattr(self._app, "transcriber", None), "_forced_cpu", False):
+                return "cpu"
         try:
-            val = self.cfg[key]
+            val = running_config(self._app)[key]
         except Exception:
             return default
         return str(val).strip() if val is not None else default
@@ -723,33 +738,38 @@ class HomePage(QWidget):
             prec = str(runtime[1]).strip() if len(runtime) >= 2 and runtime[1] else ""
             return f"{short_backend} · {dev} ({prec})" if prec else f"{short_backend} · {dev}"
         if backend == "parakeet":
-            dev = self._cfg_str("device", "auto")
-            quant = self._cfg_str("parakeet_quantization", "int8")
+            dev = self._engine_str("device", "auto")
+            quant = self._engine_str("parakeet_quantization", "int8")
             dev_label = "Auto" if dev.lower() == "auto" else dev.upper()
             return f"{short_backend} · {dev_label} ({quant})" if quant else f"{short_backend} · {dev_label}"
         if backend == "openvino":
-            dev = self._cfg_str("openvino_device", "auto")
-            prec = self._cfg_str("openvino_precision", "int8")
+            dev = self._engine_str("openvino_device", "auto")
+            prec = self._engine_str("openvino_precision", "int8")
             dev_label = "Auto" if dev.lower() == "auto" else dev.upper()
             return f"{short_backend} · {dev_label} ({prec})" if prec else f"{short_backend} · {dev_label}"
-        dev = self._cfg_str("device", "auto")
-        ct = self._cfg_str("compute_type", "auto")
+        dev = self._engine_str("device", "auto")
+        ct = self._engine_str("compute_type", "auto")
         dev_label = "Auto" if dev.lower() == "auto" else dev.upper()
+        if dev.lower() == "cpu" and ct in _GPU_ONLY_COMPUTE:
+            ct = "auto"  # as resolve_runtime: the CPU runs its own choice
         if ct and ct.lower() != "auto":
             return f"{short_backend} · {dev_label} ({ct})"
         return f"{short_backend} · {dev_label}"
 
     def _refresh_stats(self) -> None:
-        backend = self.cfg["backend"]
+        # The engine that is running, which is not the one on the Engine page
+        # while the VRAM fallback transcribes.
+        cfg = running_config(self._app)
+        backend = cfg["backend"]
         parakeet = None
         if backend == "parakeet":
             from .parakeet_models import parakeet_model
 
-            parakeet = parakeet_model(self.cfg["parakeet_model"])
+            parakeet = parakeet_model(cfg["parakeet_model"])
             self.card_model.value.setText(parakeet.title)
             self.card_model.detail.setText(self._format_runtime_detail(backend))
         else:
-            model = str(self.cfg["model"])
+            model = str(cfg["model"])
             self.card_model.value.setText(model.rsplit("/", 1)[-1])
             self.card_model.detail.setText(self._format_runtime_detail(backend))
         if parakeet is not None and parakeet.language:
@@ -771,7 +791,7 @@ class HomePage(QWidget):
         # Never call PortAudio synchronously on the UI thread: read only the
         # cached/known device name (like tray.py), falling back cleanly.
         device = self.cfg["input_device"]
-        known = known_input_device_name(device)
+        known = microphone_in_use(self.cfg)
         if known:
             mic_label = known
         elif isinstance(device, int) and not isinstance(device, bool):
@@ -807,7 +827,8 @@ class HomePage(QWidget):
         except Exception:
             pass
         try:
-            if bool(self.cfg["live_typing"]) and self.cfg["backend"] == "faster-whisper":
+            backend = running_config(self._app)["backend"]
+            if bool(self.cfg["live_typing"]) and backend == "faster-whisper":
                 parts.append("Live typing: On")
         except Exception:
             pass
@@ -997,7 +1018,8 @@ class HomePage(QWidget):
         elif system_mode == "hold":
             tail = f"{plays} while the keys are held."
         else:
-            tail = f"{plays} — press once to start, again to insert."
+            again = "insert" if inserts_system_audio(self.cfg) else "copy the text"
+            tail = f"{plays} — press once to start, again to {again}."
         return f"Press the {source_label(SOURCE_MIC)} hotkey in any app. {mode_hint} {tail}"
 
     def set_state(self, state: str) -> None:
@@ -1022,21 +1044,33 @@ class HomePage(QWidget):
             if self.cfg["hotkey_mode"] == "hold"
             else "Press once to start, press again to insert."
         )
+        source = self._source()
+        inserts = source == SOURCE_MIC or inserts_system_audio(self.cfg)
         if state == "recording":
-            source = self._source()
             name = source_label(source)
             self.state_label.setText(self._recording_state_text())
-            self.hint_label.setText("Stop to transcribe and insert the text at the cursor.")
+            self.hint_label.setText(
+                "Stop to transcribe — the text is inserted into the window in front by "
+                "then, unless that is this one."
+                if inserts
+                else "Stop to transcribe — the text is copied to the clipboard."
+            )
             # Which take this stops belongs on the button, not only in the
             # headline: the microphone's label stays what it was, the second
             # source names itself so the parenthesis and the posted event
             # (see _toggle) always agree about what is being stopped.
             self.record_button.setText(
-                "Stop && insert" if source == SOURCE_MIC else f"Stop && insert ({name})"
+                "Stop && transcribe" if source == SOURCE_MIC else f"Stop && transcribe ({name})"
+            )
+            # No promise to insert: with the click, this window is in front.
+            where = (
+                "The text is inserted at the cursor of the window in front by then — if "
+                "that is still this window, a notification says where the text is."
+                if inserts
+                else "The text is copied to the clipboard."
             )
             self.record_button.setToolTip(
-                f"Stop the running {name} recording — the transcript is inserted "
-                "at the cursor of the focused field."
+                f"Stop the running {name} recording and transcribe it. {where}"
             )
             self.record_button.setEnabled(True)
             self.cancel_button.setText("Cancel")
@@ -1044,7 +1078,12 @@ class HomePage(QWidget):
             self.cancel_button.setVisible(True)
         elif state == "processing":
             self.state_label.setText(transcribing_label())
-            self.hint_label.setText("The text is inserted at the cursor in a moment.")
+            self.hint_label.setText(
+                "The text is inserted into the window in front in a moment, unless that is "
+                "this one."
+                if inserts
+                else "The text is copied to the clipboard in a moment."
+            )
             self.record_button.setText("Transcribing…")
             self.record_button.setToolTip(_START_TOOLTIP)
             self.record_button.setEnabled(False)

@@ -226,6 +226,14 @@ def _form_height_cap():
     honours; it is re-measured whenever the width, the text or the font can
     have changed. Other layouts already do height-for-width, and a cap would
     only re-centre the label in its row there, so they are left alone.
+
+    A new text is announced by nothing but the `Paint` that shows it, and
+    measuring on every one of them never ends: a label with selectable text
+    answers `heightForWidth()` with another update, so an open page kept a
+    whole core busy repainting itself. A `Paint` therefore measures only when
+    something the height depends on differs from the last one that did, and
+    once after each of the other events: they come here before the label has
+    dealt with them, so a selectable one still answers for its old font then.
     """
     global _FORM_HEIGHT_CAP
     if _FORM_HEIGHT_CAP is None:
@@ -240,17 +248,28 @@ def _form_height_cap():
             QEvent.Type.StyleChange,
         )
 
+        def basis(label) -> str:
+            """What the cap was computed from, and the cap itself."""
+            return repr((
+                label.width(), label.text(), label.font().key(), label.devicePixelRatioF(),
+                label.wordWrap(), label.minimumHeight(), label.maximumHeight(),
+            ))
+
         class _Cap(QObject):
             def eventFilter(self, label, event):  # noqa: N802 (Qt naming)
                 if event.type() in watched:
                     parent = label.parentWidget()
                     form = parent.layout() if parent is not None else None
                     if isinstance(form, QFormLayout) and form.indexOf(label) >= 0:
+                        paint = event.type() == QEvent.Type.Paint
+                        if paint and label.property("_capBasis") == basis(label):
+                            return False
                         need = label.heightForWidth(label.width())
                         if need > 0:
                             need = max(need, label.minimumHeight())
                             if label.maximumHeight() != need:
                                 label.setMaximumHeight(need)
+                        label.setProperty("_capBasis", basis(label) if paint else None)
                 return False
 
         _FORM_HEIGHT_CAP = _Cap()
@@ -356,6 +375,28 @@ def tab_after(anchor, container) -> None:
             continue
         QWidget.setTabOrder(previous, widget)
         previous = widget
+
+
+def own_window_takes_no_text() -> bool:
+    """Whether the keyboard belongs to one of the app's own windows, and there
+    to nothing that text can go into (`App.own_window_focused`).
+
+    A field the user can write in — a prompt, the replacement rules — is a
+    target like any other: dictating into it works. A spin box is none, it
+    refuses a sentence. The floating icon and its bubble never take the focus.
+    Nor does the tray icon, but where it is a window of its own (X11 trays that
+    embed one) Qt calls that active while another program has the keyboard. No
+    window manager handles it, which tells it from the real ones.
+    """
+    from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+
+    window = QApplication.activeWindow()
+    if window is None or window.windowFlags() & Qt.WindowType.BypassWindowManagerHint:
+        return False
+    field = QApplication.focusWidget()
+    return not (
+        isinstance(field, (QLineEdit, QPlainTextEdit, QTextEdit)) and not field.isReadOnly()
+    )
 
 
 @contextmanager

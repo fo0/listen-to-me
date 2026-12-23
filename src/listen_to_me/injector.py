@@ -82,6 +82,21 @@ def _clip_text_equal(stored: str | None, text: str) -> bool:
     return (stored or "").replace("\r\n", "\n") == text.replace("\r\n", "\n")
 
 
+def held_keys(vks) -> set[int] | None:
+    """Those of the Windows virtual keys `vks` that are down right now, or None
+    where the keyboard cannot be polled (off Windows, or the call failed)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        return {vk for vk in vks if user32.GetAsyncKeyState(vk) & 0x8000}
+    except Exception:
+        log.debug("key state poll failed", exc_info=True)
+        return None
+
+
 def modifiers_down() -> bool:
     """Best-effort check whether a modifier key is physically held right now.
 
@@ -91,16 +106,7 @@ def modifiers_down() -> bool:
     poll (GetAsyncKeyState); elsewhere this returns False and the hold-mode
     gate in app._live_typing_gate() is the protection instead.
     """
-    if sys.platform != "win32":
-        return False
-    try:
-        import ctypes
-
-        user32 = ctypes.windll.user32
-        return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in _WIN32_MODIFIER_VKS)
-    except Exception:
-        log.debug("modifier state poll failed", exc_info=True)
-        return False
+    return bool(held_keys(_WIN32_MODIFIER_VKS))
 
 
 def wait_for_quiet_modifiers(timeout: float, poll: float = _SETTLE_POLL_S) -> bool:
@@ -133,7 +139,30 @@ def wait_for_quiet_modifiers(timeout: float, poll: float = _SETTLE_POLL_S) -> bo
     return True
 
 
+def _typist():
+    """What types plain characters into the focused window. Not pynput on
+    Windows, where Caps Lock and dead keys would change them (`unicode_input`).
+
+    One for a whole text elsewhere, never one per word: a new Controller is a
+    new connection on X11 and reads the keyboard layout again on macOS."""
+    if sys.platform == "win32":
+        from .unicode_input import type_text
+
+        return type_text
+    from pynput.keyboard import Controller
+
+    return Controller().type
+
+
+# Why typing stopped, as a message to the user puts it.
+_MODIFIER_HELD = "A modifier key was held down"
+_REFUSED = "Windows took no typing: the lock screen or a prompt had the keyboard"
+
+
 class Injector:
+    # What made type_plain() stop short the last time.
+    blocked_by = _MODIFIER_HELD
+
     def __init__(self, cfg: Config):
         self.cfg = cfg
 
@@ -165,7 +194,8 @@ class Injector:
         used (no clipboard backend on this platform, or another application
         holding it open): the transcript already exists at that point, so
         dropping it because a clipboard write failed would be the worst
-        possible outcome. Only a failure of both paths propagates.
+        possible outcome. Only a failure of both paths propagates; typing
+        fails, too, when Windows took none of the characters.
 
         Returns whether the transcript is on the clipboard afterwards — either
         because paste mode left it there or because `clipboard_copy = "always"`
@@ -237,9 +267,22 @@ class Injector:
             return False
         return True
 
-    def _type(self, text: str, suffix: str = "") -> None:
-        from pynput.keyboard import Controller
+    def clipboard_has(self, text: str) -> bool:
+        """Whether `text`, or what `insert` made of it, is on the clipboard —
+        reads only, so it is no breach of `clipboard_copy = "off"`: a paste
+        that failed half-way leaves the transcript there under every policy
+        unless there was old content to restore. False when unreadable."""
+        try:
+            import pyperclip
 
+            stored = pyperclip.paste()
+        except Exception:
+            log.debug("could not read the clipboard", exc_info=True)
+            return False
+        pasted = self.cursor_text(text) + self.trailing_space()
+        return _clip_text_equal(stored, text) or _clip_text_equal(stored, pasted)
+
+    def _type(self, text: str, suffix: str = "") -> None:
         # Typed under a held Ctrl/Alt/Win every character is a shortcut in the
         # focused window; the live-typing path (type_plain) pauses for the same
         # reason. Refusing is the only safe outcome once the wait runs out.
@@ -250,38 +293,47 @@ class Injector:
             )
             raise ModifierHeldError("a modifier key was held down")
         # pynput maps \n and \t to real Enter/Tab presses — in a chat box or a
-        # terminal that submits instead of typing. Whisper output is flat, but
+        # terminal that submits instead of typing (`unicode_input` sends them
+        # as characters, which is no better there). Whisper output is flat, but
         # assistant output arrives verbatim, so every simulated-typing path
         # gets the sanitized text; pasting is unaffected (a pasted newline
         # presses no key). The trailing space goes on after sanitizing, which
         # would otherwise strip it as trailing whitespace.
-        Controller().type(sanitize_typed_text(text) + suffix)
+        typed = sanitize_typed_text(text) + suffix
+        if typed and _typist()(typed) == len(typed):
+            # Windows refused every character (off Windows nothing is counted).
+            raise RuntimeError(_REFUSED)
 
     def type_plain(self, text: str) -> str:
         """Type already-sanitized plain text word by word, re-checking the
         physical modifier state between words. Stops as soon as a modifier is
-        held and returns the untyped remainder ("" when everything went out) —
-        the caller retries later. This is the only insertion path live typing
-        uses: no clipboard, no chords, only printable characters.
+        held, or Windows takes no typing, and returns the untyped remainder (""
+        when everything went out) — the caller retries later, and `blocked_by`
+        says what it was. This is the only insertion path live typing uses: no
+        clipboard, no chords, only printable characters.
         """
         if not text:
             return ""
-        from pynput.keyboard import Controller
-
-        keyboard = Controller()
+        type_text = None  # not before the first word: the caller may be polling
         words = text.split(" ")
         for i, word in enumerate(words):
             if modifiers_down():
                 rest = " ".join(words[i:])
                 log.info("typing paused (%d chars pending) — modifier key held", len(rest))
+                self.blocked_by = _MODIFIER_HELD
                 return rest
-            keyboard.type(word + (" " if i < len(words) - 1 else ""))
+            type_text = type_text or _typist()
+            chunk = word + (" " if i < len(words) - 1 else "")
+            if chunk and type_text(chunk) == len(chunk):
+                self.blocked_by = _REFUSED  # logged with the error code there
+                return " ".join(words[i:])
         return ""
 
     def type_plain_blocking(self, text: str, timeout: float = 10.0) -> str:
-        """type_plain(), but wait for held modifiers to be released — used for
-        the final flush after a recording, where the user may still hold the
-        stop-hotkey chord for a moment. Gives up after `timeout` seconds and
+        """type_plain(), but wait for held modifiers to be released, or for a
+        prompt to give the keyboard back — used for the final flush after a
+        recording, where the user may still hold the stop-hotkey chord for a
+        moment. Gives up after `timeout` seconds and
         returns the untyped remainder: typing despite a held modifier could
         fire shortcuts in whatever has focus by then (a modifier held that
         long means the user is doing something else entirely), so the caller
@@ -295,7 +347,7 @@ class Injector:
                 return ""
             if time.monotonic() >= deadline:
                 log.warning(
-                    "modifier still held after %.0fs — %d chars left untyped", timeout, len(rest)
+                    "%d chars left untyped after %.0fs — %s", len(rest), timeout, self.blocked_by
                 )
                 return rest
             time.sleep(0.05)

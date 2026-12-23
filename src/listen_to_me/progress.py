@@ -9,9 +9,9 @@ Two shapes of source feed it:
 
 - The updater streams its asset itself and counts bytes as they arrive, so it
   reports exact progress with no help from here (``updater.download_asset``).
-- The model downloads are performed *inside* faster-whisper, onnx-asr and
-  huggingface_hub, none of which offers a progress callback reachable without
-  reaching into its internals. What all of them do share is where the bytes
+- The model downloads are performed *inside* faster-whisper and
+  huggingface_hub, neither of which offers a progress callback reachable without
+  reaching into its internals. What both do share is where the bytes
   land: a directory on disk. :class:`DownloadWatcher` polls that directory's
   size from a background thread and reports it against the repo's total size
   from the Hugging Face metadata.
@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -47,10 +49,17 @@ _MIN_TOTAL_BYTES = 1024 * 1024
 
 # Cap on the metadata request in hub_repo_size, in seconds. HfApi.model_info
 # defaults to no timeout at all, and the size is read before the download
-# starts: a stalled connection would hold the model load forever, while
-# huggingface_hub bounds its own download requests (HF_HUB_DOWNLOAD_TIMEOUT /
-# HF_HUB_ETAG_TIMEOUT, 10 s each). The same 10 s here.
+# starts: a stalled connection would hold the model load forever. Shorter than
+# what netutil.bound_hub_requests gives the download's own metadata requests,
+# because a miss here costs only the percentage.
 _METADATA_TIMEOUT_S = 10.0
+
+# What huggingface_hub calls a file while it downloads it: 8 hex digits, drawn
+# anew for each attempt, in front of the suffix. Older versions have no digits
+# there and continue the file in the next attempt, so theirs is not matched.
+_PARTIAL_FILE = re.compile(r".+\.[0-9a-f]{8}\.incomplete")
+
+_LOADED_AT = time.time()  # with the app: updater.py imports this module
 
 
 def format_size(num_bytes: int | None) -> str:
@@ -145,6 +154,33 @@ def hub_repo_size(
         log.debug("could not read the size of %r from the hub", repo, exc_info=True)
         return None
     return total if total >= _MIN_TOTAL_BYTES else None
+
+
+def drop_cut_off_downloads(directory) -> None:
+    """Delete the partial files under `directory` whose download ended with its
+    process: a quit, a crash, a shutdown. For the start of a new download.
+
+    huggingface_hub deletes the partial file of an attempt that fails and never
+    reads one of an earlier attempt. One that its process had no time to delete
+    stays for good, up to 3 GB each time (#534), and `DownloadWatcher` takes it
+    for a part that is already there. A file written to since this module was
+    loaded is left alone: a download, ours or another program's, may still be
+    at it. Best effort, never raises.
+    """
+    if directory is None:
+        return
+    for root, _dirs, files in os.walk(directory):
+        for name in files:
+            if not _PARTIAL_FILE.fullmatch(name):
+                continue
+            path = os.path.join(root, name)
+            try:
+                stat = os.stat(path, follow_symlinks=False)
+                if stat.st_mtime < _LOADED_AT:
+                    os.unlink(path)
+                    log.info("removed %s, left by a download that was cut off", path)
+            except OSError:
+                log.debug("could not remove the partial download %s", path, exc_info=True)
 
 
 def directory_size(path) -> int:

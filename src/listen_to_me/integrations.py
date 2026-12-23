@@ -218,7 +218,60 @@ def _hold_mode_skip_reason(
     return None
 
 
-def _synth_keys(keys: list, key_code_cls) -> list:
+def own_hotkey_fired(
+    cfg, keybind: str, mode: str, platform: str = sys.platform
+) -> tuple[str, str] | None:
+    """The app's own hotkey that sending this mute keybind would set off, as
+    (source name, combination), or None when it sets off none.
+
+    A keybind that contains a hotkey completes it too (Slack's Ctrl+Shift+Space
+    next to a Ctrl+Space hotkey), so the tap that mutes the app at the start of
+    a take also stopped that take, and the tap at its end started the next one,
+    for as long as the app ran. ``Hotkeys.fired_by`` knows where the keys the
+    app sends reach its own listener at all. `cfg` is the config or the values
+    Save collected, which is why Settings asks the same question.
+    """
+    from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
+    from .hotkeys import Hotkeys
+
+    for source, keys in ((SOURCE_MIC, cfg), (SOURCE_SYSTEM, cfg["system_audio"])):
+        combo = str(keys["hotkey"] or "").strip()
+        if source == SOURCE_MIC and keys["hotkey_mode"] == mode == "hold":
+            # Pressed while the hotkey is down anyway and released once the
+            # take is over: nothing is left to set off.
+            continue
+        if combo and Hotkeys.fired_by(combo, keys["hotkey_mode"], keybind, platform):
+            return source_label(source), combo
+    return None
+
+
+def modifier_hold_target(settings) -> dict | None:
+    """The first mute target of an ``integrations`` section that keeps a
+    Ctrl/Alt/Shift/Win key down for the whole take, or None.
+
+    Live typing cannot run in such a take: every word typed under the held key
+    would be a shortcut in the focused window. Where the keyboard state can be
+    polled (Windows) the typing pauses until the take is over; elsewhere the
+    shortcuts would really fire. So the feature stays off, and Settings names
+    the app that is in its way.
+    """
+    if not isinstance(settings, dict) or not settings.get("mute_while_recording", False):
+        return None
+    from .hotkeys import Hotkeys
+
+    stored = settings.get("targets")
+    for target in stored if isinstance(stored, list) else []:
+        if target_problem(target) is not None or not target["enabled"]:
+            continue
+        keybind = target["hotkey"].strip()
+        if target.get("mode", "hold") != "hold" or not Hotkeys.validate(keybind):
+            continue
+        if Hotkeys.combo_flags(keybind)[0]:
+            return target
+    return None
+
+
+def _synth_keys(keys: list | set, key_code_cls) -> list:
     """`keys` (one parsed pynput combination) with every character key replaced
     by its virtual-key equivalent, so the combination can be synthesized as
     real key events.
@@ -284,7 +337,8 @@ class MuteIntegrations:
         # None keeps the module usable in the selftest without an App.
         self._notify = notify
         self._controller = None
-        # pynput keys currently held down (hold-mode targets), in press order.
+        # pynput keys the app has down right now, in press order. Entered before
+        # they go down and taken out once they are up, see holds().
         self._held: list = []
         # Key lists of toggle-mode targets tapped on start, to re-tap on stop.
         self._toggles: list[list] = []
@@ -297,6 +351,7 @@ class MuteIntegrations:
         self._malformed_reported: set[int] = set()
         self._malformed_notified = False
         self._hold_mode_skipped: set[str] = set()
+        self._own_hotkey_skipped: set[str] = set()
 
     # ------------------------------------------------------- config helpers
 
@@ -371,7 +426,8 @@ class MuteIntegrations:
         """Undo whatever ``on_recording_start`` did: release held keys and
         re-tap toggle keybinds. Safe to call when inactive.
 
-        Deferred exactly like the activation, and for the same reason: the
+        Returns immediately. The worker lets held keys go at once; only the
+        taps are deferred like the activation, and for the same reason: the
         recording hotkey that just stopped the take is still held, and a toggle
         keybind tapped through it would miss the target and leave it muted.
         """
@@ -396,6 +452,15 @@ class MuteIntegrations:
             self._active = False
             generation = self._bump()
         self._deactivate(generation, settle=False)
+
+    def holds(self, keys: set) -> bool:
+        """Whether the app itself has all of `keys`, parsed like a combination,
+        down right now. The hotkey listeners ask while they handle a press, so
+        without the lock: a worker keeps it while it sends the very keys that
+        they handle, and each would wait for the other."""
+        from pynput.keyboard import KeyCode
+
+        return set(_synth_keys(keys, KeyCode)) <= set(self._held)
 
     # ------------------------------------------------------------- internals
 
@@ -476,6 +541,12 @@ class MuteIntegrations:
                     )
                     continue
                 mode = "toggle" if target.get("mode") == "toggle" else "hold"
+                fired = own_hotkey_fired(self.cfg, combo, mode)
+                if fired is not None:
+                    # Save refuses this; an older or hand-edited config has it.
+                    self._skip_own_hotkey(name, combo, *fired)
+                    skipped += 1
+                    continue
                 if hold_hotkey is not None:
                     # GUARD, not the fix. The full fix is (a) a pynput
                     # win32_event_filter that drops LLKHF_INJECTED events while
@@ -503,8 +574,8 @@ class MuteIntegrations:
                 try:
                     if mode == "hold":
                         for key in keys:
-                            self._controller.press(key)
                             self._held.append(key)
+                            self._controller.press(key)
                     else:
                         self._tap(keys)
                         self._toggles.append(keys)
@@ -514,7 +585,7 @@ class MuteIntegrations:
             log.info(
                 "mute integration: activated %d target(s) for recording%s",
                 activated,
-                f" ({skipped} skipped in hold mode)" if skipped else "",
+                f" ({skipped} skipped)" if skipped else "",
             )
         finally:
             lock.release()
@@ -557,9 +628,41 @@ class MuteIntegrations:
                 "without modifiers (e.g. <f9>) or toggle mode."
             )
 
+    def _skip_own_hotkey(self, name: str, keybind: str, source: str, combo: str) -> None:
+        """Log and notify, once per target and session, that a keybind was not
+        sent because it would set off the app's own hotkey (own_hotkey_fired)."""
+        if name in self._own_hotkey_skipped:
+            log.debug("mute integration: %s skipped again, it contains a hotkey", name)
+            return
+        self._own_hotkey_skipped.add(name)
+        log.warning(
+            "mute integration: mute for %s is skipped — its keybind %s contains the %s hotkey %s",
+            name, keybind, source, combo,
+        )
+        if self._notify is not None:
+            from .keymap import hotkey_label
+
+            self._notify(
+                f"Mute for {name} is skipped: its shortcut {hotkey_label(keybind)} contains the "
+                f"{source} hotkey {hotkey_label(combo)} and would start or stop a recording — "
+                "give it another one under Settings → Integrations."
+            )
+
     def _deactivate(self, generation: int, settle: bool = True) -> None:
         """Worker: release held keybinds and re-tap toggle ones."""
         if settle:
+            lock = self._claim(generation)
+            if lock is None:
+                return
+            try:
+                # Before the wait: a held Ctrl of our own is what it would see,
+                # and the app stayed muted, and the insertion waited, until it
+                # timed out. Only a tap needs the keyboard to be quiet.
+                self._release_held()
+                if not self._toggles:
+                    return
+            finally:
+                lock.release()
             _wait_for_quiet_modifiers()
         lock = self._claim(generation)
         if lock is None:
@@ -573,13 +676,7 @@ class MuteIntegrations:
         """Put every activated keybind back. Caller holds self._lock."""
         if self._controller is None:
             return
-        # Release hold-mode keys in reverse press order (modifiers last).
-        for key in reversed(self._held):
-            try:
-                self._controller.release(key)
-            except Exception:
-                log.debug("mute integration: release failed", exc_info=True)
-        self._held = []
+        self._release_held()
         # Re-tap toggle-mode keybinds to switch mute back off.
         for keys in self._toggles:
             try:
@@ -587,14 +684,27 @@ class MuteIntegrations:
             except Exception:
                 log.exception("mute integration: could not deactivate toggle target")
         self._toggles = []
+        self._release_held()  # what a tap that failed midway left down
+
+    def _release_held(self) -> None:
+        """Release the hold-mode keys in reverse press order (modifiers last).
+        Caller holds self._lock."""
+        for key in reversed(self._held):
+            try:
+                self._controller.release(key)
+            except Exception:
+                log.debug("mute integration: release failed", exc_info=True)
+        self._held = []
 
     # --------------------------------------------------------------- helpers
 
     def _tap(self, keys) -> None:
         """Press then release a full combination once (modifiers released last),
         holding it briefly so the target has a chord it can actually observe."""
+        self._held += keys
         for key in keys:
             self._controller.press(key)
         time.sleep(_TAP_HOLD_S)
         for key in reversed(keys):
             self._controller.release(key)
+        del self._held[-len(keys) :]

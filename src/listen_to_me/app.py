@@ -20,14 +20,24 @@ import queue
 import sys
 import threading
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from .updater import Release
 
 from . import APP_NAME, REPO_URL, __version__
-from . import assistant, autostart, netutil, portaudio, singleinstance, sounds
+from . import (
+    assistant,
+    autostart,
+    device_picks,
+    device_scan,
+    foreground,
+    netutil,
+    portaudio,
+    singleinstance,
+    sounds,
+)
 from .audio import MAX_RECORDING_SECONDS, SAMPLE_RATE, Recorder
 from .autoupdate import EVENT as AUTO_UPDATE_EVENT
 from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
@@ -39,6 +49,7 @@ from .choices import (
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
     input_device_choices,
+    input_device_name_from_label,
     known_source,
     language_label,
     resolve_input_device,
@@ -58,16 +69,20 @@ from .failed_takes_flow import (
     MIN_TAKE_SECONDS,
     PURGE_INTERVAL_S,
     KeptTake,
+    TakeEngine,
     add_to_history,
+    emptied_by_rules,
     end_retry,
     finish_retry,
     implausible_retry,
     no_speech,
+    note_stored,
     purge_when_due,
     refresh_history_page,
     report_failure,
     retry_failed,
     transcribe,
+    unwritten_note,
 )
 from .failed_takes_text import (
     EMPTY_FILLER,
@@ -79,16 +94,18 @@ from .failed_takes_text import (
     RETRY_UNREADABLE,
     RETRY_WITHHOLD,
     STATUS_OK,
+    UNWRITTEN_KEPT_NOTE,
 )
 from .fillers import EMPTY_TRANSCRIPT, is_filler
+from .foreground import textless_front
 from .hallucination import implausible_reason
 from .history import TranscriptHistory, start_prune
 from .hotkeys import Hotkeys
 from .injector import Injector, ModifierHeldError, sanitize_typed_text
-from .integrations import MuteIntegrations
+from .integrations import MuteIntegrations, modifier_hold_target
 from .livetype import LiveTyper
 from .playback import EVENT as PLAYBACK_DONE, Player
-from .system_audio import resolve_loopback_device, system_audio_help
+from .system_audio import resolve_loopback_device, system_audio_help, unlisted_default_output
 from .transcriber import _PREVIEW_WINDOW_SECONDS, create_transcriber
 
 log = logging.getLogger(__name__)
@@ -475,6 +492,32 @@ def _stop_hotkeys(app) -> None:
         listener.stop()
 
 
+def _hotkey_held(app) -> bool:
+    """Whether a hold-mode hotkey is down right now, for either source.
+    getattr: the headless self-test registers through stub listeners."""
+    listeners = (app.hotkeys, getattr(app, "system_hotkeys", None))
+    idle = app.state == STATE_IDLE
+    return any(hasattr(listener, "held") and listener.held(idle) for listener in listeners)
+
+
+def _hotkeys_borrowed(app) -> bool:
+    """Whether the settings window has taken the listeners away for a test or
+    the key picker. False for a window Qt has already deleted."""
+    try:
+        window = getattr(app, "_settings_window", None)
+        return bool(getattr(window, "hotkeys_borrowed", False))
+    except RuntimeError:
+        return False
+
+
+def _guarded_hotkeys(app) -> tuple[str, str, str]:
+    """The combinations that must not operate the app's own windows: both saved
+    hotkeys, paused or not, and the one "Test hotkey" in the settings window
+    listens for, which may not be saved yet."""
+    tested = getattr(app._settings_window, "tested_hotkey", "")
+    return app.cfg["hotkey"], app.cfg["system_audio"]["hotkey"], tested
+
+
 def _register_system_hotkey(app, mic_combo: str) -> None:
     """(Re-)register the hotkey of the second recording source (#191).
 
@@ -486,7 +529,9 @@ def _register_system_hotkey(app, mic_combo: str) -> None:
     "<alt>+<ctrl>+m" is caught against "<ctrl>+<alt>+m"): two listeners on one
     chord both fire, so one source would start the take and the other would
     immediately report that a recording of the other kind is already running.
-    Reported once per clashing combination — this runs on every save, every
+    A combo that merely contains the other one (or the reverse) is fine: each
+    listener is told about the other's combination, and the larger one wins
+    (Hotkeys.register). Reported once per clashing combination — this runs on every save, every
     finished hotkey test and every closed key picker, and the complaint belongs
     to the configuration, not to those events.
     """
@@ -522,7 +567,7 @@ def _register_system_hotkey(app, mic_combo: str) -> None:
         return
     app._hotkey_clash_notified = object()
     try:
-        listener.register(combo, mode=scfg["hotkey_mode"])
+        listener.register(combo, mode=scfg["hotkey_mode"], other=str(mic_combo or ""))
     except Exception:
         log.exception("failed to register the system-audio hotkey %r", combo)
         app.notify(
@@ -723,7 +768,7 @@ def preview_replacements(sample: str, spec: str) -> str:
     result = _apply_rules(sample, rules)
     if result == sample:
         return "Unchanged — no rule changes this sentence."
-    if not result.strip():
+    if replacements_left_nothing(sample, result, rules):
         return "Result: nothing — the rules delete every word of it."
     return f"Result: {result}"
 
@@ -828,6 +873,8 @@ def _endpoint_host(url) -> str:
     Never the netloc: a URL may carry "user:password@" in front of the host,
     and a notification is no place for a credential.
     """
+    if netutil.host_is_doubtful(str(url)):
+        return "the configured endpoint"
     try:
         parts = urlsplit(str(url))
         host = parts.hostname or ""
@@ -921,6 +968,44 @@ def withheld_message(kept: bool, *, done: bool, history_enabled: bool = True) ->
     return "Transcript not inserted, as requested — the history is off, so it was discarded."
 
 
+def _note_foreground() -> None:
+    """Remember the window the user works in, for the tray menu to give the
+    front back to (`foreground`) — a menu or an open list of the app is not one."""
+    from PySide6.QtWidgets import QApplication
+
+    if QApplication.activePopupWidget() is None:
+        foreground.remember()
+
+
+def uninserted_text_place(app, text: str, kept: bool) -> str:
+    """Where the `text` of a failed insertion is when no recovery copy went to
+    the clipboard — the rest of the sentence that reports the failure.
+
+    `kept` is whether the transcript is in the history. "Copy it from
+    Settings → History" was said whatever became of it (#534): with the
+    history off and the clipboard copy off (or failing) the text is gone, and
+    the message says so and names the setting that keeps the next one; after a
+    history write that failed, its kept recording still has the words. Takes
+    the app for the reason `_take_source` does: the self-test's stubs.
+    """
+    if kept:
+        return "copy it from Settings → History."
+    if app.injector.clipboard_has(text):  # left there by the paste that failed
+        return "it is on the clipboard, press Ctrl+V."
+    if app.cfg["history_enabled"]:
+        # The recording of the take being processed, if it has one.
+        return f"and it {unwritten_note(app, getattr(app, 'running_take', None))}"
+    why = (
+        "the history and the clipboard copy are both off"
+        if app.injector.clipboard_mode() == "off"
+        else "the history is off and the clipboard could not be written"
+    )
+    return (
+        f"it was discarded: {why}. Turn on “Keep a history of transcribed text” in "
+        "Settings → History to keep the next one."
+    )
+
+
 def quit_question(state: str, retrying: bool = False, kept: bool = False) -> str | None:
     """What to ask before Quit from a menu ends the app, or None when nothing
     would be lost.
@@ -983,17 +1068,104 @@ def _stop_playback(app) -> None:
         log.exception("could not stop the playback")
 
 
-def _fallback_take_failed(app, exc: BaseException) -> None:
-    """Tell the VRAM fallback that a take failed — a fallback engine that
+def _devices_outdated(source: str, pick: device_picks.Pick, unusable: bool) -> bool:
+    """Whether a take has to have the audio devices listed anew before it goes
+    by the list. `unusable`: the list does not have what the take was meant to
+    record from.
+
+    Where Windows says cheaply whether its recording devices changed, that
+    decides — also for a pick that is listed and for the system default: both
+    are MME numbers of the last scan, which may open the device behind them by
+    now (`winmm`). It says nothing about outputs, so a missing system-audio
+    device — a picked one, or the default output's under "Automatic" — is
+    always looked for, as is everything where nothing says anything: only a new
+    scan finds a device that is back. And so is a pick that no scan has missed
+    yet: found missing by a later one, it would be reported twice."""
+    changed = device_scan.inputs_changed()
+    return bool(changed) or (
+        unusable and (changed is None or pick.missing is None or source == SOURCE_SYSTEM)
+    )
+
+
+def _look_for_default_output(app, rescanned: bool) -> bool:
+    """Whether a system-audio take on "Automatic" has to have the devices listed
+    anew to find the output Windows plays through. One that a re-scan did not
+    bring is looked for again only after the default has changed: an output
+    without a loopback device would cost a re-scan at every take."""
+    unlisted = unlisted_default_output()
+    if unlisted is None or rescanned:
+        if unlisted not in (None, app._output_not_found):
+            log.warning(
+                "system audio: no loopback device for %r, which Windows plays through — "
+                "recording another output", unlisted,
+            )
+        app._output_not_found = unlisted
+    return unlisted != app._output_not_found
+
+
+def _name_picked_device(app, source: str) -> None:
+    """Store the name of the device a take just used, for a config that knows
+    it by its index alone (from before names were stored)."""
+    pick = device_picks.stored(app.cfg, source)
+    if pick.index is None or pick.name:
+        return
+    devices = device_scan.list_inputs()
+    if device_picks.remember_name(app.cfg, source, devices):
+        app._refill_device_lists(device_scan.Scan(devices, devices))
+        _say_adopted_device(app, source)
+
+
+def _say_adopted_device(app, source: str) -> None:
+    """Say which device has just been given a name by its index alone: whether
+    it is the one that was picked, the index cannot tell. A missing one is
+    named by the note of the take that misses it."""
+    pick = device_picks.stored(app.cfg, source)
+    if pick.name and pick.missing is None:
+        app.notify(
+            f"Selected device ({source_label(source)}): “{pick.name}”. Only its number "
+            "was stored so far, and numbers shift — if this is not the one you picked, "
+            "select it again under Settings → Audio.",
+            force=True,
+        )
+
+
+def _fallback_take_failed(app, exc: BaseException, transcriber) -> None:
+    """Tell the VRAM fallback that a take failed on `transcriber` — one that
     cannot load hands back to the main engine (`EngineFallback.take_failed`).
     getattr: `App._process` runs on stubs that predate the fallback."""
     fallback = getattr(app, "engine_fallback", None)
     if fallback is None:
         return
     try:
-        fallback.take_failed(exc)
+        fallback.take_failed(exc, transcriber)
     except Exception:
         log.exception("could not hand the failed take to the engine fallback")
+
+
+def _keep_everything_stored(cfg) -> None:
+    """Put values that delete nothing into a `cfg` that holds only the defaults
+    because config.json could not be read (`Config.load_failed`).
+
+    By the defaults, the start would remove the autostart entry, purge the
+    recordings past one day and trim the history to 200. Seeded into the
+    values themselves rather than checked where they are read: the first save
+    of anything — a tray toggle, a dragged icon — writes the whole dict, and
+    from then on whatever stands in it is the user's setting, which Settings
+    shows and the next start acts on. The history stays on for the same
+    reason: a transcript stored by mistake can be deleted, one not stored is
+    gone. Automatic updates go off, because "on" is only the default and the
+    file may say otherwise (`autoupdate.checks_enabled`)."""
+    cfg["history_max"] = 5000  # the most Settings offers
+    cfg["history_days"] = 0  # no age limit
+    cfg["recording_retention_days"] = MAX_RETENTION_DAYS
+    cfg["auto_update"] = False
+    try:
+        cfg["autostart"] = autostart.stored_command() is not None
+    except Exception:
+        # "No entry" is an answer, not an error: something is there that cannot
+        # be looked at right now, so it is not taken for unwanted.
+        log.exception("could not look up the autostart entry — keeping autostart on")
+        cfg["autostart"] = True
 
 
 def _retention_days(cfg):
@@ -1008,7 +1180,7 @@ def _retention_days(cfg):
     )
 
 
-def assistant_failure_message(exc: BaseException, inserted: bool = True) -> str:
+def assistant_failure_message(exc: BaseException, secrets: tuple[str, ...] = ()) -> str:
     """What to show when the assistant could not clean up a finished dictation.
 
     The Assistant page's "Test connection" has translated transport failures
@@ -1021,21 +1193,22 @@ def assistant_failure_message(exc: BaseException, inserted: bool = True) -> str:
     is not sitting in the settings window looking for it.
 
     The app's own wording (`AssistantError`, e.g. a base_url the config check
-    rejected) and an HTTP status from raise_for_status pass through untouched —
-    describe_error only rewrites the transport failures.
+    rejected) and an HTTP status from raise_for_status pass through —
+    describe_error only rewrites the transport failures, and takes `secrets`
+    (`assistant.secrets`) out of everything else.
 
-    Always closes on where the text went: the transcript is never lost to an
-    assistant failure, it is inserted unrefined — or, for a retried take
-    (`inserted=False`, nothing of it reaches the cursor), stored unrefined.
+    Always closes on the transcript, which is never lost to an assistant
+    failure: the take goes on with the unrefined one. Not on where that ends
+    up, which is open at this point — the cursor, the clipboard, only the
+    history, or nowhere, when the replacement rules delete all of it.
     """
-    reason = str(netutil.describe_error(exc)).strip()
+    reason = str(netutil.describe_error(exc, secrets)).strip()
     # The translated sentences end in a full stop; a passed-through exception
     # message (or a bare class name) does not, and would run straight into the
     # next sentence.
     if reason and reason[-1] not in ".!?":
         reason += "."
-    where = "Inserting the raw transcript." if inserted else "Keeping the raw transcript."
-    return f"Assistant failed: {reason} {where}"
+    return f"Assistant failed: {reason} Continuing with the raw transcript."
 
 
 def apply_replacements(text: str, spec: str) -> str:
@@ -1063,13 +1236,43 @@ def apply_replacements(text: str, spec: str) -> str:
     return _apply_rules(text, parse_replacements(spec))
 
 
+def replacements_left_nothing(text: str, result: str, rules: list[tuple[str, str]]) -> bool:
+    """Whether `rules` deleted everything that was said in `text`, so `result`
+    (what `_apply_rules` made of it) is empty or only the punctuation around
+    it — "Thank you." with the rule ``thank you =>`` is a lone ".", which
+    nobody dictated.
+
+    A transcript that had no words to begin with is not the rules' doing, and
+    punctuation a rule writes for a word (``punkt => .``) is wanted output —
+    one that only restyles punctuation (``... => …``) puts nothing there.
+    Only punctuation counts: an emoji or a symbol is kept, whoever wrote it.
+    Takes the parsed rules for the reason `_apply_rules` does.
+    """
+    import unicodedata
+
+    def bare(part: str) -> bool:
+        return all(ch.isspace() or unicodedata.category(ch).startswith("P") for ch in part)
+
+    if not result.strip():
+        return bool(text.strip())
+    if bare(text) or not bare(result):
+        return False
+    for find, replace in rules:
+        changed = _apply_rules(text, [(find, replace)])
+        if changed != text and replace and bare(replace) and not bare(find):
+            return False
+        text = changed
+    return True
+
+
 def _apply_rules(text: str, rules: list[tuple[str, str]]) -> str:
     """`apply_replacements` for rules that are already parsed.
 
     Split out for `preview_replacements`, which parses the rules itself to
     tell "no rule is active" from "no rule changes this" and must not parse
     them a second time: the parser logs a warning for every malformed line,
-    and the preview re-runs on every keystroke in either field. The regex
+    and the preview re-runs on every keystroke in either field. `App._process`
+    needs the rules more than once per take as well. The regex
     construction stays in this one place, so the preview can never apply a
     rule differently from a dictation.
     """
@@ -1108,6 +1311,8 @@ def _apply_rules(text: str, rules: list[tuple[str, str]]) -> str:
 class App:
     def __init__(self):
         self.cfg = Config()
+        if self.cfg.load_failed:
+            _keep_everything_stored(self.cfg)
         # Before any component that talks to the network is created, so even
         # the first model download honours the corporate-proxy SSL opt-out.
         netutil.apply_insecure_ssl(bool(self.cfg["insecure_ssl"]))
@@ -1165,6 +1370,8 @@ class App:
         self.hotkeys = Hotkeys(
             lambda: self.post("hotkey_press", SOURCE_MIC),
             lambda: self.post("hotkey_release", SOURCE_MIC),
+            self.integrations.holds,
+            mutes=True,
         )
         # The second recording source (#191): what the computer plays, on its
         # own hotkey. Two pynput listeners coexist fine; this one is only
@@ -1173,6 +1380,7 @@ class App:
         self.system_hotkeys = Hotkeys(
             lambda: self.post("hotkey_press", SOURCE_SYSTEM),
             lambda: self.post("hotkey_release", SOURCE_SYSTEM),
+            self.integrations.holds,
         )
         # Imported here (not at module top) so `--version`/`--selftest` don't
         # pull in Qt just to import app.py.
@@ -1182,6 +1390,7 @@ class App:
         self.qapp = None
         self.overlay = None
         self._settings_window = None
+        self._wizard = None  # the setup wizard while it is open (_run_onboarding)
         # Size, position and maximized state of the last settings window that
         # was closed (QWidget.saveGeometry), so the next one opens the same
         # way. Session only — see SettingsWindow.done.
@@ -1220,12 +1429,14 @@ class App:
         # on, so the click is recognised by its text and tied to its take.
         self._take_extend_step = 0
         self._length_offer: tuple[str, int] | None = None
-        # The configured device index the "recording from something else
-        # instead" notice was last shown for, so a device that stays unplugged
-        # does not repeat it before every single take. One marker per source:
-        # the microphone and the loopback device are configured separately, and
-        # a take on one must not swallow the other's notice.
+        # The disappearance the "recording from something else instead" notice
+        # was last shown for, so a device that stays unplugged does not repeat
+        # it before every single take. One marker per source: the microphone
+        # and the loopback device are configured separately, and a take on one
+        # must not swallow the other's notice.
         self._device_fallback_notified = {SOURCE_MIC: object(), SOURCE_SYSTEM: object()}
+        # The default output a re-scan found no loopback device for.
+        self._output_not_found: str | None = None
         # The system-audio combo the "same as the microphone hotkey" clash was
         # last reported for — _register_hotkey runs on every save, every
         # finished hotkey test and every closed key picker, and the complaint
@@ -1235,6 +1446,10 @@ class App:
         # Global hotkey suspended by the user (tray menu → Pause hotkey).
         # Deliberately not a config key — see _toggle_hotkey_pause.
         self.hotkey_paused = False
+        # Settings changed the hotkey while it was held; the listener for the
+        # new one starts once it is let go and the app is idle — see
+        # _register_hotkey.
+        self._hotkey_waiting = False
         # (rewrite, recognized text) of the newest transcript when the
         # assistant changed it — memory only, for "Copy last transcript
         # without the assistant" (tray and floating icon menus). The rewrite
@@ -1248,7 +1463,16 @@ class App:
         # the `process` worker next to `assistant_original`, read by the menu
         # handler on the main thread.
         self.last_transcript_unstored = False
+        # When that transcript was recorded: "Transcribe again" on its take, or
+        # on one recorded since, stores a newest transcript after all and ends
+        # the refusal (#534, `failed_takes_flow.note_stored`).
+        self.unstored_since = 0.0
         self._live_typer = None  # per-take live-typing worker (livetype.py)
+        # True while one of the app's own windows has the focus, on something
+        # that takes no text: an insertion would go nowhere, or press the
+        # focused button. Kept on the main thread (_note_focus), read by the
+        # workers right before they insert.
+        self.own_window_focused = False
         self._quitting = False  # set by _quit; guards UI opened after shutdown
         self._quit_asking = False  # the "quit anyway?" question is open
         # True while a factory reset is running its (modal, nested) wizard —
@@ -1295,6 +1519,7 @@ class App:
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication
 
+        from .hotkey_guard import HotkeyGuard
         from .overlay import Overlay
         from .theme import apply_theme
 
@@ -1305,6 +1530,10 @@ class App:
         # A tray app must survive with no open windows; otherwise closing the
         # settings window would quit it.
         self.qapp.setQuitOnLastWindowClosed(False)
+        self._watch_focus()
+        # Our own windows get the keys of a hotkey as well; no control may act
+        # on them. Read per key press, so a changed combination needs no word.
+        self._hotkey_guard = HotkeyGuard(self.qapp, lambda: _guarded_hotkeys(self))
         apply_theme(self.qapp)
 
         self.tray.start()
@@ -1325,8 +1554,9 @@ class App:
             # setting was reset — say so instead of letting the user discover
             # it hotkey by hotkey. Save() preserves the file as config.json.bad.
             self.notify(
-                "The settings file could not be read — running on defaults. "
-                "Saving any setting preserves the old file as config.json.bad.",
+                "The settings file could not be read — running on defaults. Stored "
+                "transcripts, recordings and autostart stay, and new transcripts "
+                "are kept too. Saving any setting preserves the old file as config.json.bad.",
                 force=True,
             )
         # The relaunch after an automatic update comes back in the tray, the
@@ -1354,12 +1584,28 @@ class App:
         log.info("%s %s started (hotkey: %s)", APP_NAME, __version__, self.cfg["hotkey"])
         self.qapp.exec()
 
+    def _watch_focus(self) -> None:
+        """Keep `own_window_focused` current: a focus that moves between the
+        app's widgets and one that enters or leaves the app are two signals."""
+        self.qapp.focusChanged.connect(self._note_focus)
+        self.qapp.focusWindowChanged.connect(self._note_focus)
+
+    def _note_focus(self, *_args) -> None:
+        """The keyboard focus moved, inside the app or to or from it."""
+        from .qtutil import own_window_takes_no_text
+
+        self.own_window_focused = own_window_takes_no_text()
+
     # ------------------------------------------------------------- events
 
     def _poll(self) -> None:
         # Invoked every 100 ms by the QTimer, which re-arms itself.
+        if sys.platform == "win32":
+            _note_foreground()
+        # What is still queued behind a quit is dropped: a hotkey press there
+        # would start a take in an app that is already torn down. getattr: stubs.
         try:
-            while True:
+            while not getattr(self, "_quitting", False):
                 kind, payload = self.events.get_nowait()
                 try:
                     self._handle(kind, payload)
@@ -1367,6 +1613,16 @@ class App:
                     log.exception("error handling event %r", kind)
         except queue.Empty:
             pass
+        if getattr(self, "_quitting", False):
+            return
+        if (
+            # A combination saved while the old one was down (_register_hotkey).
+            # Asked for here and not on the release, which may never come.
+            getattr(self, "_hotkey_waiting", False)
+            and self.state == STATE_IDLE
+            and not _hotkey_held(self)
+        ):
+            self._register_hotkey()
         self._check_length_warning()
         self._check_silent_microphone()
         self._check_silence_auto_stop()
@@ -1618,8 +1874,9 @@ class App:
         elif kind == "hotkey_release":
             source = event_source(payload)
             if (
-                hotkey_mode(self.cfg, source) == "hold"
-                and self.state == STATE_RECORDING
+                # Whatever the mode says now: only a hold-mode listener reports
+                # a release, and Save may have come between it and this event.
+                self.state == STATE_RECORDING
                 # Only the source that started this take may stop it: releasing
                 # the *other* hotkey mid-take would insert a recorded meeting
                 # into whatever window the dictation was meant for.
@@ -1690,6 +1947,8 @@ class App:
             self.running_take = None
             end_retry(self)  # before the state change: its re-render reads it
             self._set_state(STATE_IDLE)
+        elif kind == "take_kept":
+            refresh_history_page(self)
         elif kind == "retry_take":
             self._retry_take(payload)
         elif kind == PLAYBACK_DONE:
@@ -1721,7 +1980,8 @@ class App:
                     f"Update available: {self.available_update.tag} — open Updates to review and install."
                 )
         elif kind == ENGINE_FALLBACK_EVENT:
-            self.engine_fallback.apply(bool(payload))
+            if self.engine_fallback.apply(bool(payload)):
+                self._show_running_engine()
         elif kind == AUTO_UPDATE_EVENT:
             self.auto_updater.handle(payload)
         elif kind == "help":
@@ -1738,9 +1998,12 @@ class App:
         elif kind == "factory_reset":
             self._factory_reset()
         elif kind == "quit_request":
-            self._request_quit()
-        elif kind == "quit":
-            self._quit()
+            from PySide6.QtCore import QTimer
+
+            # From its own timer, for the reason _factory_reset gives: the
+            # question inside this slot would keep the queue from draining, and
+            # with it the hotkey press that ends the take it asks about.
+            QTimer.singleShot(0, self._request_quit)
 
     # ---------------------------------------------------------- recording
 
@@ -1763,14 +2026,47 @@ class App:
         """
         return _take_source(self)
 
-    def _start_recording(self, source: str = SOURCE_MIC) -> None:
+    def _rescan_devices(self) -> bool:
+        """For a take that cannot go by the device list any more: have
+        PortAudio list the devices again (`device_scan.rescan`). False when
+        nothing was re-scanned."""
+        # Its stream would rule the re-scan out, and the take ends it anyway.
+        _stop_playback(self)
+        sources = (SOURCE_MIC, SOURCE_SYSTEM)
+        unnamed = [key for key in sources if not device_picks.stored(self.cfg, key).name]
+        try:
+            scan = device_picks.rescan(self.cfg)
+        except Exception:
+            log.exception("could not re-scan the audio devices")
+            return False
+        if scan is None:
+            return False
+        self._refill_device_lists(scan)
+        for source in unnamed:
+            _say_adopted_device(self, source)
+        return True
+
+    def _refill_device_lists(self, scan: device_scan.Scan) -> None:
+        """The device lists on screen hold the indices of the old list: Save
+        would store a stranger if the open window were not refilled."""
+        for window in (self._settings_window, self._wizard):
+            if window is None:
+                continue
+            try:
+                window.devices_rescanned(scan)
+            except Exception:  # RuntimeError: the window is already deleted
+                log.warning("could not refill an open device list", exc_info=True)
+
+    def _start_recording(self, source: str = SOURCE_MIC, *, rescanned: bool = False) -> None:
+        """Start a take from `source`. `rescanned` marks the second attempt, on
+        the device list read anew after the first could not go by the old."""
         # Reserved before start(): the callbacks are handed to the recorder
         # here, and a stream that dies during start() already fires them.
         take = self._recording_id + 1
         system = source == SOURCE_SYSTEM
+        pick = device_picks.stored(self.cfg, source)
         if system:
             scfg = self.cfg["system_audio"]
-            configured = scfg["device"]
             # A refusal means REFUSE the take — it does NOT mean "the system
             # default", the one place this contract differs from
             # resolve_input_device. The default input *is* a microphone:
@@ -1779,7 +2075,38 @@ class App:
             # the transcript would give it away (system_audio.py). Read by
             # name, because the two functions have the identical signature and
             # only the flag cannot be mistaken for the sibling's meaning.
-            choice = resolve_loopback_device(configured)
+            choice = resolve_loopback_device(
+                scfg["device"], name=pick.name, missing=pick.missing
+            )
+            device, device_note = choice.index, choice.note
+        else:
+            # PortAudio indices are positional: unplugging the configured
+            # microphone (or plugging anything else in) makes the stored index
+            # point at nothing or at another device. Resolve before opening the
+            # stream so the take survives on the system default instead of dying
+            # with a raw PortAudio error naming no fix.
+            device, device_note = resolve_input_device(
+                self.cfg["input_device"], name=pick.name, missing=pick.missing
+            )
+        # After the resolution, whose reading of the list may be this session's
+        # first scan. Once: what the new list does not have is not there.
+        unusable = device_note is not None or (
+            system and pick.index is None and _look_for_default_output(self, rescanned)
+        )
+        if not rescanned and _devices_outdated(source, pick, unusable):
+            if self._rescan_devices():
+                self._start_recording(source, rescanned=True)
+                return
+            if device_scan.inputs_changed():
+                # Something still has a stream open, a playback on its way out
+                # for one, and by the old list any device may be another one.
+                self.notify(
+                    "The audio devices have just changed while one was still in use — "
+                    "nothing was recorded. Press the hotkey again.",
+                    force=True,
+                )
+                return
+        if system:
             if choice.refuse:
                 note = choice.note or (
                     "No device for recording what the computer plays was found — "
@@ -1790,16 +2117,8 @@ class App:
                 # place the fix is named.
                 self.notify(note, force=True)
                 return
-            device, device_note = choice.index, choice.note
             cap = clamp_setting("system_audio.max_seconds", scfg["max_seconds"], 10, 3600)
         else:
-            # PortAudio indices are positional: unplugging the configured
-            # microphone (or plugging anything else in) makes the stored index
-            # point at nothing or at another device. Resolve before opening the
-            # stream so the take survives on the system default instead of dying
-            # with a raw PortAudio error naming no fix.
-            configured = self.cfg["input_device"]
-            device, device_note = resolve_input_device(configured)
             cap = clamp_setting("max_seconds", self.cfg["max_seconds"], 10, 3600)
         try:
             self.recorder.start(
@@ -1817,29 +2136,40 @@ class App:
                 os_convert=system,
             )
         except Exception as exc:
+            # A device unplugged since PortAudio listed it only shows here: it
+            # is still in the list. Once, with everything resolved anew.
+            if not rescanned:
+                log.warning("could not start recording — re-scanning the devices", exc_info=True)
+                if self._rescan_devices():
+                    # Spent: a late event of the failed stream carries this id
+                    # and must not end the take that follows.
+                    self._recording_id = take
+                    self._start_recording(source, rescanned=True)
+                    return
             log.exception("could not start recording")
             self.notify(f"Could not start recording: {exc}", force=True)
             return
         if device_note is not None:
             if not system:
                 log.warning(
-                    "input device %r is gone — recording with the system default", configured
+                    "input device %s (%r) is gone — recording with the system default",
+                    pick.index, pick.name,
                 )
             # The system-audio case logs inside resolve_loopback_device, which
-            # is where both device *names* are known — the configured index is
-            # as likely to have moved onto another device as to have vanished,
-            # and only the name says which.
+            # is where both device *names* are known.
             # Forced (this is a device problem the user has to fix in the
-            # settings), but only once per configured device: the alternative
-            # is an interruption before every dictation until the microphone
-            # comes back. Per source, so the two cannot suppress each other.
-            if self._device_fallback_notified.get(source) != configured:
-                self._device_fallback_notified[source] = configured
+            # settings), but only once per disappearance: the alternative is an
+            # interruption before every dictation until the microphone comes
+            # back. Per source, so the two cannot suppress each other.
+            gone = pick.missing or (pick.index, pick.name)
+            if self._device_fallback_notified.get(source) != gone:
+                self._device_fallback_notified[source] = gone
                 self.notify(device_note, force=True)
         else:
             # Plugged back in — re-arm, so a second disappearance is reported
             # again instead of being swallowed by the first one's marker.
             self._device_fallback_notified[source] = object()
+            _name_picked_device(self, source)
         self._source = source
         self._take_max_seconds = cap
         self._take_extend_step = cap
@@ -1947,6 +2277,9 @@ class App:
         Toggle mode tolerates modifier chords (our plain typing never completes
         them), but a bare typable key as the toggle hotkey would be pressed by
         our own injected keystrokes and toggle-stop the take mid-sentence.
+
+        A push-to-mute keybind with a modifier keeps that key down for the whole
+        take, whatever the hotkey is (`modifier_hold_target`).
         """
         if not hasattr(self.transcriber, "preview_segments"):
             return "backend provides no live segments"
@@ -1962,6 +2295,9 @@ class App:
                 return "hold-mode hotkey contains a typable key"
         elif has_typable and not has_modifier:
             return "hotkey is a bare typable key our own typing would press"
+        target = modifier_hold_target(self.cfg["integrations"])
+        if target is not None:
+            return f"muting {target.get('name') or 'an app'} holds a modifier key down"
         return None
 
     def _take_active(self, recording_id: int) -> bool:
@@ -2123,12 +2459,17 @@ class App:
         # diagnosed from everything the microphone delivered, not from
         # whatever tail was left over — and it is what is kept for a retry.
         captured = audio
+        engine = TakeEngine(self)  # the one the checks below ask about, too
         # This take's recording in the store, "pending" until one of the ways
         # out below settles it. Outside the try, so the failure path can
         # always read it; it never raises (and never costs the take).
         take = KeptTake(self, captured, source) if retry is None else None
         if take is not None:
             self.running_take = take
+            if take.entry is not None:
+                # Its "Transcribing…" row: an open History page is otherwise
+                # not told before the transcription is over (#534).
+                self.post("take_kept")
         try:
             if retry is not None and audio is None:
                 audio = captured = self.failed_takes.load_audio(retry["id"])
@@ -2151,9 +2492,9 @@ class App:
                 # Once more by itself after a failure, for a fresh take
                 # ("transcription_auto_retry"); a manual retry runs once.
                 try:
-                    text = transcribe(self, audio, auto_retry=retry is None)
+                    text = transcribe(self, engine, audio, auto_retry=retry is None)
                 except Exception as exc:
-                    _fallback_take_failed(self, exc)
+                    _fallback_take_failed(self, exc, engine.transcriber)
                     raise
             full_text = f"{prefix} {text}" if prefix and text else (prefix or text)
             if not full_text:
@@ -2225,13 +2566,17 @@ class App:
                 # pasted. Skipped after live typing like the filter above, and
                 # only the Whisper backends read the prompt they could echo.
                 seconds = len(audio) / SAMPLE_RATE
-                whisper = self.cfg["backend"] in ("faster-whisper", "openvino")
+                # Asked of the engine that ran, not of the config, which names
+                # the main engine also while the VRAM fallback transcribes
+                # (#534). getattr: `_process` runs on stubs without the name.
+                backend = getattr(engine.transcriber, "backend", self.cfg["backend"])
+                whisper = backend in ("faster-whisper", "openvino")
                 prompt = self.cfg["initial_prompt"] if whisper else ""
                 # What the decode actually read, where the backend says: the
                 # OpenVINO one gives a take under 3 s of (trimmed) audio no
                 # prompt at all, and a prompt nobody gave cannot be echoed —
                 # "Kubernetes, Docker, Helm." is then just those three words.
-                prompt = getattr(self.transcriber, "last_prompt", prompt)
+                prompt = getattr(engine.transcriber, "last_prompt", prompt)
                 # The length rule only for the microphone: nobody speaks 30
                 # characters a second, but a recording played at 2× does. The
                 # loop and echo rules hold for both sources.
@@ -2242,25 +2587,23 @@ class App:
                         "transcript not inserted — %s (%d chars from %.1fs)",
                         reason, len(full_text), seconds,
                     )
+                    if live is None:
+                        # Stored as the normal path stores a transcript, with
+                        # the user's replacement rules applied (not after live
+                        # typing, which skips them as well).
+                        rules = parse_replacements(self.cfg["replacements"])
+                        corrected = _apply_rules(full_text, rules)
+                        if replacements_left_nothing(full_text, corrected, rules):
+                            emptied_by_rules(self, retry, take)
+                            return
+                        full_text = corrected
                     if retry is not None:
-                        implausible_retry(
-                            self, retry, reason,
-                            apply_replacements(full_text, self.cfg["replacements"]),
-                        )
+                        implausible_retry(self, retry, reason, full_text)
                         return
                     kept = False
                     if self.cfg["history_enabled"]:
                         try:
-                            # Stored as the normal path stores a transcript,
-                            # with the user's replacement rules applied (not
-                            # after live typing, which skips them as well).
-                            add_to_history(
-                                self,
-                                apply_replacements(full_text, self.cfg["replacements"])
-                                if live is None
-                                else full_text,
-                                take,
-                            )
+                            add_to_history(self, full_text, take)
                             kept = True
                         except Exception:
                             log.exception("could not add transcript to history")
@@ -2268,8 +2611,15 @@ class App:
                     # failed one (the History page lists it on its own when
                     # no transcript joins it).
                     take.settle(STATUS_OK)
-                    self.last_transcript_unstored = not kept
-                    where = "It is in Settings → History." if kept else "It was discarded."
+                    note_stored(self, take, kept)
+                    if kept:
+                        where = "It is in Settings → History."
+                    elif self.cfg["history_enabled"]:
+                        note = unwritten_note(self, take)
+                        recorded = note == UNWRITTEN_KEPT_NOTE
+                        where = f"It {note}" if recorded else f"It was discarded — it {note}"
+                    else:
+                        where = "It was discarded."
                     self.notify(
                         "Transcript not inserted — it looks like a recognition error "
                         f"({reason}). {where}",
@@ -2291,10 +2641,14 @@ class App:
                         full_text = text
                         original = recognized
                     except Exception as exc:
-                        log.exception("assistant post-processing failed")
-                        self.notify(
-                            assistant_failure_message(exc, inserted=retry is None), force=True
+                        # Not log.exception: the errors of a request quote its
+                        # URL and headers, and those hold the credentials.
+                        secrets = assistant.secrets(acfg)
+                        log.error(
+                            "assistant post-processing failed\n%s",
+                            netutil.describe_traceback(exc, secrets),
                         )
+                        self.notify(assistant_failure_message(exc, secrets), force=True)
             if live is None:
                 # Last, so the user's own rules are the final word — the
                 # assistant rewrites the whole text and would otherwise be free
@@ -2303,8 +2657,12 @@ class App:
                 # append-only typing cannot take it back, so a correction here
                 # would only reach the tail and leave history disagreeing with
                 # what was actually typed.
-                full_text = apply_replacements(full_text, self.cfg["replacements"])
-                text = full_text
+                rules = parse_replacements(self.cfg["replacements"])
+                corrected = _apply_rules(full_text, rules)
+                if replacements_left_nothing(full_text, corrected, rules):
+                    emptied_by_rules(self, retry, take)
+                    return
+                text = full_text = corrected
             if retry is not None:
                 finish_retry(self, retry, full_text)
                 return
@@ -2327,11 +2685,11 @@ class App:
             if kept and original is not None:
                 # Same replacement rules as the rewrite, so the two differ
                 # only by what the assistant did.
-                original = apply_replacements(original, self.cfg["replacements"])
+                original = _apply_rules(original, rules)
             self.assistant_original = (
                 (full_text, original) if kept and original and original != full_text else None
             )
-            self.last_transcript_unstored = not kept
+            note_stored(self, take, kept)
             held = False
             if withhold is not None:
                 # Read as late as possible: a click that arrives while the
@@ -2370,29 +2728,38 @@ class App:
                 # append_space ends live typing like any other insertion —
                 # also when the whole text already went out during the take.
                 tail = self.injector.trailing_space() if (rest or typed_any) else ""
+                owed = ((" " if typed_any else "") + rest if rest else "") + tail
                 leftover = ""
-                if rest or tail:
-                    leftover = self.injector.type_plain_blocking(
-                        ((" " if typed_any else "") + rest if rest else "") + tail
-                    )
+                # As in _insert_transcript: a take stopped on the Home page.
+                front = textless_front(self, foreground.PASSING_S) if owed else ""
+                if owed:
+                    leftover = owed if front else self.injector.type_plain_blocking(owed)
                     if tail:
                         # A space that could not go out is nothing to recover.
                         leftover = leftover.rstrip()
                 if leftover:
                     # Only the untyped remainder goes to the clipboard: pasting
                     # the whole transcript would duplicate what was typed.
+                    why = f"{front} has the focus" if front else self.injector.blocked_by
+                    # Whether any of it is at the cursor: from the take, or
+                    # just now, before the typing stopped.
+                    some = typed_any or len(leftover) < len(owed.rstrip())
                     if self._copy_for_recovery(leftover):
+                        part = "the rest of " if some else ""
+                        paste = "press Ctrl+V where you want it" if front else "press Ctrl+V"
                         self.notify(
-                            "A modifier key was held down — the rest of the transcript "
-                            "is on the clipboard, press Ctrl+V.",
+                            f"{why} — {part}the transcript is on the clipboard, {paste}.",
                             force=True,
                         )
                     else:
+                        part = "part of " if some else ""
                         self.notify(
-                            "A modifier key was held down — part of the transcript "
-                            "was not typed. Copy it from Settings → History.",
+                            f"{why} — {part}the transcript "
+                            f"was not typed — {uninserted_text_place(self, leftover, kept)}",
                             force=True,
                         )
+                    if not some:
+                        self._beep("fail")
                 elif self.injector.clipboard_mode() == "always":
                     # Live typing never touches the clipboard by itself.
                     if self.injector.copy_to_clipboard(full_text):
@@ -2477,7 +2844,29 @@ class App:
         this message tells the user that Ctrl+V still produces the text.
         At most one notification per recording: a failed insertion has its own
         (forced) message and returns instead of also confirming the copy.
+
+        With one of the app's own windows in front — a take stopped with the
+        Home page's button — or the Windows taskbar, the target window is not
+        known, so the text goes to the clipboard. Decided now, not when the
+        take was stopped: whoever changed to the target meanwhile gets the
+        insertion — also while the taskbar still has the focus from the click
+        that changes to it.
         """
+        # What `_process` just noted about this very transcript.
+        kept = not getattr(self, "last_transcript_unstored", False)
+        front = textless_front(self, foreground.PASSING_S)
+        if front:
+            log.info("transcript not inserted — %s has the focus", front)
+            where = (
+                "it is on the clipboard, press Ctrl+V where you want it."
+                if self._copy_for_recovery(text)
+                else uninserted_text_place(self, text, kept)
+            )
+            self.notify(
+                f"{front} has the focus, so the text was not inserted — {where}", force=True
+            )
+            self._beep("fail")
+            return
         try:
             on_clipboard = self.injector.insert(text)
         except ModifierHeldError:
@@ -2486,12 +2875,12 @@ class App:
             # traceback — and the message names the cause the user can fix.
             log.warning("transcript not inserted — a modifier key was held down")
             where = (
-                "it is on the clipboard, press Ctrl+V"
+                "it is on the clipboard, press Ctrl+V."
                 if self._copy_for_recovery(text)
-                else "copy it from Settings → History"
+                else uninserted_text_place(self, text, kept)
             )
             self.notify(
-                f"A modifier key was held down, so the text was not inserted — {where}.",
+                f"A modifier key was held down, so the text was not inserted — {where}",
                 force=True,
             )
             self._beep("fail")
@@ -2508,11 +2897,8 @@ class App:
                     force=True,
                 )
             else:
-                self.notify(
-                    f"Could not insert the text ({exc}) — copy it from "
-                    "Settings → History.",
-                    force=True,
-                )
+                where = uninserted_text_place(self, text, kept)
+                self.notify(f"Could not insert the text ({exc}) — {where}", force=True)
             self._beep("fail")
             return
         if on_clipboard:
@@ -2629,16 +3015,24 @@ class App:
         if index is not None and (isinstance(index, bool) or not isinstance(index, int)):
             log.warning("ignoring an invalid input device %r", index)
             return
-        stored = self.cfg["input_device"]
-        # A hand-edited `true` equals 1 in Python and must not pass for it.
-        if stored == index and not isinstance(stored, bool):
-            return
-        self.cfg["input_device"] = index
         try:
             _values, label = input_device_choices(index)
         except Exception:
             log.exception("could not name the chosen input device")
             label = SYSTEM_DEFAULT_DEVICE if index is None else f"device {index}"
+        pick = device_picks.Pick(index, input_device_name_from_label(label))
+        configured = self.cfg["input_device"]
+        stored = device_picks.stored(self.cfg, SOURCE_MIC)
+        # The index of a microphone that is gone may be this one's by now, and
+        # a hand-edited `true` equals 1 in Python and must not pass for it.
+        if (
+            configured == index
+            and not isinstance(configured, bool)
+            and stored.missing is None
+            and stored.name in ("", pick.name)
+        ):
+            return
+        device_picks.store(self.cfg, SOURCE_MIC, pick)
         label = label.split(": ", 1)[-1]  # the index means nothing in a sentence
         when = " — from the next recording" if self.state == STATE_RECORDING else ""
         if self.cfg.save():
@@ -2988,6 +3382,14 @@ class App:
             self.notify(f"“Start with the system” is not active: {problem}.", force=True)
 
     def _register_hotkey(self) -> None:
+        """(Re-)register both global hotkeys from the config, or leave them
+        stopped or running while something else has a claim on them. Every
+        caller comes through here, so the guards below hold for all of them."""
+        if getattr(self, "_quitting", False):  # getattr: stubs borrow this
+            # A key picker or a test the shutdown closed hands the listener
+            # back once its nested event loop unwinds — after _quit stopped it.
+            return
+        self._hotkey_waiting = False
         if self.hotkey_paused:
             # Every path that hands the listener back (settings saved, hotkey
             # test finished, key picker closed) comes through here, so the
@@ -2996,9 +3398,26 @@ class App:
             _stop_hotkeys(self)
             log.info("hotkey stays paused — not registering")
             return
+        if _hotkeys_borrowed(self):
+            # Saving the settings during a test that records would arm the
+            # hotkey over it. The window re-registers when it is done.
+            log.info("hotkey in use by the settings window — not registering")
+            return
+        if _hotkey_held(self):
+            # A new listener never saw the key go down: it would miss the
+            # release, so the take would run on to its length cap, and once a
+            # take has ended otherwise (cap, Cancel, a click) it would read the
+            # next repeat of the held key as a press. _poll asks again.
+            self._hotkey_waiting = True
+            log.info("hotkey is held — registering once it is released")
+            return
         combo = self.cfg["hotkey"]
         try:
-            self.hotkeys.register(combo, mode=self.cfg["hotkey_mode"])
+            self.hotkeys.register(
+                combo,
+                mode=self.cfg["hotkey_mode"],
+                other=str(self.cfg["system_audio"]["hotkey"] or "").strip(),
+            )
         except Exception:
             log.exception("failed to register hotkey %r", combo)
             self.notify(
@@ -3140,7 +3559,20 @@ class App:
                     "See the log file.",
                     force=True,
                 )
-            log.info("factory reset applied — starting the setup wizard")
+        except BaseException:
+            self._resetting = False
+            raise
+        log.info("factory reset applied — starting the setup wizard")
+        from PySide6.QtCore import QTimer
+
+        # Not from here: this runs inside the poll timer's own slot, and Qt does
+        # not fire a timer again while its slot is still running. The wizard's
+        # event loop would keep the queue from draining — Quit, a second launch
+        # and the hotkey all dead until the wizard closes.
+        QTimer.singleShot(0, self._onboard_after_reset)
+
+    def _onboard_after_reset(self) -> None:
+        try:
             self._run_onboarding()
         finally:
             self._resetting = False
@@ -3151,14 +3583,26 @@ class App:
         one falls back to opening Settings so the app is visibly running."""
         from .onboarding import OnboardingWizard
 
+        # A settings window still open here (second launch in the first 300 ms,
+        # or right before a factory reset) shows the values from before the
+        # wizard, and its Save would write them over the wizard's.
+        window = getattr(self, "_settings_window", None)  # getattr: stubs
+        if window is not None:
+            self._settings_window = None
+            try:
+                window.force_close()
+                window.deleteLater()
+            except RuntimeError:
+                pass  # C++ side already gone
         try:
             # app=self: the wizard's key picker pauses our live global hotkey,
             # or pressing the (already registered) combination while picking
             # would start a real recording behind the modal wizard.
-            wizard = OnboardingWizard(self.cfg, app=self)
+            wizard = self._wizard = OnboardingWizard(self.cfg, app=self)
             try:
                 accepted = bool(wizard.exec())
             finally:
+                self._wizard = None
                 # Destroyed by Qt on this (the GUI) thread, never by Python's
                 # cycle collector: the wizard's pages hold bound methods of
                 # it, so dropping the last name leaves a reference cycle, and
@@ -3197,6 +3641,26 @@ class App:
         self._open_settings()
 
     def _open_settings(self) -> None:
+        """Show the settings window — or the setup wizard while it is open.
+
+        Every way into Settings, Help, History and Updates ends here. A window
+        built behind the wizard would hold the values from before it: after
+        Finish it counted them as unsaved changes and offered to save them over
+        the wizard's choices.
+        """
+        wizard = getattr(self, "_wizard", None)  # getattr: stubs borrow this
+        if wizard is not None:
+            from PySide6.QtWidgets import QApplication
+
+            if wizard.isMinimized():
+                wizard.showNormal()
+            # Its own question or key picker, where one is open on top of it.
+            front = QApplication.activeModalWidget() or wizard
+            front.raise_()
+            front.activateWindow()
+            return
+        from PySide6.QtCore import Qt
+
         from .settings_ui import SettingsWindow
 
         window, self._settings_window = self._settings_window, None
@@ -3204,6 +3668,12 @@ class App:
             try:
                 if window.isVisible():
                     self._settings_window = window
+                    if window.isMinimized():
+                        # Not showNormal(): one minimized while maximized is
+                        # to come back maximized.
+                        window.setWindowState(
+                            window.windowState() & ~Qt.WindowState.WindowMinimized
+                        )
                     window.raise_()
                     window.activateWindow()
                     return
@@ -3382,6 +3852,35 @@ class App:
         else:
             self.notify("Could not save the settings — see the log file.", force=True)
 
+    def unload_test_copy(self) -> bool:
+        """Free the model an open Settings window's test loaded, for the VRAM
+        fallback's switch; returns whether a copy leaves the graphics card
+        with it. Main thread. A test that is running keeps its copy until it
+        ends (`SettingsWindow._after_model_diagnostic`) — that may be before
+        the next reading, so it counts as well."""
+        window = self._settings_window
+        if window is None:
+            return False
+        try:
+            on_card = window.test_copy_on_card()  # nothing to read afterwards
+            return window.unload_diagnostics_model() in ("unloaded", "busy") and on_card
+        except Exception:
+            log.exception("could not unload the settings diagnostics model")
+            return False
+
+    def _show_running_engine(self) -> None:
+        """The VRAM fallback switched the engine: an open settings window
+        still names the one that was running before."""
+        window = self._settings_window
+        if window is None:
+            return
+        try:
+            window.engine_switched()
+        except RuntimeError:
+            self._settings_window = None
+        except Exception:
+            log.exception("could not show the engine switch in the settings window")
+
     def _unload_model(self) -> None:
         """Free the memory the transcription models hold: the app's own and the
         one an open Settings window's diagnostics loaded ("Download / load
@@ -3522,12 +4021,13 @@ class App:
         """Quit chosen in the tray or floating-icon menu: ask first while a take
         would be lost (`quit_question`), quit straight away otherwise.
 
-        Only the menus come through here. The updater's restart posts "quit"
+        Only the menus come through here. The updater's restart calls `_quit`
         directly and must never stall on a question nobody may be there to
         answer. The box runs a nested event loop, during which the queue keeps
-        draining: a second Quit click is dropped instead of stacking a second
-        box, and a shutdown that began meanwhile (the updater) is not run a
-        second time.
+        draining (`_handle` starts this outside the poll timer's slot): the
+        take can be stopped and finishes behind it, a second Quit click is
+        dropped instead of stacking a second box, and a shutdown that began
+        meanwhile (the updater) is not run a second time.
         """
         if self._quitting or self._quit_asking:
             return
@@ -3596,6 +4096,14 @@ class App:
                 self._settings_window.force_close()
             except Exception:
                 log.debug("error closing the settings window during shutdown", exc_info=True)
+        # The setup wizard for the same reasons, and one more: it asks before it
+        # closes, and qapp.quit() below closes every window first — "Keep
+        # setting up" would call the quit off with everything here torn down.
+        if self._wizard is not None:
+            try:
+                self._wizard.force_close()
+            except Exception:
+                log.debug("error closing the setup wizard during shutdown", exc_info=True)
         _stop_hotkeys(self)
         self.engine_fallback.stop()
         self.tray.stop()
@@ -3646,11 +4154,10 @@ def _setup_logging() -> None:
         file_error = exc
     if sys.stderr is not None:  # absent in --windowed PyInstaller builds
         handlers.append(logging.StreamHandler())
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        handlers=handlers or [logging.NullHandler()],
-    )
+    formatter = netutil.RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for handler in handlers:
+        handler.setFormatter(formatter)
+    logging.basicConfig(level=logging.INFO, handlers=handlers or [logging.NullHandler()])
     if file_error is not None:
         log.warning("could not open the log file — logging to stderr only (%s)", file_error)
 
@@ -3724,6 +4231,44 @@ def _closest_flag(arg: str) -> str | None:
     return matches[0] if matches else None
 
 
+def _end_process(code: int) -> NoReturn:
+    """End the process with the exit code `code`, without the interpreter's own
+    exit. The last step of a run of the app; `App._quit` came before.
+
+    The interpreter waits for the workers of every `ThreadPoolExecutor`, even
+    of one that a daemon thread uses, and `huggingface_hub` downloads a model's
+    files in one. A Quit during a download left a process without a window that
+    kept the single-instance lock, and the exe an update wants to replace,
+    until the model was complete (#534).
+
+    Of what the interpreter's exit did, the app needs two things, done here:
+
+    - Qt is taken down. That hands a text copied in one of our windows over to
+      Windows, or to an X11 clipboard manager; it would go with the process.
+    - The log and the std streams are flushed.
+
+    The rest is released by the system with the process: audio streams,
+    connections, file locks.
+
+    Always, not only while a download runs: its workers are daemon threads like
+    our own, which are always there, so nothing public tells them apart. And a
+    way out that every quit takes does not break unnoticed.
+    """
+    try:
+        qt_core = sys.modules.get("PySide6.QtCore")  # absent when it failed to import
+        qapp = None if qt_core is None else qt_core.QCoreApplication.instance()
+        if qapp is not None:
+            qapp.shutdown()
+    except Exception:
+        log.exception("could not take Qt down")
+    for flush in (logging.shutdown, sys.stdout.flush, sys.stderr.flush):
+        try:
+            flush()
+        except Exception:
+            pass  # a full disk, a closed pipe: nowhere left to say so
+    os._exit(code)
+
+
 def main(argv=None) -> int:
     # First statement of the process, deliberately ahead of the flag handling:
     # in a frozen build this prepends the bundle directory to PATH so that the
@@ -3784,9 +4329,10 @@ def main(argv=None) -> int:
         updater.cleanup_stale_update()
     except Exception:
         logging.getLogger(__name__).exception("stale update cleanup failed")
+    code = 0
     try:
         App().run()
     except Exception:
         logging.getLogger(__name__).exception("fatal error")
-        return 1
-    return 0
+        code = 1
+    _end_process(code)  # does not return

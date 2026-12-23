@@ -103,7 +103,11 @@ def enable(clear_block: bool = True) -> None:
     if sys.platform == "win32":
         import winreg
 
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _WIN_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        # Created where it is missing: a Windows profile no program has yet
+        # registered itself in does not have the key (#534).
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, _WIN_RUN_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
             winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, _launch_command())
         if clear_block:
             _clear_os_block()

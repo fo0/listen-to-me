@@ -22,6 +22,12 @@ recording without giving up a key combination for it. Once a hotkey is set, the
 Home page shows a second row of key caps, and every message about a running
 take names which of the two sources it is about.
 
+The combination must differ from the dictation hotkey, but it may contain it:
+with `Ctrl+Alt+Space` for dictation and `Ctrl+Alt+Shift+Space` for system audio
+**the larger combination wins** and only system audio starts. Press the extra
+key (here `Shift`) before the last one: a combination that is already complete
+has started its own recording by the time another key joins it.
+
 ## The recording device — what it takes per platform
 
 The app records from an ordinary **input** device that carries the computer's
@@ -57,12 +63,14 @@ monitor source visible under a name the app recognises:
    }
    ```
 
-3. Restart the app. Settings → Audio → **System audio** → **Device** now lists
-   `loopback_speakers` under _Loopback devices_, and **Automatic** picks it.
+3. Press **Refresh** under Settings → Audio → **System audio**. **Device** now
+   lists `loopback_speakers` under _Loopback devices_, and **Automatic** picks
+   it.
 
-The alias has to carry `loopback` in its name: that is what the app goes by, and
-a device it does not recognise as a loopback device is refused rather than
-recorded from — it could be a microphone.
+Give the alias a name that carries `loopback`: that is what **Automatic** goes
+by. It never picks a device it does not recognise as a loopback device — that
+could be a microphone — so one named otherwise has to be selected under _Other
+input devices_ by hand.
 
 **If an update ever breaks audio, `system_audio.bundled_portaudio` is the way
 back.** The bundled binary answers for **all** audio in the exe, not just
@@ -79,7 +87,16 @@ The **Device** dropdown is grouped, because “System audio” is not a list of
 microphones: **Automatic — the best loopback device, or nothing** sits at the
 top, then _Loopback devices — these record what the computer plays_, then
 _Other input devices — microphones, not what the computer plays_ (in case yours
-is named in a way the app does not recognise). A loopback row is labelled with
+is named in a way the app does not recognise). A device you pick by hand is used
+whatever it is called: the app stores its name along with its index, finds it
+again when the index shifts or the device comes back, and does not record from
+another device that ended up in its place. One case needs you: a device without a
+loopback name that was selected by an older version, or that had a twin of the
+same name which went away while the app was running, may be a microphone in the
+room. It is listed under _Selected earlier — not used until you pick it again
+above_, and takes do without it until you do. What is unplugged while the app is
+closed it cannot notice: if one of two devices with the same name is gone at the
+next start, the one that is left counts as your pick. A loopback row is labelled with
 the **output it records** — “Speakers (Realtek) [Loopback]” shows up as
 `12: Speakers (Realtek) — records this output, matched “[loopback]”` — so you pick
 the output you are listening to rather than decoding device names. If the first
@@ -87,15 +104,27 @@ group is empty it stays visible with a **None found — nothing here can record
 the computer's output** row under it, and the hint below the card then names
 your outputs, says that none of them can be recorded directly on this build,
 and gives you the fix. **Refresh** re-scans and tells you what it found — use
-it right after enabling Stereo Mix or installing a cable, no restart needed.
+it right after enabling Stereo Mix or installing a cable, no restart needed. It
+has to wait while the app records or plays something: the button then says
+**Audio in use** and the list stays as it was.
+
+With several outputs, **Automatic** goes by the one that is the Windows default
+when a recording starts: switch the output in the taskbar's volume flyout and the
+next recording follows, without a restart or a **Refresh**. An output that an app
+was given in the Windows volume mixer is not the default one — pick it under
+**Device** to record it. Windows hands the app only the first 31 characters of
+the default output's name, so two outputs that start with the same 31 cannot be
+told apart under **Automatic**: pick the device then. On Linux and macOS
+**Automatic** goes by the device names alone.
 
 The same hint also names individual outputs that no loopback device covers when
 _some_ were found: on a machine with a working monitor source for the speakers
 but nothing for the HDMI output, it says so instead of letting you record the
 wrong thing.
 
-> **When there is no loopback device, the take is refused** — with a
-> notification naming the fix for your platform, exactly as in the table above.
+> **When there is no loopback device — and you picked no other one by hand —
+> the take is refused**, with a notification naming the fix for your platform,
+> exactly as in the table above.
 > It deliberately does _not_ fall back to the default input device: that is a
 > microphone, so the app would record the room while you asked it for the
 > computer's output, and nothing about the resulting text would give that away.

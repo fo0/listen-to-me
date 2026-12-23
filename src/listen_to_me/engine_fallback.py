@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from . import vram
+from . import netutil, vram
 from .config import clamp_setting
 from .transcriber import create_transcriber
 
@@ -65,6 +65,10 @@ class FallbackConfig:
     `vram_fallback` section, every other key from `cfg` itself. Read live, so
     a saved change reaches the transcriber on its next use like any other."""
 
+    # For a transcriber whose message names a setting: the fallback engine's
+    # are fields of their own on the Engine page.
+    is_fallback = True
+
     def __init__(self, cfg):
         self._cfg = cfg
 
@@ -72,6 +76,16 @@ class FallbackConfig:
         if key in ENGINE_KEYS:
             return self._cfg["vram_fallback"][key]
         return self._cfg[key]
+
+
+def running_config(app):
+    """The config as the engine transcribing right now reads it: `app.cfg`, or
+    its `FallbackConfig` while the fallback engine runs. Whatever names or
+    describes the *running* engine asks here — `app.cfg["backend"]` and
+    `app.cfg["model"]` are the main engine, running or not (#534). getattr:
+    the tray and the settings window run on stubs without a transcriber."""
+    cfg = getattr(getattr(app, "transcriber", None), "cfg", None)
+    return app.cfg if cfg is None else cfg
 
 
 def enabled(cfg) -> bool:
@@ -99,6 +113,16 @@ def describe_engine(cfg) -> str:
     if backend == "parakeet":
         return f"parakeet · {cfg['parakeet_model']} · {cfg['device']}"
     return f"{backend} · {cfg['model']} · {cfg['device']}"
+
+
+def describe_transcriber(transcriber) -> str:
+    """`describe_engine` for an engine in use. One whose device failed runs on
+    the CPU for the rest of the session, but its notice comes only once, so
+    every later line has to say it too (#534)."""
+    text = describe_engine(transcriber.cfg)
+    if getattr(transcriber, "_forced_cpu", False):
+        text += " failed, running on the CPU"
+    return text
 
 
 class Switch:
@@ -242,24 +266,25 @@ class EngineFallback:
         self._start_thread()
         self._poke.set()  # a changed interval or threshold counts from now
 
-    def apply(self, want_fallback: bool) -> None:
+    def apply(self, want_fallback: bool) -> bool:
         """Make the fallback engine (or the primary one) the active engine —
-        the handler of `EVENT`. Does nothing while a take is recording or
-        being transcribed: the check thread asks again on its next reading."""
+        the handler of `EVENT`; returns whether it switched. Does nothing
+        while a take is recording or being transcribed: the check thread asks
+        again on its next reading."""
         with self._swap:
-            self._apply(want_fallback)
+            return self._apply(want_fallback)
 
-    def _apply(self, want_fallback: bool) -> None:
+    def _apply(self, want_fallback: bool) -> bool:
         if self.fallback is None or want_fallback == self._active:
-            return
+            return False
         if self.app.state != _STATE_IDLE:
-            return
+            return False
         with self._lock:
             reading, broken = self.reading, self._broken is not None
         if want_fallback and broken:
-            return
+            return False
         if want_fallback and (reading is None or reading.percent < threshold(self.app.cfg)):
-            return  # asked for at a usage that is gone by now
+            return False  # asked for at a usage that is gone by now
         old, new = (
             (self.primary, self.fallback) if want_fallback else (self.fallback, self.primary)
         )
@@ -267,17 +292,23 @@ class EngineFallback:
         self.app.transcriber = new
         self._active = want_fallback
         if want_fallback:
+            # Settings' test copy of the main model takes as much of the card
+            # as the model itself (#534). With both going at once the drop in
+            # usage is no measure of the main model alone — the switch keeps
+            # what it learned before. Nothing to free on the way back: a test
+            # while the fallback engine runs gives its copy up when it ends.
+            copy_leaves = self.app.unload_test_copy()
             with self._lock:
-                self._switch.switched(reading.percent, was_loaded)
+                self._switch.switched(reading.percent, was_loaded and not copy_leaves)
         self._retire(old)
         if want_fallback:
             message = (
                 f"Graphics memory is {reading.percent:.0f} % full — transcribing with the "
-                f"fallback engine ({describe_engine(FallbackConfig(self.app.cfg))}) "
+                f"fallback engine ({describe_transcriber(self.fallback)}) "
                 "until it frees up."
             )
         elif broken:
-            return  # `take_failed` said why already
+            return True  # `take_failed` said why already
         elif reading:
             message = "Graphics memory is free again — back on the main engine."
         else:
@@ -286,14 +317,17 @@ class EngineFallback:
         self.app.notify(message)
         # The new engine is not loaded here: its model loads when the next
         # recording starts, like any model — a switch only frees memory.
+        return True
 
-    def take_failed(self, exc: BaseException) -> None:
-        """A take failed on `app.transcriber` — any thread. A fallback engine
+    def take_failed(self, exc: BaseException, transcriber=None) -> None:
+        """A take failed on `transcriber` (default: the active one, which a
+        save may have replaced meanwhile) — any thread. A fallback engine
         whose model did not load fails every take for as long as the card
         stays full, so the app goes back to the main engine, says so once and
         leaves the fallback engine off until it is changed in Settings. A
         model that loaded and then failed one take is no reason to."""
-        if not self._active or self.app.transcriber is not self.fallback:
+        transcriber = self.app.transcriber if transcriber is None else transcriber
+        if not self._active or transcriber is not self.fallback:
             return
         if _is_loaded(self.fallback):
             return
@@ -302,8 +336,8 @@ class EngineFallback:
                 return
             self._broken = _engine_keys(self.app.cfg)
         message = (
-            f"The fallback engine could not load ({exc}) — back on the main engine "
-            "until the fallback engine is changed in Settings."
+            f"The fallback engine could not load ({netutil.redact(str(exc))}) — back on the "
+            "main engine until the fallback engine is changed in Settings."
         )
         log.warning("%s", message)
         self.app.notify(message)

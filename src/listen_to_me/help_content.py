@@ -145,7 +145,9 @@ model again, so it never flips back and forth.</li>
 <li>A recording that is running is never interrupted; the switch happens while
 the app is idle, and a notification says which engine is active.</li>
 <li><b>Recommend a fallback for this PC</b> fills in the NPU when the PC has one
-and <a href="#intel">OpenVINO</a> can use it, otherwise the processor.</li>
+and <a href="#intel">OpenVINO</a> can use it, otherwise the processor. An NPU
+that does not work is replaced by the processor for the session, with a
+notification.</li>
 <li>The line under the settings shows the current reading. Without an NVIDIA
 card or driver the memory cannot be read: the line says so and the main engine
 stays active.</li>
@@ -280,7 +282,8 @@ load model</b> to fetch the selected model before your first dictation. Progress
 is shown inline (with a <b>Cancel</b> button) and mirrored on the floating icon
 and tray tooltip.</li>
 <li><b>Model storage folder:</b> view or change the location under
-<b>Settings → Engine → Model download folder</b>. When left empty, {APP_NAME}
+<b>Settings → Engine → Model download folder</b> (a full path, or
+<code>~/…</code> for one in your home folder). When left empty, {APP_NAME}
 uses the standard Hugging Face cache (honouring <code>HF_HOME</code> and
 <code>HF_HUB_CACHE</code> if set in your environment).</li>
 <li><b>Custom models:</b> choose <b>Custom model id…</b> in the Whisper model
@@ -303,11 +306,14 @@ improves both accuracy and speed on Whisper backends.</li>
 meetings, videos, or voice messages &mdash; and transcribes it locally with the
 same model. Configure it under <b>Settings → Audio → System audio</b> (empty
 hotkey = off, though <b>Record system audio</b> stays available in the tray and
-floating icon menus).</p>
+floating icon menus). If one of the two hotkeys contains the other, the larger
+combination wins. Press its extra key first: a combination that is already
+complete starts its own recording at once.</p>
 <ul>
 <li><b>Windows (portable .exe):</b> works out of the box for every output device
 (including USB headsets) &mdash; the release ships PortAudio with WASAPI
-loopback, showing each output as <code>… [Loopback]</code>.</li>
+loopback, showing each output as <code>… [Loopback]</code>. <b>Automatic</b>
+records the one that is the Windows default when the recording starts.</li>
 <li><b>Windows (from source):</b> enable <i>Stereo Mix</i> in Windows Sound
 Control Panel (Recording tab → right-click → <b>Show Disabled Devices</b>) or
 use a virtual cable such as <a href="https://vb-audio.com/Cable/">VB-CABLE</a>.</li>
@@ -319,8 +325,8 @@ under System audio to copy finished meeting transcripts to the clipboard instead
 of pasting them into whichever window is focused when transcription finishes.</li>
 <li><b>Separate defaults:</b> system audio has its own 15-minute default length
 cap (900&nbsp;s) and its own <a href="#assistant">Assistant profile</a>. If no
-loopback device is available, the take is refused rather than silently recording
-your microphone.</li>
+loopback device is available and you picked no other input device by hand, the
+take is refused rather than silently recording your microphone.</li>
 <li><b>Fallback lever:</b> if the bundled PortAudio ever causes audio issues on
 Windows, set <code>"bundled_portaudio": false</code> under
 <code>system_audio</code> in <code>config.json</code> and restart to fall back
@@ -343,7 +349,8 @@ pauses automatically while <code>Ctrl</code>, <code>Alt</code>,
 cannot trigger.</li>
 <li><b>Requirements:</b> requires the <b>faster-whisper</b> backend (not
 available on OpenVINO or Parakeet). In <b>hold</b> mode, use a modifier-free
-hotkey such as <code>F9</code> so holding the key does not block typing.</li>
+hotkey such as <code>F9</code> so holding the key does not block typing. The same
+goes for the keybind of an app set to <b>Push-to-mute</b>.</li>
 <li><b>Assistant note:</b> live typing skips Assistant post-processing because
 text has already been typed at the cursor.</li>
 </ul>
@@ -396,6 +403,8 @@ finished transcripts clean without needing an LLM.</p>
 per line. Matching is case-insensitive on whole words and inserts the right-hand
 side verbatim. An inline status line below the box reports how many rules are
 active and flags any ignored line (for example, a typo using <code>-&gt;</code>).
+An empty right-hand side deletes the word; when that leaves nothing of a
+transcript, nothing is inserted and a notification says so.
 You can also highlight a misheard word in <b>Settings → History</b>, right-click
 it, and choose <b>Add a text replacement for &ldquo;…&rdquo;</b>.</li>
 <li><b>Silent takes (invented phrases):</b> Whisper models can hallucinate
@@ -469,12 +478,14 @@ clear and <code>F5</code> to refresh.</li>
 rows to the clipboard, or <b>Export…</b> them to a plain text file. The tray and
 floating icon menus also include <b>Copy last transcript</b> and <b>Recent
 transcripts</b> (last 5, numbered <code>1</code>&ndash;<code>5</code>).</li>
-<li><b>Retention:</b> cap the number of entries or set <b>Delete transcripts
-after</b> a number of days (default <i>Never</i>).</li>
+<li><b>Retention:</b> cap the number of entries with <b>Transcripts to keep</b>
+or set <b>Delete transcripts after</b> a number of days (default <i>Never</i>).
+Applying a lower limit deletes what is past it at once.</li>
 <li><b>Play &amp; transcribe again:</b> a transcript whose recording is still
 kept has <b>Play</b> and <b>Transcribe again</b> on its row &mdash; the new
-transcript replaces the old one. Deleting the transcript deletes its recording
-too.</li>
+transcript replaces the old one, or goes to the clipboard while the history is
+off. The recording stays until it expires either way. Deleting the transcript
+deletes its recording too.</li>
 <li><b>Failed takes recovery:</b> a take whose transcription failed (it is tried
 once more automatically, unless <b>Retry a failed transcription once
 automatically</b> is off), found no speech, or was cut short by quitting the
@@ -515,6 +526,11 @@ key grabbing). <b>macOS:</b> grant {APP_NAME} the <b>Accessibility</b> permissio
 method set in <b>Settings → General → Insert text by</b>.</p>
 <ul>
 <li>Click into the target field first so it has the cursor, then record.</li>
+<li><b>Recorded from the Home page?</b> While this app itself is in front, there is
+no field to insert into: the text goes to the clipboard and a notification says
+so. Change to the target window while it is transcribed, or press
+<b>Ctrl+V</b> there. The same happens while the Windows taskbar or desktop has
+the focus.</li>
 <li>Some apps block programmatic paste. Switch <b>Insert text by</b> from
 <b>Paste via clipboard</b> to <b>Simulate typing</b>.</li>
 <li><b>Spacing &amp; punctuation helpers:</b> under the same section you can
@@ -525,10 +541,12 @@ installed.</li>
 <li><b>Nothing is lost:</b> a transcript that could not be inserted is placed on
 the clipboard so <b>Ctrl+V</b> recovers it. Configure when that happens under
 <b>Settings → General → Copy the transcript to the clipboard</b> (only on
-failure, always, or never).</li>
+failure, always, or never). With <i>never</i> it is only in <b>Settings →
+History</b>, and nowhere at all when the history is off too.</li>
 <li>If no field had focus, set the option above to <b>Always</b> so every
 transcript stays on the clipboard with a &ldquo;Copied to the clipboard: …&rdquo;
-notification. Every transcript is also kept under <b>Settings → History</b>.</li>
+notification. While the history is on, every transcript is also kept under
+<b>Settings → History</b>.</li>
 </ul>
 """,
     },
@@ -548,8 +566,10 @@ recording.</li>
 microphone</b> to see a live level bar and an immediate verdict (<i>works</i>,
 <i>too quiet</i>, or <i>no signal</i>).</li>
 <li><b>Unplugged USB headset:</b> if your configured microphone disappears,
-{app} automatically records from the system default for that take and notifies
-you once rather than failing with an audio error.</li>
+{app} records from the system default while it is gone and notifies you
+rather than failing with an audio error. It stays selected and is used again once
+it is plugged in. If a notification names a microphone that is not yours, select
+yours again under <b>Settings → Audio</b>.</li>
 <li><b>Quick switch:</b> change the active microphone directly from the
 <b>Tray menu → Microphone</b> submenu without opening Settings.</li>
 </ul>
@@ -634,8 +654,9 @@ manually.</li>
 <li>Hotkey, model, backend, microphone, floating icon, assistant and the app
 integrations all go back to their defaults, and <b>autostart is switched
 off</b>.</li>
-<li><b>Kept:</b> your transcript history and every speech model already
-downloaded &mdash; the setup does not download anything again.</li>
+<li><b>Kept:</b> the newest 200 transcripts of your history (the default for
+<b>Transcripts to keep</b>) and every speech model already downloaded &mdash;
+the setup does not download anything again.</li>
 <li>Cancelling the wizard still leaves the defaults in place; the reset itself
 cannot be undone.</li>
 </ul>

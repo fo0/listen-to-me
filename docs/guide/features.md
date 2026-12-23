@@ -50,11 +50,20 @@ Everything Listen To Me does, in detail. The short version is in the
 - **Clipboard safety net** — when the text cannot be inserted into the focused
   window, it is put on the clipboard so one Ctrl+V recovers it. Optionally
   **always** (every transcript stays on the clipboard) or **never**
-  (Settings → General → _Copy the transcript to the clipboard_). Whenever a
+  (Settings → General → _Copy the transcript to the clipboard_) — then a text
+  that could not be inserted is only in the history, and with the history
+  switched off as well it is gone, which the notification says. Whenever a
   transcript is left on the clipboard, a notification says so and shows the
   first few words — so a recording made with no text field focused (the paste
   lands nowhere and the app cannot tell) still ends with a visible
-  "Copied to the clipboard: …" instead of silence.
+  "Copied to the clipboard: …" instead of silence. The same net catches a
+  recording stopped on the Home page: while the app's own window is in front
+  and no text field in it has the cursor, nothing is inserted (and live typing
+  pauses) — change to the target window before the transcription is done, or
+  press Ctrl+V there. The same holds on Windows while the taskbar or the desktop
+  has the focus. A recording started or stopped in the tray menu goes to the
+  window you came from: choosing an entry that opens no window of its own puts
+  that one back in front.
 - **A recording that produced no text says why** — when nothing comes back, the
   app looks at what the microphone actually delivered: no signal at all ("check
   the input device under Settings → Audio and whether the microphone is muted")
@@ -85,18 +94,26 @@ Everything Listen To Me does, in detail. The short version is in the
   is yours to edit (Settings → Engine → **Silent takes**), see
   [Silent takes and invented phrases](settings.md#silent-takes-and-invented-phrases).
 - **A microphone that disappeared costs the device, not the dictation** — the
-  selected microphone is stored as a device index, and those shift when a USB
-  headset is unplugged or anything else is plugged in. When the configured one
-  is gone the take is recorded with the **system default** instead of dying
-  with a PortAudio error, and a notification says so once, so the swap is never
-  silent.
+  selected microphone is stored by its name, because the numbers audio devices
+  have shift whenever a USB headset is unplugged or anything else is plugged
+  in. While it is gone, takes are recorded with the **system default** instead
+  of failing with an audio error, and a notification says so, so the swap is
+  never silent. It stays selected — Settings → Audio shows it as “not available
+  right now” — and the first dictation after you plug it in again uses it. Two
+  limits: of devices with the same name, the app can tell which one was unplugged
+  only while it runs, and a second microphone of the same name plugged in later
+  can take over the selection. And a microphone selected in an older version is
+  known by its number alone: the first recording stores the name of the device
+  that has that number by then, and a notification names it — if it is not
+  yours, select yours again.
 - **Live typing (experimental)** — start typing while you are still speaking:
   parts of the transcript that have become stable are typed at the cursor
   during the recording, the rest follows right after you stop. Strictly
   append-only (never deletes or corrects) and plain text only — no Enter/Tab,
   and typing pauses while Ctrl/Alt/Shift/Win is held so no accidental key
   combination can ever fire (modifier detection is Windows-only; with a hold
-  hotkey the feature requires a modifier-free key such as F9 on any platform).
+  hotkey the feature requires a modifier-free key such as F9 on any platform,
+  and so does the keybind of an app muted by **push-to-mute**).
 - **Floating status icon** — a small animated always-on-top icon you can drag
   anywhere, in one of three sizes (Settings → Overlay → _Icon size_) and, if
   you like, faded while idle (_Fade the icon while idle_ — solid again while
@@ -181,7 +198,8 @@ Everything Listen To Me does, in detail. The short version is in the
   wants the same keys; your hotkey is kept, and the pause is forgotten on the
   next start. While it lasts the tray status, the floating icon's tooltip and
   the Home page all say the hotkey is paused — a click on the icon or the Home
-  page's **Start recording** still records.
+  page's **Start recording** still records, and what a running take names as
+  the way to stop it is the click, not the hotkey.
   Only one instance runs at a time:
   starting the app again simply brings the running instance's settings
   window to the front. That window **reopens the way you left it** — the size
@@ -201,14 +219,17 @@ Everything Listen To Me does, in detail. The short version is in the
   that says why: _Transcription failed_ with the error (selectable, from the
   keyboard too) — a failed transcription is tried once more by itself first,
   unless **Retry a failed transcription once automatically** is off — _No
-  speech recognized_, _Transcribing…_ while it is being transcribed, or
+  speech recognized_, _No text left_ (your replacement rules deleted all of
+  it), _Transcribing…_ while it is being transcribed, or
   _Recording — its transcript is not in the history_ once **Transcripts to
-  keep** or **Delete transcripts after** dropped its transcript; each with the source, its length and the date it is kept until.
+  keep** or **Delete transcripts after** dropped its transcript, or when the
+  history file could not be written; each with the source, its length and the date it is kept until.
   **Retry** transcribes it again with the current engine settings (filler
   filter, assistant profile and replacement rules included) and adds the
   transcript to the history at the time it was recorded — nothing is inserted
-  at the cursor; with the history switched off it goes to the clipboard
-  instead. A retry keeps the recording until it expires; the row's
+  at the cursor; with the history switched off the new transcript of either
+  button goes to the clipboard instead, which the notification says. A retry
+  keeps the recording until it expires, history on or off; the row's
   **Delete…** and **Clear history** delete it; one that fails again keeps the
   row with the new error. Nothing is kept while the history is off, and the audio stays on this computer — out of roaming profiles and backups (the folder for each platform is named in [settings.md](settings.md)). Searchable (`Ctrl+F` puts the caret straight into the
   search field, `Esc` clears it again without closing the window) by word
@@ -218,7 +239,8 @@ Everything Listen To Me does, in detail. The short version is in the
   quotes finds those words as one phrase, and a leading `-` leaves out what
   you do not want (`budget -meeting`, `-2025`) — which keeps long meeting
   recordings, which mention everything, out of a search for a short note.
-  Bounded in size, optionally **deleted after a number of days**
+  Bounded in size (_Transcripts to keep_; applying a lower number deletes the
+  older ones at once), optionally **deleted after a number of days**
   (Settings → History → _Delete transcripts after_, off by default) for
   dictations that should not stay on the computer, and easy to switch off or
   clear (the confirmation names how many transcripts that deletes) — and a
@@ -238,7 +260,7 @@ Everything Listen To Me does, in detail. The short version is in the
   The newest one is a single click away: **Copy last transcript** in the
   tray menu and in the floating icon's right-click menu puts it straight back
   on the clipboard (when the newest transcript was not stored — the history is
-  off — it says so instead of copying an older one) — and a **Recent transcripts** submenu in both of those
+  off, or its file could not be written — it says so instead of copying an older one) — and a **Recent transcripts** submenu in both of those
   menus lists the last five, so the one before last is a click away too,
   whichever of the two icons you work from, and ends with **Open history…**
   for everything older. The entries are numbered `1`–`5`, newest first: with
@@ -269,9 +291,10 @@ Everything Listen To Me does, in detail. The short version is in the
   already shows (the German Parakeet model names German, the one language it
   knows).
 - **Switch the microphone from the tray** — **Microphone** in the tray menu
-  lists the same input devices as Settings → Audio → _Input device_ and ticks
-  the one in use, so putting a headset on for a call (or taking it off after)
-  is one click instead of a walk to the Audio page. A notification names the
+  lists the same input devices as Settings → Audio → _Input device_ (one plugged
+  in while the app runs appears after a **Refresh** there) and ticks the one in
+  use, so putting a headset on for a call (or taking it off after) is one click
+  instead of a walk to the Audio page. A notification names the
   device the next recording uses, and an open settings window follows the
   choice, so saving there can never put the old device back. A switch during a
   recording applies from the next take. The entry itself names the device in
@@ -383,6 +406,14 @@ it, the Windows `.exe` build keeps itself current without a click:
   has been idle for two minutes: not recording, not transcribing or typing,
   no download running, no recording playing, and no settings window, setup
   wizard, message box or menu of the app open. Until then it waits.
+  An update you start yourself on the Updates page installs as soon as its
+  download is done, without that quiet time — but never over a take: while one
+  is recorded or transcribed the page says **Update ready — installs once the
+  recording is transcribed** and the app restarts when the text is there. The
+  same goes for a test or model download in Settings and for an open question.
+  Settings you changed meanwhile and did not apply are lost then; the page says
+  so. **Cancel download** still stops the update, and so does closing the
+  settings window, which asks first.
 - **The restart.** The app closes, the new version replaces the program file
   (same path, so shortcuts and the autostart entry keep working) and comes
   back **in the tray without opening a window**, like a start with Windows. A

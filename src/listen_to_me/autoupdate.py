@@ -46,11 +46,13 @@ def _discard(path) -> None:
 
 
 def checks_enabled(cfg) -> bool:
-    """Whether automatic updates run on this build with these settings."""
+    """Whether automatic updates run on this build with these settings. Not
+    while config.json could not be read: "on" is only the default then, and
+    the file may hold the user's "off"."""
     from . import updater
 
     try:
-        wanted = bool(cfg["auto_update"])
+        wanted = bool(cfg["auto_update"]) and not cfg.load_failed
     except Exception:
         wanted = False
     return wanted and updater.can_self_update()
@@ -427,4 +429,6 @@ class AutoUpdater:
             self._notify_failed(release.tag, exc)
             return
         log.info("automatic update to %s — restarting", release.tag)
-        self.app.post("quit")
+        # Directly, not posted: a hotkey press queued in the meantime would
+        # come first and start a take for the quit to drop.
+        self.app._quit()

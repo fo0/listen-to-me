@@ -109,6 +109,22 @@ def allowed_standalone(token: str) -> bool:
     return is_function_key(token) or token in _STANDALONE_OK
 
 
+def combo_tokens(combo: str) -> tuple[set[str], set[str]]:
+    """The modifiers and the other keys of a pynput combo, spelled the way
+    MODIFIER_KEY_TOKENS and `key_token` name a pressed key: the left and right
+    variant of a modifier ("<ctrl_l>", "<alt_gr>") counts as the plain one."""
+    modifiers: set[str] = set()
+    keys: set[str] = set()
+    # "<ctrl>++" is Ctrl+Plus, see pretty_keys.
+    for part in str(combo or "").lower().replace("++", "+<plus>").split("+"):
+        plain = f"<{part[1:-1].split('_')[0]}>"
+        if plain in MOD_ORDER:
+            modifiers.add(plain)
+        elif part:
+            keys.add("+" if part == "<plus>" else part)
+    return modifiers, keys
+
+
 # pynput token → the label shown on a key cap / in a status line.
 _PRETTY_KEYS = {
     "ctrl": "Ctrl",

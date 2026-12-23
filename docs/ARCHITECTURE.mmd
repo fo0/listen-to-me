@@ -36,6 +36,7 @@ flowchart TD
         Recorder("Recorder — sounddevice (microphone or loopback input)"):::backend
         PortAudio("portaudio — which PortAudio answers: bundle dir onto PATH, then probe what loaded"):::infra
         SysAudio("system_audio — rank/resolve the loopback device, refuse the take when there is none"):::backend
+        Devices("device_picks / device_scan / winmm — which listed device a stored pick is, listing them anew"):::infra
         Resample("Resampler — native format → 16 kHz mono, in the capture callback"):::backend
         Transcriber("Transcriber — faster-whisper"):::backend
         TranscriberOV("OpenVinoTranscriber — OpenVINO GenAI (Intel GPU/NPU)"):::backend
@@ -47,6 +48,7 @@ flowchart TD
         Assistant("Assistant — LLM post-process (one profile per source)"):::backend
         Injector("Injector — paste/type at cursor"):::backend
         LiveType("LiveTyper — live typing while recording"):::backend
+        Foreground("foreground — window in front, given back after the tray menu"):::backend
         Mute("MuteIntegrations — mute other apps"):::backend
         Diag("DiagnosticsEngine — settings self-tests"):::backend
         Progress("DownloadWatcher — model download byte progress"):::backend
@@ -102,6 +104,9 @@ flowchart TD
 
     App -->|"start/stop (microphone take)"| Recorder
     App -->|"system-audio take: which device?"| SysAudio
+    App -->|"before a take: devices changed? where is the picked one now?"| Devices
+    SysAudio -->|"the picked device, by name; Automatic: which output is the Windows default?"| Devices
+    Settings -->|"Refresh: list the devices anew"| Devices
     SysAudio -->|"loopback input index"| Recorder
     SysAudio -->|"no candidate → refuse: (None, the platform fix)"| App
     App -->|"post notify (the refusal, forced)"| Events
@@ -125,7 +130,7 @@ flowchart TD
     Transcriber -->|"segment_drop_reason / strip_foreign_runs per segment, prompt_tail"| Hallucination
     TranscriberOV -->|"trim_silence, strip_foreign_runs, prompt_tail"| Hallucination
     App -->|"implausible_reason → refuse the take (loop, prompt echo, over 30 characters a second from the microphone)"| Hallucination
-    TranscriberPK -->|"MODELS, model files, fetch_pinned"| ParakeetModels
+    TranscriberPK -->|"MODELS, model files, fetch_files"| ParakeetModels
     App -->|"clip_stats verdict (silent/quiet/ok) for a take with no text"| Diag
     Transcriber -->|"text"| Assistant
     Assistant -->|"cleaned text"| Injector
@@ -162,6 +167,9 @@ flowchart TD
     Diag -->|"snapshot transcriber"| TranscriberPK
 
     Injector -->|"insert at cursor"| OS
+    App -->|"which window is in front"| Foreground
+    LiveType -->|"does the window in front take text?"| Foreground
+    Tray -->|"give the front back"| Foreground
     Mute -->|"synthesize mute keybind"| OS
     Transcriber -->|"first-use download"| HF
     TranscriberOV -->|"first-use download (OpenVINO IR)"| HF
@@ -212,6 +220,7 @@ flowchart TD
     click Help "src/listen_to_me/help_content.py"
     click Recorder "src/listen_to_me/audio.py"
     click SysAudio "src/listen_to_me/system_audio.py"
+    click Devices "src/listen_to_me/device_picks.py"
     click Resample "src/listen_to_me/resample.py"
     click PortAudio "src/listen_to_me/portaudio.py"
     click Fillers "src/listen_to_me/fillers.py"
@@ -224,6 +233,7 @@ flowchart TD
     click Assistant "src/listen_to_me/assistant.py"
     click Injector "src/listen_to_me/injector.py"
     click LiveType "src/listen_to_me/livetype.py"
+    click Foreground "src/listen_to_me/foreground.py"
     click Mute "src/listen_to_me/integrations.py"
     click History "src/listen_to_me/history.py"
     click FailedTakes "src/listen_to_me/failed_takes.py"

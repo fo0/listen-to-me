@@ -35,15 +35,21 @@ To set an app up manually, the same combination has to exist in both places:
      when it stops. Match this to a _Toggle Mute_ keybind.
 
 Prefer a modifier chord or a function key so the combination stays inert in the
-document you're dictating into. A mute keybind identical to your recording
-hotkey is refused; one that merely shares keys with it (Discord's default
+document you're dictating into. A mute keybind identical to one of your
+recording hotkeys is refused. One that contains a whole hotkey (Slack's
+`Ctrl+Shift+Space` next to a `Ctrl+Space` hotkey) is refused too wherever
+sending it would press that hotkey — mostly on Linux, because Windows and macOS
+keep the app's own keys away from a toggle-mode hotkey. One that merely shares
+keys with the hotkey (Discord's default
 `Ctrl+Shift+M` next to the default `Ctrl+Alt+Space`) is fine in **toggle**
 mode — the keybind is sent a moment after you let the hotkey go, because the
 target app reads the same keyboard you are still holding. In **hold** mode the
 start tap has to go out _while_ you hold the hotkey, so a toggle target whose
 keybind shares a key with the hotkey or uses a modifier is skipped for that
 take and you are told so (pick a plain function key as the hotkey, or switch the
-target to hold mode). Add as many apps as you like; the master
+target to hold mode). A **hold** target with a modifier in its keybind rules out
+live typing: text typed under a held `Ctrl` would be a shortcut. Settings names
+the app and refuses the pair. Add as many apps as you like; the master
 switch turns the whole feature off without losing your entries. Two apps that
 share a keybind (Discord and Teams both default to `Ctrl+Shift+M`) are sent it
 **once** — one press reaches both, and sending it twice would toggle each of

@@ -32,6 +32,7 @@ from array import array
 from pathlib import Path
 from typing import Callable
 
+from . import device_scan
 from . import failed_takes_wav as wav
 from .audio import SAMPLE_RATE
 
@@ -241,6 +242,7 @@ class Player:
             self._sd = sounddevice
         return self._sd
 
+    @device_scan.in_use()
     def _open(self, token: int, path: Path) -> None:
         """Worker thread: open the recording and the stream, start it."""
         try:
@@ -276,6 +278,7 @@ class Player:
                 callback=callback,
                 finished_callback=lambda: self._post(EVENT, token),
             )
+            device_scan.hold(stream)
         except Exception:
             log.exception("could not open the audio output to play a recording")
             reader.close()

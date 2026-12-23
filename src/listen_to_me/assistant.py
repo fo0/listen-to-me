@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
+from urllib.parse import unquote
 
 from . import netutil
 from .choices import SOURCE_MIC, SOURCE_SYSTEM
@@ -182,6 +184,23 @@ def profile(acfg: dict, source: str = SOURCE_MIC) -> dict:
     return {**prof, "enabled": enabled, "model": model, "system_prompt": prompt}
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_NOT_LATIN_1 = re.compile(r"[^\x00-\xff]")
+
+
+def _api_key(acfg: dict) -> str:
+    """The key as it is sent: without surrounding whitespace, which the
+    Settings field drops as well — a hand-edited config.json does not."""
+    return str(acfg.get("api_key") or "").strip()
+
+
+def secrets(acfg: dict) -> tuple[str, ...]:
+    """What of `acfg` must not appear in a log line or a notification, for
+    `netutil.redact`: the API key, and the credentials of the base URL."""
+    url = str(acfg.get("base_url") or "").strip()
+    return netutil.secret_forms(url, _api_key(acfg))
+
+
 def config_problem(acfg: dict) -> tuple[str, str] | None:
     """Why `acfg` cannot produce a request, as `(config key, reason)` — or None.
 
@@ -213,6 +232,22 @@ def config_problem(acfg: dict) -> tuple[str, str] | None:
         return ("base_url", "no API base URL is set")
     if not url.lower().startswith(("http://", "https://")):
         return ("base_url", "the API base URL must start with http:// or https://")
+    # Both go into a request header: `requests` answers a line break in a key
+    # by quoting the whole header, and a character outside latin-1 in either
+    # with an error about a codec. The reasons never show the value.
+    key = _api_key(acfg)
+    if _CONTROL.search(key) or _NOT_LATIN_1.search(key):
+        return (
+            "api_key",
+            "the API key contains a character that cannot be sent (a line break, for "
+            "example) — enter it again",
+        )
+    if _NOT_LATIN_1.search(unquote(netutil.url_credentials(url)[0])):
+        return (
+            "base_url",
+            "the user name or password in the API base URL contains a character that "
+            "cannot be sent",
+        )
     if not str(acfg.get("model") or "").strip():
         return ("model", "no model name is set")
     prompt = acfg.get("system_prompt")
@@ -264,8 +299,40 @@ def _warn_if_key_travels_in_clear(url: str, api_key: str) -> None:
     log.warning(
         "the assistant API key is sent to %s over plain HTTP — the key and every "
         "transcript travel unencrypted; use https:// for a remote endpoint",
-        host or url,
+        host if host and not netutil.host_is_doubtful(url) else "the configured endpoint",
     )
+
+
+_THINK_TAG = re.compile(r"<(/?)think>", re.IGNORECASE)
+
+
+def _without_reasoning(answer: str) -> str:
+    """`answer` without the thinking a reasoning model put in front of it.
+
+    Many servers separate a model's reasoning from its answer, but not all do:
+    then `content` starts with a `<think>…</think>` block — or holds only the
+    closing tag, where the chat template already swallowed the opening one —
+    and the thoughts landed at the cursor. An opened block that is never
+    closed is a reply cut off while it was still thinking: no answer at all.
+
+    Only the first tag decides, and only where it can be such a block. A text
+    that is about the tag keeps it: an opening one further down, or a closing
+    one set into a sentence ("the </think> tag").
+    """
+    tag = _THINK_TAG.search(answer)
+    if tag is None:
+        return answer
+    if not tag[1]:
+        if answer[: tag.start()].strip():
+            return answer
+        tag = _THINK_TAG.search(answer, tag.end())
+        while tag is not None and not tag[1]:
+            tag = _THINK_TAG.search(answer, tag.end())
+        return "" if tag is None else answer[tag.end() :].strip()
+    before, after = answer[: tag.start()], answer[tag.end() :]
+    if re.search(r"[ \t\"'`“(]$", before) and re.match(r"[ \t]*\S", after):
+        return answer
+    return after.strip()
 
 
 def refine(text: str, acfg: dict) -> str:
@@ -280,7 +347,8 @@ def refine(text: str, acfg: dict) -> str:
     # hand-edited " https://host/v1 " passes that check, and the raw value
     # would then put the whitespace into the request URL.
     base_url = str(acfg["base_url"]).strip()
-    _warn_if_key_travels_in_clear(base_url, str(acfg.get("api_key") or ""))
+    api_key = _api_key(acfg)
+    _warn_if_key_travels_in_clear(base_url, api_key)
 
     import requests
 
@@ -289,8 +357,8 @@ def refine(text: str, acfg: dict) -> str:
     # and the deadline is looked at (see there). A refined dictation is a few
     # KiB; compression buys nothing here.
     headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
-    if acfg.get("api_key"):
-        headers["Authorization"] = f"Bearer {acfg['api_key']}"
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     # Clamped, not rejected: a `timeout` of 0 raises deep inside urllib3 on
     # every dictation and a temperature of 7 is refused by the server — both
     # after the user already spoke. The clamp names the key once in the log.
@@ -323,14 +391,17 @@ def refine(text: str, acfg: dict) -> str:
         raw = _read_body(response, deadline)
     finally:
         response.close()
+    body = raw.decode("utf-8", "replace")
     try:
-        data = json.loads(raw.decode("utf-8", "replace"))
+        data = json.loads(body)
     except ValueError as exc:
         # An HTML error page from a reverse proxy, or a base_url pointing at
         # something that is not an API at all. `requests` raised its own
         # decode error here before; naming it as an assistant problem keeps
-        # the notification actionable.
-        raise AssistantError(f"the assistant did not return JSON: {raw[:200]!r}") from exc
+        # the notification actionable. Redacted before it is cut: half a key
+        # is no longer recognised as one, and a server may well quote it.
+        shown = netutil.redact(body, secrets(acfg))[:200]
+        raise AssistantError(f"the assistant did not return JSON: {shown!r}") from exc
     try:
         result = data["choices"][0]["message"]["content"].strip()
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -339,7 +410,9 @@ def refine(text: str, acfg: dict) -> str:
         # base_url pointing at something else entirely) fails on the very first
         # subscript. Without it the user is shown "list indices must be
         # integers" instead of the response that caused it.
-        raise AssistantError(f"unexpected API response: {data!r:.200}") from exc
+        shown = netutil.redact(repr(data), secrets(acfg))[:200]
+        raise AssistantError(f"unexpected API response: {shown}") from exc
+    result = _without_reasoning(result)
     if not result:
         raise AssistantError("assistant returned an empty response")
     log.info("assistant refined %d -> %d chars", len(text), len(result))

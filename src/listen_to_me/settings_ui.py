@@ -9,7 +9,7 @@ import threading
 import time
 import webbrowser
 
-from PySide6.QtCore import QObject, QSize, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QGuiApplication,
     QKeySequence,
@@ -19,6 +19,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -49,7 +50,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, RELEASES_URL, REPO_URL, __version__, sounds
+from . import APP_NAME, RELEASES_URL, REPO_URL, __version__, device_picks, sounds
 from .assistant import config_problem as assistant_config_problem
 from .assistant import profile as assistant_profile
 from .autoconfig import (
@@ -98,25 +99,31 @@ from .choices import (
     clipboard_copy_from_label,
     clipboard_copy_label,
     clipboard_copy_mode,
+    fill_microphone_combo,
     input_device_choices,
     input_device_from_label,
     language_from_label,
     language_label,
+    microphone_in_combo,
     model_from_label,
     model_label,
     models_for_backend,
     openvino_alternative,
     openvino_supports_model,
+    testable_microphone,
 )
 from .cpuinfo import MAX_CPU_THREADS, resolve_cpu_threads
 from .config import (
     DEFAULT_ASSISTANT_PROMPT,
     DEFAULT_FILLER_PHRASES,
     DEFAULT_SYSTEM_AUDIO_PROMPT,
+    DEFAULTS,
     beep_cue,
     default_model_dir,
+    expand_model_dir,
     open_path,
 )
+from .device_picks import Pick
 from .diagnostics import DiagnosticsEngine, model_cache_status
 from .failed_takes_text import (
     MAX_RETENTION_DAYS,
@@ -127,6 +134,7 @@ from .fillers import describe_filler_phrases
 from .glyphs import glyph_icon
 from .home_page import HomePage
 from .hotkeys import Hotkeys
+from .integrations import modifier_hold_target, own_hotkey_fired
 from .keymap import hotkey_label
 from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, app_busy
 from .mute_target_row import MuteTargetRow
@@ -167,6 +175,7 @@ from .system_audio import (
     outputs_without_loopback,
     system_audio_help,
 )
+from .engine_fallback import FallbackConfig, describe_transcriber, running_config
 from .engine_fallback_card import EngineFallbackCard
 from .update_switches import AutoUpdateSwitches
 from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info
@@ -244,6 +253,9 @@ class _DiagSignals(QObject):
 
 # How long the hotkey test waits for the combination before giving up.
 _HOTKEY_TEST_TIMEOUT_MS = 10_000
+# How long the tested combination stays off the window's controls once the test
+# is over: the listener may report it before Qt delivers its keys.
+_HOTKEY_TEST_LINGER_MS = 1000
 
 # Status line under the Engine page's model/transcription test buttons while
 # nothing runs — restored whenever a "please wait" note is cleared.
@@ -343,6 +355,10 @@ _SYSTEM_AUDIO_AUTO = "Automatic — the best loopback device, or nothing"
 _SYS_GROUP_LOOPBACK = "Loopback devices — these record what the computer plays"
 _SYS_GROUP_OTHER = "Other input devices — microphones, not what the computer plays"
 _SYS_GROUP_ABSENT = "Selected earlier — not available right now"
+# The heading over a pick whose index is listed, but as a device that does not
+# say loopback — known by the index alone, or one of several of the same name:
+# it may be a microphone, so it takes a pick of its own to record from it.
+_SYS_GROUP_UNCONFIRMED = "Selected earlier — not used until you pick it again above"
 # Shown under the first heading when the scan found nothing: the honest answer
 # to "where are my outputs?", in the list itself. Without it the group would
 # be empty and the microphones below it would read as the answer.
@@ -454,7 +470,7 @@ class SettingsWindow(QDialog):
         self._devices_loaded = False
         # The same pair for the system-audio dropdown. Its own flag, not the
         # one above: the two Refresh buttons re-scan one list each, and a flag
-        # set by the other one would let _selected_system_device answer from a
+        # set by the other one would let _selected_system_pick answer from a
         # combo that still holds nothing but the "Automatic" placeholder — and
         # Save would then drop the configured loopback device.
         self._sys_devices_loaded = False
@@ -462,6 +478,9 @@ class SettingsWindow(QDialog):
         # yet). Drives the System audio hint, which is the only place a machine
         # with no loopback device at all learns why the feature cannot work.
         self._sys_candidates: int | None = None
+        # The dropdown row of a stored device that is not to be used (-1 = none) —
+        # the one selectable device row no take would record from.
+        self._sys_absent_row = -1
         # The names of the output devices that scan found no loopback device
         # for — what the hint spells out, because those outputs are what the
         # user opened this card to pick (#195). Empty until the Audio page is
@@ -573,6 +592,13 @@ class SettingsWindow(QDialog):
         # _reload_model_combo), so leaving that backend puts it back.
         self._model_swapped_from: str | None = None
         self._update_cancel_event: threading.Event | None = None
+        # A finished manual download, waiting for the take or test that still
+        # runs (see _install_ready_update). A timer rather than App's state
+        # changes: the tests of this window are no App state.
+        self._ready_update: Path | None = None
+        self._update_wait_timer = QTimer(self)
+        self._update_wait_timer.setInterval(250)
+        self._update_wait_timer.timeout.connect(self._install_ready_update)
         # Model named when a download started — the label its progress reports
         # carry, so a combo changed mid-download doesn't relabel them.
         self._model_download_label = ""
@@ -582,6 +608,9 @@ class SettingsWindow(QDialog):
         # explicit choice (see _refresh_runtime_status).
         self._diag_last_snapshot: dict | None = None
         self._hotkey_test: Hotkeys | None = None
+        # The combination it listens for, which need not be saved: App keeps
+        # its keys away from the controls here (hotkey_guard.HotkeyGuard).
+        self.tested_hotkey = ""
         # Bumped on every test start so a stale timeout timer from an earlier
         # (already finished) test can't cancel a later one.
         self._hotkey_test_gen = 0
@@ -1016,9 +1045,12 @@ class SettingsWindow(QDialog):
         window edits. Without this, the combo would still show the language
         the window was opened with and pressing Save would write it back over
         the one just chosen — a setting that quietly reverts is worse than one
-        that cannot be changed from two places at all.
+        that cannot be changed from two places at all. The saved snapshot
+        follows: nobody edited anything here, and closing the window must not
+        ask about unsaved changes.
         """
         self._select_combo(self.language_combo, language_label(self.cfg["language"]))
+        self._saved_snapshot["language"] = self._selected_language()
         # The Home hub prints the language on a stat card; it is the surface
         # the user is most likely looking at when the tray menu closes.
         self.home.refresh()
@@ -1034,23 +1066,11 @@ class SettingsWindow(QDialog):
         follows either way: nobody edited anything here, and closing the
         window must not ask about unsaved changes.
         """
-        stored = self.cfg["input_device"]
         if self._devices_loaded:
-            rows = [
-                row
-                for row in range(self.input_combo.count())
-                if input_device_from_label(self.input_combo.itemText(row)) == stored
-                and (stored is not None or self.input_combo.itemText(row) == SYSTEM_DEFAULT_DEVICE)
-            ]
-            if rows:
-                self.input_combo.setCurrentIndex(rows[0])
-            else:
-                # Chosen from a newer device list than this box shows.
-                values, current = input_device_choices(stored)
-                self.input_combo.clear()
-                self.input_combo.addItems(values)
-                self.input_combo.setCurrentText(current)
-        self._saved_snapshot["input_device"] = self._selected_input_device()
+            # Listed anew: it may be chosen from a newer list than this box shows.
+            pick = device_picks.stored(self.cfg, SOURCE_MIC)
+            fill_microphone_combo(self.input_combo, pick, input_device_choices(pick.index)[0])
+        self._saved_snapshot.update(self._microphone_values())
         # The Home hub names the microphone on a stat card.
         self.home.refresh()
 
@@ -1097,6 +1117,9 @@ class SettingsWindow(QDialog):
                 # (a property read), so only the on-screen case bothers.
                 if self.isVisible() and self.stack.currentIndex() == self._engine_index:
                     self._refresh_runtime_status()
+                # Home names it as well: a take whose device failed moved the
+                # engine to the CPU.
+                self.home.refresh_engine()
                 # A finished dictation may have added a transcript (and a
                 # failed one a row to retry).
                 self.history_changed()
@@ -1112,20 +1135,45 @@ class SettingsWindow(QDialog):
             return "busy"
         return self._diag.unload()
 
+    def test_copy_on_card(self) -> bool:
+        """Whether the model a test loaded takes memory of the graphics card
+        the VRAM fallback watches: one on the CPU or an Intel device does not.
+        One that is still loading has no runtime yet and may."""
+        runtime = self._runtime_of(self._diag)
+        if runtime is None:
+            return self._diag_busy and self._diag_kind in ("model", "tx")
+        return runtime[0].lower() == "cuda"
+
     def model_unloaded(self) -> None:
         """A model was unloaded: the Engine page's "Running on" line named it."""
         self._refresh_runtime_status()
+
+    def engine_switched(self) -> None:
+        """The VRAM fallback swapped the engine (called by
+        App._show_running_engine on the Qt main thread): Home, "Running on"
+        and the fallback card's status line name the running one."""
+        self.home.refresh_engine()
+        self._refresh_runtime_status()
+        self.fallback_card.refresh_status()
 
     def history_changed(self) -> None:
         """The stored transcripts or failed takes changed: re-render the
         History page if it is on screen right now, otherwise mark it stale so
         its next visit re-renders instead of showing the old list. Called on
-        the Qt main thread (by `set_app_state`, and by App for a retry it
-        refused before any state change)."""
+        the Qt main thread (by `set_app_state`, and by App once a take's
+        recording is kept, or for a retry it refused before any state change).
+
+        Nobody asked for this re-render, and every take causes two: only the
+        rows that changed are built, the others stay as they are — expanded,
+        focused, with their selected text — and where they are."""
         if self.isVisible() and self.stack.currentIndex() == self._history_index:
+            focused = self.focusWidget()
             key, slot = self._history_focus()
-            self._refresh_history()
-            self._restore_history_focus(key, slot)
+            view = self._history_view()
+            self._refresh_history(keep=True)
+            self._restore_history_view(*view)
+            if self.focusWidget() is not focused:
+                self._restore_history_focus(key, slot)
         else:
             self._history_rendered = False
 
@@ -1404,7 +1452,8 @@ class SettingsWindow(QDialog):
             "such a key is held). Already-typed words are final: they are never corrected, and "
             "the assistant post-processing is skipped. Words typed live use the faster preview "
             "decoding, so their accuracy can be slightly lower. faster-whisper backend only; "
-            "with a hold (push-to-talk) hotkey it needs a modifier-free key such as F9."
+            "with a hold (push-to-talk) hotkey it needs a modifier-free key such as F9, and so "
+            "does the keybind of an app set to push-to-mute."
         )
         self.chk_live_typing = self._checkbox(
             "Type while you speak (live)",
@@ -1565,8 +1614,9 @@ class SettingsWindow(QDialog):
         self.factory_reset_button.setProperty("destructive", True)
         self.factory_reset_button.setToolTip(
             "Put every setting back to the value it shipped with and start the setup "
-            "wizard from the first launch again. Your transcript history and the "
-            "already downloaded speech models are kept."
+            "wizard from the first launch again. The newest "
+            f"{DEFAULTS['history_max']} transcripts of your history and the already "
+            "downloaded speech models are kept."
         )
         self.factory_reset_button.clicked.connect(self._factory_reset)
         reset_row = QWidget()
@@ -1653,8 +1703,9 @@ class SettingsWindow(QDialog):
         self.compute_combo.setToolTip(
             "faster-whisper's numeric precision (the CTranslate2 compute type). "
             "auto = int8 on the CPU (2–4× faster than float32, same accuracy in "
-            "practice) and float16 on a GPU. int8 is fastest on CPU; float16 needs "
-            "a GPU; float32 is the slow reference."
+            "practice) and float16 on a GPU. int8 is fastest on CPU; float16 and "
+            "int8_float16 need a GPU and count as auto on the CPU; float32 is the "
+            "slow reference."
         )
         # One "Precision:" label for all three backend-specific rows below —
         # only one of them is ever visible, and each tooltip says what its
@@ -1866,7 +1917,8 @@ class SettingsWindow(QDialog):
         self.model_dir_edit.setPlaceholderText(str(default_model_dir()))
         self.model_dir_edit.setToolTip(
             "Where speech models are downloaded to and loaded from. Empty = the "
-            "Hugging Face cache, whose path is shown greyed out in the field."
+            "Hugging Face cache, whose path is shown greyed out in the field. Type a "
+            "full path; ~ stands for your home folder."
         )
         # Only a group-box title above it — that is not an accessible name.
         self.model_dir_edit.setAccessibleName("Model download folder")
@@ -2337,7 +2389,8 @@ class SettingsWindow(QDialog):
             "Leave it EMPTY to switch this source off — nothing is registered then. "
             "pynput format, e.g. <ctrl>+<alt>+<shift>+<space>. Easiest: click “Change…” "
             "and press the keys. It must differ from the microphone hotkey on the "
-            "General page."
+            "General page; when one of the two contains the other, the larger one wins. "
+            "Press its extra key first: a combination that is already complete fires at once."
         )
         self.sys_hotkey_edit.setAccessibleName("System audio hotkey")
         # Empty is this feature's off switch and its shipped default, so the
@@ -2423,10 +2476,13 @@ class SettingsWindow(QDialog):
             "come first, each labelled with the output it records and the part of its name "
             "that identified it; the remaining input devices — microphones — follow under "
             "their own heading, in case yours is named differently. “Automatic” is the "
-            "default: it picks the best of the first group, and refuses the take when that "
+            "default: it picks the best of the first group — on Windows the one of the "
+            "output Windows plays through — and refuses the take when that "
             "group is empty rather than recording the room."
         )
         self.sys_device_combo.setAccessibleName("System audio device")
+        # The hint says what a take would do, and that depends on the pick.
+        self.sys_device_combo.activated.connect(self._refresh_system_audio_hint)
         elastic_combo(self.sys_device_combo)
         sdh.addWidget(self.sys_device_combo, 1)
         sys_refresh = QPushButton("Refresh")
@@ -2447,7 +2503,7 @@ class SettingsWindow(QDialog):
         # Not enumerated here, for the reason the microphone list above spells
         # out: PortAudio can stall for hundreds of ms and nothing is on screen
         # yet. Until the Audio page is first opened the dropdown holds only
-        # this placeholder and _selected_system_device() answers from the
+        # this placeholder and _selected_system_pick() answers from the
         # config, so saving without ever visiting this page writes back the
         # device that is stored instead of "Automatic".
         self.sys_device_combo.addItem(_SYSTEM_AUDIO_AUTO)
@@ -3177,7 +3233,10 @@ class SettingsWindow(QDialog):
         self.history_max_spin.setRange(10, 5000)
         self.history_max_spin.setSingleStep(10)
         self.history_max_spin.setValue(self._to_int(self.cfg["history_max"], 200))
-        self.history_max_spin.setToolTip("How many of the most recent transcripts to keep. Older ones are dropped.")
+        self.history_max_spin.setToolTip(
+            "How many of the most recent transcripts to keep. Older ones are deleted: a "
+            "lower number takes effect when you apply it, and then with every new transcript."
+        )
         form.addRow("Transcripts to keep:", self.history_max_spin)
         self.history_days_spin = QSpinBox()
         self.history_days_spin.setRange(0, 3650)
@@ -3262,6 +3321,9 @@ class SettingsWindow(QDialog):
         # The kept take the app is transcribing right now, as of the last
         # render (_refresh_history) — its row says "Transcribing…".
         self._transcribing_take: str | None = None
+        # The rendered rows, top to bottom, each with what it shows: its entry
+        # and whether that is the take being transcribed.
+        self._history_shown: list[tuple[QWidget, tuple[dict, bool]]] = []
         # Whether listing the kept recordings has failed and been logged — the
         # page re-renders on every keystroke in the search field.
         self._failed_takes_logged = False
@@ -3316,21 +3378,20 @@ class SettingsWindow(QDialog):
         # something. The Help page has had it since its find field existed and
         # already assumes this page owns the same key; without it the search
         # field could only be reached by mouse, and it sits above a scroll area
-        # a long history has already scrolled past. Bound to this page only —
-        # a window-wide shortcut would have to guess which of the two searches
-        # was meant.
+        # a long history has already scrolled past. Owned by this page, and Qt
+        # offers a key only while its owner is visible: it works from anywhere
+        # in the window — switching pages leaves the focus in the sidebar —
+        # while History is shown, and never competes with Help's own search.
         find_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), page)
-        find_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         find_shortcut.activated.connect(self._focus_history_filter)
         # F5 reloads the list, as it does in every browser and file manager —
         # the page does not follow the history file while it is open, and a
         # dictation made in the meantime was otherwise one trip to the bottom
-        # of a long list away. Page-scoped like Ctrl+F, and named on the
+        # of a long list away. Owned by the page like Ctrl+F, and named on the
         # button it presses.
         self.history_refresh_shortcut = QShortcut(
             QKeySequence(QKeySequence.StandardKey.Refresh), page
         )
-        self.history_refresh_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.history_refresh_shortcut.activated.connect(self._reload_history)
         refresh_keys = self.history_refresh_shortcut.key().toString(
             QKeySequence.SequenceFormat.NativeText
@@ -3427,24 +3488,21 @@ class SettingsWindow(QDialog):
         self._render_help()
         layout.addWidget(browser, 1)
 
-        # Ctrl+F belongs to this page only: the History page owns the same key
-        # for its own search, and a window-wide shortcut would have to guess
-        # which of the two the user meant.
+        # Ctrl+F is owned by this page, like the History page's: it works from
+        # anywhere in the window, the sidebar included, but only while Help is
+        # shown, so the two searches never compete for the key.
         find_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), page)
-        find_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         find_shortcut.activated.connect(self._focus_help_find)
         # F3 / Shift+F3 — the keys that step through matches in every editor
         # and browser. Enter in the find field already steps, but only while
         # the caret is still in it: reading a hit means clicking into the
         # document or scrolling it, and from there the only way on was the
-        # mouse, back up to "Next". Same page scope as Ctrl+F above, so the
-        # History page's own search never sees them.
+        # mouse, back up to "Next". Owned by the page like Ctrl+F above.
         for standard, backwards in (
             (QKeySequence.StandardKey.FindNext, False),
             (QKeySequence.StandardKey.FindPrevious, True),
         ):
             step = QShortcut(QKeySequence(standard), page)
-            step.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             step.activated.connect(
                 lambda back=backwards: self._step_help_find(backwards=back)
             )
@@ -3725,6 +3783,7 @@ class SettingsWindow(QDialog):
         self._sync_find_setting_shortcut()
         # A revealed API key does not outlive the visit to the Assistant page.
         self._set_api_key_shown(False)
+        self._update_live_typing_hint()  # the muted apps may have changed since
         # Home always re-reads config + history — cheap, and it may have gone
         # stale while the user edited other pages or dictated.
         if index == self._home_index:
@@ -3747,12 +3806,12 @@ class SettingsWindow(QDialog):
                 # the same visit rather than on a second trigger.
                 self._load_system_devices()
             # The deferred load can land on a different value than the config
-            # holds: a configured microphone that is currently unplugged
-            # resolves to "System default". Nobody edited anything, so the
-            # snapshot has to follow, or merely opening the Audio page and
-            # closing the window would ask about unsaved changes.
-            self._saved_snapshot["input_device"] = self._selected_input_device()
-            self._saved_snapshot["system_audio"]["device"] = self._selected_system_device()
+            # holds: a device that moved, or one the config knows by its index
+            # alone. Nobody edited anything, so the snapshot has to follow, or
+            # merely opening the Audio page and closing the window would ask
+            # about unsaved changes.
+            self._saved_snapshot.update(self._microphone_values())
+            self._saved_snapshot["system_audio"].update(self._system_device_values())
         if index == self._engine_index:
             # Every visit: a recording since the last look may have loaded the
             # model, and this is a property read, not a probe.
@@ -3780,8 +3839,8 @@ class SettingsWindow(QDialog):
 
     def _sync_find_setting_shortcut(self) -> None:
         """Ctrl+F finds a setting on every page but History and Help, whose
-        page-scoped Ctrl+F opens their own find field. getattr: the sidebar
-        selects its first page before the footer creates the shortcut."""
+        own Ctrl+F opens their find field. getattr: the sidebar selects its
+        first page before the footer creates the shortcut."""
         shortcut = getattr(self, "find_setting_shortcut", None)
         if shortcut is not None:
             own_find = (self._history_index, self._help_index)
@@ -3856,6 +3915,13 @@ class SettingsWindow(QDialog):
         listener = getattr(self.app, "system_hotkeys", None)
         if listener is not None:
             listener.stop()
+
+    @property
+    def hotkeys_borrowed(self) -> bool:
+        """Whether one of the three paths above has the app's listeners stopped
+        right now. `App._register_hotkey` leaves them alone meanwhile, whoever
+        asks; each path clears its flag before it registers them again."""
+        return self._hotkey_paused or self._capturing or self._hotkey_test is not None
 
     def _capture_hotkey(self) -> str | None:
         """Open the key picker with the live global hotkeys paused, otherwise
@@ -3949,7 +4015,8 @@ class SettingsWindow(QDialog):
         picking the monitor that belongs to the output actually in use is the
         part users get wrong. A scan that found nothing prepends the warning:
         every take would then be refused with nothing recorded, and nothing
-        else on this page would say why.
+        else on this page would say why. Unless a listed device is picked by
+        hand: that one is recorded from, whatever its name says.
 
         Naming the outputs is the half #195 was reported for: the dropdown can
         only ever offer input devices, so a user looking for "Speakers
@@ -3965,7 +4032,14 @@ class SettingsWindow(QDialog):
         """
         parts = [_SYSTEM_AUDIO_NOTE]
         none_found = self._sys_candidates == 0
-        if none_found:
+        picked = none_found and bool(
+            self._selected_system_pick().name
+            and self.sys_device_combo.currentIndex() != self._sys_absent_row
+        )
+        if picked:
+            parts.insert(0, "No loopback device was found on this system — a recording "
+                            "uses the input device selected above, whatever it captures.")
+        elif none_found:
             parts.insert(0, "⚠ No loopback device was found on this system, so a "
                             "recording would be refused with nothing captured.")
         missing = self._sys_missing_outputs
@@ -3988,7 +4062,9 @@ class SettingsWindow(QDialog):
                 "Then press “Refresh” next to the list — the new device shows up "
                 "there and “Automatic” picks it, no restart needed."
             )
-        set_status_feedback(self._sys_audio_hint, " ".join(parts), warning=none_found)
+        set_status_feedback(
+            self._sys_audio_hint, " ".join(parts), warning=none_found and not picked
+        )
 
     def _refresh_hotkey_error(self) -> None:
         """Show or clear the inline reason under the hotkey field. The modal in
@@ -4012,17 +4088,48 @@ class SettingsWindow(QDialog):
         self._general_form.setRowVisible(self._hotkey_error, bool(reason))
 
     def _browse_model_dir(self) -> None:
-        initial = self.model_dir_edit.text().strip() or str(default_model_dir())
+        initial = self._model_folder() or str(default_model_dir())
         chosen = QFileDialog.getExistingDirectory(self, "Choose model download folder", initial)
         if chosen:
             self.model_dir_edit.setText(chosen)
 
-    def _open_model_dir(self) -> None:
+    def _model_folder(self) -> str | None:
+        """The model folder field's path, None while it is empty (= the
+        Hugging Face cache)."""
+        return expand_model_dir(self.model_dir_edit.text().strip()) or None
+
+    @staticmethod
+    def _create_model_folder(folder: str) -> None:
+        """Create the typed model folder; OSError when it cannot be used. A
+        relative path is refused, not resolved: it would name another folder
+        on every start from another directory, the login one included."""
         from pathlib import Path
 
-        path = Path(self.model_dir_edit.text().strip() or default_model_dir())
+        path = Path(folder)
+        if not path.is_absolute():
+            raise OSError("It is not a full path.")
+        path.mkdir(parents=True, exist_ok=True)
+
+    def _model_folder_refused(self) -> bool:
+        """True, with the reason in the diagnostics status, when the typed
+        model folder is one Save refuses: a download must not fill it first."""
+        folder = self._model_folder()
         try:
-            path.mkdir(parents=True, exist_ok=True)
+            if folder:
+                self._create_model_folder(folder)
+        except OSError as exc:
+            self._set_diag_status(f"The model folder {folder} cannot be used: {exc}", error=True)
+            return True
+        return False
+
+    def _open_model_dir(self) -> None:
+        typed = self._model_folder()
+        path = typed or default_model_dir()
+        try:
+            if typed:
+                self._create_model_folder(typed)
+            else:
+                path.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             # A hand-typed path can be invalid (no such drive) or unwritable —
             # a slot that raises leaves a button that looks alive and does
@@ -4035,17 +4142,64 @@ class SettingsWindow(QDialog):
         if not open_path(path):
             self.app.notify(f"Could not open the model folder — it is {path}.", force=True)
 
-    def _load_devices(self) -> None:
+    def _load_devices(self, scan=None) -> None:
         # Refresh keeps an unsaved on-screen choice: repopulating from the
         # saved config would silently revert the device the user just picked.
-        stored = self.cfg["input_device"]
-        if self._devices_loaded and self.input_combo.count():
-            stored = self._selected_input_device()
+        # `scan` says where the device of that choice is now.
+        pick = device_picks.stored(self.cfg, SOURCE_MIC)
+        if self._microphone_edited():
+            pick = self._selected_microphone()
+            if scan is not None:
+                pick = device_picks.follow(pick, scan, SOURCE_MIC)
         self._devices_loaded = True
-        values, current = input_device_choices(stored)
-        self.input_combo.clear()
-        self.input_combo.addItems(values)
-        self.input_combo.setCurrentText(current)
+        fill_microphone_combo(self.input_combo, pick, input_device_choices(pick.index)[0])
+
+    def _microphone_edited(self) -> bool:
+        """Whether the Input device box holds an unsaved choice. Before the
+        Audio page was opened the config answers for it."""
+        shown = self._microphone_values()
+        return any(self._saved_snapshot[key] != value for key, value in shown.items())
+
+    def _system_device_edited(self) -> bool:
+        """The same for the System audio device box."""
+        shown, saved = self._system_device_values(), self._saved_snapshot["system_audio"]
+        return any(saved[key] != value for key, value in shown.items())
+
+    def _rescan(self, button: QPushButton) -> bool:
+        """Re-scan the audio devices for the Refresh `button`. False — and said
+        on the button — when an open stream (a take, the microphone test, a
+        recording being played) rules that out: the lists are then the old
+        ones, and a count would claim they had been checked."""
+        # Same PortAudio stall as the first visit to this page, and the button
+        # cannot even flash its confirmation until it is over.
+        with busy_cursor():
+            scan = device_picks.rescan(self.cfg)
+            if scan is not None:
+                self.devices_rescanned(scan)
+        if scan is None:
+            self._flash_button(button, "Audio in use", "Refresh")
+        return scan is not None
+
+    def devices_rescanned(self, scan) -> None:
+        """Refill both device lists after a `device_scan.Scan`, this page's or
+        App's own: what is selected on screen stays selected. The saved
+        snapshot follows the config, which moved the same way — nobody edited
+        anything, and closing the window must not ask.
+        """
+        saved = self._saved_snapshot
+        mic_edited = self._devices_loaded and self._microphone_edited()
+        system_edited = self._devices_loaded and self._system_device_edited()
+        if self._devices_loaded:
+            self._load_devices(scan)
+            self._load_system_devices(scan)
+        in_config = {
+            source: device_picks.stored(self.cfg, source) if edited else None
+            for source, edited in ((SOURCE_MIC, mic_edited), (SOURCE_SYSTEM, system_edited))
+        }
+        saved.update(self._microphone_values(in_config[SOURCE_MIC]))
+        saved["system_audio"].update(self._system_device_values(in_config[SOURCE_SYSTEM]))
+        # The Home hub names the microphone on a stat card.
+        self.home.refresh()
 
     def _rescan_devices(self) -> None:
         """Re-scan on the Refresh button and confirm that it happened.
@@ -4054,10 +4208,8 @@ class SettingsWindow(QDialog):
         outcome is the very same list — with no confirmation the button reads
         as doing nothing at all. The count says what the scan actually found.
         """
-        # Same PortAudio stall as the first visit to this page, and the button
-        # cannot even flash its confirmation until it is over.
-        with busy_cursor():
-            self._load_devices()
+        if not self._rescan(self._devices_refresh_button):
+            return
         # Counted by the "<index>: <name>" shape, not by row count: the list
         # also carries "System default" and, when enumeration failed, an
         # inline error entry — neither is a microphone that was found.
@@ -4065,6 +4217,7 @@ class SettingsWindow(QDialog):
             1
             for row in range(self.input_combo.count())
             if input_device_from_label(self.input_combo.itemText(row)) is not None
+            and self.input_combo.itemData(row) is None  # picked, and not found
         )
         self._flash_button(
             self._devices_refresh_button,
@@ -4122,7 +4275,7 @@ class SettingsWindow(QDialog):
             # Don't leave a dividing line introducing nothing.
             combo.removeItem(combo.count() - 1)
 
-    def _load_system_devices(self) -> None:
+    def _load_system_devices(self, scan=None) -> None:
         """Fill the system-audio dropdown, in two visible groups under an
         "Automatic" entry: the loopback candidates, then every other input
         device.
@@ -4147,12 +4300,16 @@ class SettingsWindow(QDialog):
         PortAudio indices are positional, so unplugging one interface
         re-indexes the rest, and a Save afterwards would drop the choice.
         """
-        # Read before the flag flips: this answers from the config on the first
-        # load (type-checked there, so a hand-edited device *name* cannot
-        # become a dropdown row) and from the dropdown on a refresh, which is
-        # what keeps an unsaved on-screen choice — repopulating from the saved
-        # config would silently revert the device the user just picked.
-        stored = self._selected_system_device()
+        # Read before the flag flips: the config on the first load (type-checked
+        # there, so a hand-edited device *name* cannot become a dropdown row),
+        # the dropdown on a refresh while it holds an unsaved choice —
+        # repopulating from the saved config would silently revert the device
+        # the user just picked.
+        pick = device_picks.stored(self.cfg, SOURCE_SYSTEM)
+        if self._sys_devices_loaded and self._system_device_edited():
+            pick = self._selected_system_pick()
+            if scan is not None:
+                pick = device_picks.follow(pick, scan, SOURCE_SYSTEM)
         self._sys_devices_loaded = True
         try:
             from .audio import input_device_profiles, list_output_devices
@@ -4173,10 +4330,13 @@ class SettingsWindow(QDialog):
         self._sys_missing_outputs = outputs_without_loopback(outputs, candidates)
         combo = self.sys_device_combo
         combo.clear()
+        self._sys_absent_row = -1
         combo.addItem(_SYSTEM_AUDIO_AUTO)
         self._sys_add_group(_SYS_GROUP_LOOPBACK)
+        # Each row carries its device as a pick of it, whose name the label may
+        # not show (a candidate is labelled with its output): Save stores it.
         for candidate in candidates:
-            combo.addItem(device_label(candidate))
+            combo.addItem(device_label(candidate), Pick(candidate["index"], candidate["name"]))
         if not candidates:
             self._sys_add_unselectable(
                 _SYS_NO_LOOPBACK_ROW, f"Not available. {_SYS_NO_LOOPBACK_ROW}"
@@ -4186,22 +4346,37 @@ class SettingsWindow(QDialog):
         if rest:
             self._sys_add_group(_SYS_GROUP_OTHER)
             for profile in rest:
-                combo.addItem(device_label(profile))
+                combo.addItem(device_label(profile), Pick(profile["index"], profile["name"]))
         current = _SYSTEM_AUDIO_AUTO
-        if stored is not None:
+        if pick.index is not None:
+            # The rule the take goes by, not the bare index: selecting whatever
+            # sits at the index now would show a pick no take records from, and
+            # the next Save would confirm a microphone nobody picked.
+            listed = device_picks.listed_inputs(profiles)
+            chosen = device_picks.lookup(pick, listed, SOURCE_SYSTEM)
             for row in range(combo.count()):
                 text = combo.itemText(row)
-                if text and input_device_from_label(text) == stored:
+                if chosen and text and input_device_from_label(text) == chosen.index:
                     current = text
                     break
             else:
-                # Keeps the index parseable, so Save writes back the device the
-                # user chose rather than "Automatic" — under a heading of its
-                # own, because it is neither a loopback device nor an input
-                # device that exists right now.
-                self._sys_add_group(_SYS_GROUP_ABSENT)
-                current = f"{stored}: (not available right now)"
-                combo.addItem(current)
+                # Keeps the pick, so Save writes back the device the user chose
+                # rather than "Automatic" — under a heading of its own, because
+                # it is neither a loopback device nor an input device that a
+                # take would record from right now.
+                unclear = [
+                    device.name
+                    for device in listed
+                    if (device.name == pick.name if pick.name else device.index == pick.index)
+                ]
+                if unclear and pick.missing is None:
+                    self._sys_add_group(_SYS_GROUP_UNCONFIRMED)
+                    current = f"{pick.index}: {unclear[0]} (pick it again above to confirm it)"
+                else:
+                    self._sys_add_group(_SYS_GROUP_ABSENT)
+                    current = f"{pick.index}: (not available right now)"
+                combo.addItem(current, pick)
+                self._sys_absent_row = combo.count() - 1
         # Only ever "Automatic" or a row carrying an index prefix:
         # setCurrentText does NOT check selectability, so handing it a heading
         # would make one the current choice.
@@ -4224,9 +4399,8 @@ class SettingsWindow(QDialog):
         enabling "Stereo Mix" or installing a virtual cable is exactly the
         moment this button gets pressed.
         """
-        # Same PortAudio stall as the microphone Refresh next to it.
-        with busy_cursor():
-            self._load_system_devices()
+        if not self._rescan(self._sys_refresh_button):
+            return
         found = self._sys_candidates or 0
         self._flash_button(
             self._sys_refresh_button,
@@ -4287,9 +4461,10 @@ class SettingsWindow(QDialog):
             "the app integrations all go back to the values the app shipped "
             "with, autostart is switched off, and the setup wizard from the "
             "first launch opens again.\n\n"
-            "Your transcript history and the speech models already downloaded "
-            "are kept. Unsaved changes in this window are discarded, and the "
-            "reset itself cannot be undone.",
+            f"The newest {DEFAULTS['history_max']} transcripts of your history (the "
+            "default for “Transcripts to keep”) and the speech models already "
+            "downloaded are kept. Unsaved changes in this window are discarded, "
+            "and the reset itself cannot be undone.",
             QMessageBox.StandardButton.Reset | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -4405,6 +4580,9 @@ class SettingsWindow(QDialog):
         """
         if self._assistant_busy:
             return
+        from . import assistant, netutil
+        from .app import _endpoint_host
+
         source = self.a_test_source_combo.currentData() or SOURCE_MIC
         # Kept for the two result slots: they run after the combo may have been
         # changed again, and a tick that does not say which profile it belongs
@@ -4421,6 +4599,8 @@ class SettingsWindow(QDialog):
             )
             if field == "base_url":
                 widget = self.a_url_edit
+            elif field == "api_key":
+                widget = self.a_key_edit
             else:
                 # An empty per-profile override means "use the shared model",
                 # so the box to fill in is then the shared one — the same rule
@@ -4449,22 +4629,20 @@ class SettingsWindow(QDialog):
         # the answer as the other profile's.
         self.a_test_source_combo.setEnabled(False)
         timeout = values["timeout"]
+        secrets = assistant.secrets(values)
+        endpoint = _endpoint_host(values["base_url"])
         # Name the wait: a cold local model can take a while to answer, and a
         # button that just sits there reads as a hang rather than as patience.
         self._set_assistant_test_status(
-            f"Sending a sample sentence to {values['base_url']} as "
+            f"Sending a sample sentence to {endpoint} as "
             f"“{self._assistant_test_name}” — waiting up to {timeout:.0f} s…"
         )
 
         def work():
             try:
-                from . import assistant
-
                 self._asig.tested.emit(gen, assistant.refine(_A_TEST_SAMPLE, values))
             except Exception as exc:  # surfaced in the UI, never raised at the user
-                from . import netutil
-
-                self._asig.test_failed.emit(gen, netutil.describe_error(exc))
+                self._asig.test_failed.emit(gen, netutil.describe_error(exc, secrets))
 
         threading.Thread(target=work, name="assistant-test", daemon=True).start()
 
@@ -4555,7 +4733,7 @@ class SettingsWindow(QDialog):
             "compute_type": self.compute_combo.currentText(),
             "beam_size": int(self.beam_spin.value()),
             "cpu_threads": int(self.cpu_threads_spin.value()),
-            "model_dir": self.model_dir_edit.text().strip() or None,
+            "model_dir": self._model_folder(),
             "language": self._selected_language(),
             "initial_prompt": self.initial_prompt_edit.toPlainText().strip(),
             "vad_filter": self.chk_vad.isChecked(),
@@ -4754,7 +4932,7 @@ class SettingsWindow(QDialog):
         self._set_diag_status(message)
 
     def _download_model(self) -> None:
-        if self._diag_busy:
+        if self._diag_busy or self._model_folder_refused():
             return
         snapshot = self._diag_snapshot()
         gen, _cancel = self._begin_diag("model")
@@ -4848,7 +5026,14 @@ class SettingsWindow(QDialog):
         """Bookkeeping shared by every end of a model download or transcription
         test, success or failure: the model may just have landed on disk (the
         status card's model line flips), and the diagnostics engine may just
-        have loaded it (the "Running on" line has its answer)."""
+        have loaded it (the "Running on" line has its answer). While the VRAM
+        fallback runs that copy goes again at once: it sits in the memory the
+        switch is there to free (#534)."""
+        if isinstance(running_config(self.app), FallbackConfig):
+            try:
+                self.unload_diagnostics_model()
+            except Exception:
+                log.exception("could not unload the test's model")
         if self._status_probed:
             self._status_timer.start()
         self._refresh_runtime_status()
@@ -4859,8 +5044,15 @@ class SettingsWindow(QDialog):
         if self._app_busy():
             self._set_diag_status("Finish the current recording first, then run the test.")
             return
+        if self._model_folder_refused():
+            return
+        device, reason = self._testable_microphone()
+        if reason is not None:
+            self._set_diag_status(reason, error=True)
+            return
+        from . import netutil
+
         snapshot = self._diag_snapshot()
-        device = self._selected_input_device()
         gen, cancel = self._begin_diag("tx")
         self._diag_last_snapshot = snapshot
         self._model_download_label = str(snapshot["model"])
@@ -4887,7 +5079,7 @@ class SettingsWindow(QDialog):
                 self._dsig.tx_done.emit(gen, text)
             except Exception as exc:  # surfaced in the UI
                 log.exception("transcription test failed")
-                self._dsig.tx_failed.emit(gen, str(exc))
+                self._dsig.tx_failed.emit(gen, netutil.redact(str(exc)))
 
         threading.Thread(target=work, name="diag-transcribe", daemon=True).start()
 
@@ -4929,7 +5121,7 @@ class SettingsWindow(QDialog):
             return ""  # another test owns the recorder; its button says so
         if self._app_busy():
             return APP_BUSY_TEXT
-        return None
+        return self._testable_microphone()[1]
 
     def _on_mic_test_started(self) -> None:
         # The widget runs its own worker and cancel event; this is the busy
@@ -4974,7 +5166,7 @@ class SettingsWindow(QDialog):
             self.app._register_hotkey()
             self._set_hotkey_test_status(f"Could not listen for the hotkey: {exc}", error=True)
             return
-        self._hotkey_test = test
+        self._hotkey_test, self.tested_hotkey = test, combo
         self._hotkey_test_gen += 1
         generation = self._hotkey_test_gen
         # No Cancel to take the focus: disabling the pressed button lets Qt
@@ -5016,6 +5208,10 @@ class SettingsWindow(QDialog):
                 test.stop()
             except Exception:
                 log.debug("error stopping the test hotkey listener", exc_info=True)
+        generation = self._hotkey_test_gen
+        QTimer.singleShot(
+            _HOTKEY_TEST_LINGER_MS, lambda: self._forget_tested_hotkey(generation)
+        )
         if not self._hotkey_paused:
             # Still paused = a recording diagnostic is running and owns the
             # listener; it re-registers when it ends.
@@ -5026,6 +5222,10 @@ class SettingsWindow(QDialog):
         if refocus is not None and self.window().focusWidget() is refocus[1]:
             refocus[0].setFocus(Qt.FocusReason.OtherFocusReason)
         self._set_hotkey_test_status(message, error=error, success=success)
+
+    def _forget_tested_hotkey(self, generation: int) -> None:
+        if generation == self._hotkey_test_gen:  # no other test since
+            self.tested_hotkey = ""
 
     def _set_hotkey_test_status(
         self, text: str, *, error: bool = False, success: bool = False
@@ -5051,6 +5251,8 @@ class SettingsWindow(QDialog):
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
             self._report_progress(None, 0, 0)
+        # …and drops one that is downloaded and waits for a take to end.
+        self._drop_ready_update()
         # Same for a running assistant test: its worker would otherwise come
         # back to a status label on a closed page. Detaching costs nothing —
         # nothing was recorded, inserted or written.
@@ -5171,11 +5373,19 @@ class SettingsWindow(QDialog):
         and "Test transcription" load their own from the values entered, and
         after pressing one the resolved pair is the answer the user was after
         — labelled as such, because the app still loads its own copy on the
-        first recording.
+        first recording. While the VRAM fallback runs the line names that
+        engine: everything around it is about the main one.
         """
         runtime = self._runtime_of(getattr(self.app, "transcriber", None))
-        if runtime is not None:
-            text = self._format_runtime_status(runtime, self._configured_runtime(self.cfg))
+        running = running_config(self.app)
+        if isinstance(running, FallbackConfig):
+            text = f"fallback engine ({describe_transcriber(self.app.transcriber)}) — " + (
+                "the model loads on the next recording"
+                if runtime is None
+                else self._format_runtime_status(runtime, self._configured_runtime(running))
+            )
+        elif runtime is not None:
+            text = self._format_runtime_status(runtime, self._configured_runtime(running))
         else:
             # DiagnosticsEngine.runtime mirrors the transcribers' property, so
             # the same reader serves both.
@@ -5338,7 +5548,7 @@ class SettingsWindow(QDialog):
         if not changed:
             self._set_autoconfig_status(already_set_up_text(rec))
             return rec
-        model_dir = self.model_dir_edit.text().strip() or None
+        model_dir = self._model_folder()
         text, details = confirm_message(rec, changed, model_downloaded(rec, status, model_dir))
         if not self._confirm_autoconfig(text, details):
             self._set_autoconfig_status("")
@@ -5542,8 +5752,8 @@ class SettingsWindow(QDialog):
         self.update_cancel_button.setAutoDefault(False)
         self.update_cancel_button.setVisible(False)
         self.update_cancel_button.setToolTip(
-            "Stop the running download — nothing is installed, the partial "
-            "file is deleted."
+            "Stop the download — nothing is installed, the downloaded file is "
+            "deleted."
         )
         self.update_cancel_button.clicked.connect(self._cancel_update_download)
         pr.addWidget(self.update_cancel_button)
@@ -5806,7 +6016,7 @@ class SettingsWindow(QDialog):
             if callable(record):
                 self._recording_update_check = True
                 try:
-                    record(list(self._releases), stamp)
+                    record(list(self._releases), stamp, complete=complete)
                 except Exception:
                     log.debug("could not record update check on App", exc_info=True)
                 finally:
@@ -6240,6 +6450,11 @@ class SettingsWindow(QDialog):
         self._set_update_status(f"Verifying {self._update_download_label}…")
 
     def _cancel_update_download(self) -> None:
+        if self._ready_update is not None:
+            # No worker left to confirm it: the download is done and waiting.
+            self._drop_ready_update()
+            self._on_update_download_cancelled()
+            return
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
             self._report_progress(None, 0, 0)
@@ -6291,34 +6506,84 @@ class SettingsWindow(QDialog):
     def _on_update_downloaded(self, path: str) -> None:
         from pathlib import Path
 
-        from . import updater
-
+        self._ready_update = Path(path)
         if self._update_cancel_event is not None and self._update_cancel_event.is_set():
             # Cancel arrived between the worker's last check and this handler:
             # never swap the exe after the user said no.
-            try:
-                Path(path).unlink(missing_ok=True)
-            except OSError:
-                log.warning("could not remove cancelled update download %s", path)
+            self._drop_ready_update()
             self._on_update_download_cancelled()
             return
-        self._update_busy = False
-        self._update_downloading = False
         self._report_progress(None, 0, 0)  # the icon's download display is done
-        self.update_cancel_button.setVisible(False)
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(100)
+        self._install_ready_update()
+
+    def _install_ready_update(self) -> None:
+        """Swap the finished download in and quit — once nothing records.
+
+        The download runs beside dictation, so it can end in the middle of a
+        take, and quitting then drops the recording. Until the take is recorded
+        *and* transcribed (or a test of this window is over, its model download
+        included) the file waits and the page says so. No quiet time on top,
+        unlike the automatic update (ADR-0014): this restart was asked for.
+        It also waits while a question or picker is open, whose answer the
+        quit would take away — "Cancel the update and close?" first of all.
+
+        The check, the swap and the quit are one step on the main thread:
+        _app_busy drains the event queue first, so a hotkey press already made
+        counts as a take, and a quit left to a later event would let one start
+        behind the check.
+        """
+        busy = self._app_busy()
+        if self._ready_update is None:
+            return  # cancelled, or the app quit, by an event drained just now
+        waits_until = ""
+        if busy or (self._diag_busy and self._diag_kind != "model"):
+            waits_until = "the recording is transcribed"
+        elif self._diag_busy:
+            waits_until = "the model is loaded"
+        elif QApplication.activeModalWidget() is not None:
+            waits_until = "the open dialog is closed"
+        if waits_until:
+            self._update_wait_timer.start()
+            status = (
+                f"{self._update_download_label} is downloaded. "
+                f"{APP_NAME} restarts as soon as {waits_until}."
+            )
+            # Asked about before the download, but edited since: the restart
+            # closes the window without a question.
+            if self._is_dirty():
+                status += " Unsaved changes in this window are lost then — Apply keeps them."
+            # Every tick comes through here; a repeated line would be read out
+            # again and again.
+            if self.update_status.text() != status:
+                self._set_update_status(status)
+                self._set_update_banner_headline(f"Update ready — installs once {waits_until}")
+            return
+        self._update_wait_timer.stop()
+        path, self._ready_update = self._ready_update, None
+        from . import updater
 
         try:
-            updater.apply_update_windows(Path(path))
+            updater.apply_update_windows(path)
         except Exception as exc:  # surfaced in the UI
             log.exception("could not apply update")
             self._end_update_download(f"Could not apply update: {exc}", error=True)
             return
-        self._set_update_banner_headline("Restarting to install…")
-        self._set_update_status("Update downloaded — restarting…")
         # Quit so the detached swapper can replace the (now unlocked) exe.
-        self.app.post("quit")
+        self.app._quit()
+
+    def _drop_ready_update(self) -> None:
+        """Delete a finished download that will not be installed; a no-op
+        without one."""
+        self._update_wait_timer.stop()
+        path, self._ready_update = self._ready_update, None
+        if path is None:
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.warning("could not remove cancelled update download %s", path)
 
     def _end_update_download(self, status: str, *, error: bool = False) -> None:
         """Put the page back into its idle state after a download ended badly.
@@ -6357,22 +6622,31 @@ class SettingsWindow(QDialog):
 
     # ---------------------------------------------------------- history UI
 
-    def _clear_history_rows(self) -> None:
-        # Remove every row widget but keep the trailing stretch. Detach + hide
+    def _clear_history_rows(self, keep: bool = False) -> None:
+        # Remove every row widget but keep the trailing stretch — with `keep`
+        # only the notes, see `_insert_history_rows`. Detach + hide
         # before deleteLater: the deletion only happens once the event loop
         # runs, and a still-parented row keeps painting until then — visible as
         # ghost rows behind the freshly inserted ones when the list is rebuilt
         # twice in one pass (page change + a finished dictation). Same fix as
         # HomePage._clear_layout.
-        while self._history_layout.count() > 1:
-            item = self._history_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
-        self._retry_buttons = []
-        self._play_buttons = []
+        kept = [row for row, _shown in self._history_shown] if keep else []
+        for index in reversed(range(self._history_layout.count() - 1)):
+            widget = self._history_layout.itemAt(index).widget()
+            if widget not in kept:
+                self._drop_history_widget(widget)
+        if not keep:
+            self._history_shown = []
+
+    def _drop_history_widget(self, widget: QWidget) -> None:
+        """Take a row or a note out of the list, and a row's buttons out of
+        the ones that follow the app's state."""
+        for buttons in (self._retry_buttons, self._play_buttons):
+            buttons[:] = [entry for entry in buttons if not widget.isAncestorOf(entry[0])]
+        self._history_layout.removeWidget(widget)
+        widget.hide()
+        widget.setParent(None)
+        widget.deleteLater()
 
     def _on_history_filter_changed(self, *_args) -> None:
         """Re-render debounced: rebuilding up to 300 transcript rows on every
@@ -6380,9 +6654,11 @@ class SettingsWindow(QDialog):
         (*_args: textChanged passes the new text, which is read from the field.)"""
         self._history_filter_timer.start()
 
-    def _refresh_history(self) -> bool:
+    def _refresh_history(self, keep: bool = False) -> bool:
         """Re-render the list; False when the history file could not be
-        read (the page then says so), True otherwise.
+        read (the page then says so), True otherwise. With `keep` a row that
+        would come out the same is not built again: 300 of them block the main
+        thread for a second or more, at both ends of a transcription (#534).
 
         The recordings kept of every take (#363, #506) come from their own
         store. One whose transcript is listed rides on that transcript's row
@@ -6400,7 +6676,7 @@ class SettingsWindow(QDialog):
 
         self._history_rendered = True
         self._history_filter_timer.stop()  # a pending re-render is this one
-        self._clear_history_rows()
+        self._clear_history_rows(keep)
         takes = self._recording_entries()
         # The take the app is transcribing right now: the newest "pending"
         # one while it processes a fresh take (a retry reads a settled one).
@@ -6445,6 +6721,7 @@ class SettingsWindow(QDialog):
                 else "History is off — new transcripts are not stored. Turn on "
                 "“Keep a history of transcribed text” above to collect them."
             ))
+            self._insert_history_rows(1, [])
             return True
         listed = merge_newest_first(stored, unjoined) if unjoined else stored
         # A recording without a transcript has no text, so only a date-like
@@ -6459,11 +6736,11 @@ class SettingsWindow(QDialog):
             count = f"{len(entries)} of {len(listed)} match"
         else:
             count = f"{len(stored)} transcript{'s' if len(stored) != 1 else ''}"
-            if unjoined:
-                alone = (
-                    f"{len(unjoined)} recording{'s' if len(unjoined) != 1 else ''} "
-                    "without a transcript"
-                )
+            # Not the take being transcribed: its transcript is on the way, and
+            # naming it for that moment would wrap the label and move the list.
+            left = sum(take.get("id") != self._transcribing_take for take in unjoined)
+            if left:
+                alone = f"{left} recording{'s' if left != 1 else ''} without a transcript"
                 count = f"{count} · {alone}" if stored else alone
         self._set_history_count(count)
         if not entries:
@@ -6474,6 +6751,7 @@ class SettingsWindow(QDialog):
                 f"No transcript matches “{query}”. Clear the search field above "
                 "to see all of them again."
             ))
+            self._insert_history_rows(1, [])
             return True
         # The cap is a scrolling concern for the transcripts (up to 5000) and
         # the recordings whose transcription went fine or heard no speech (up
@@ -6505,18 +6783,40 @@ class SettingsWindow(QDialog):
         return True
 
     def _insert_history_rows(self, insert_at: int, entries: list[dict]) -> None:
-        """Insert a row per entry — a transcript's or a recording's own."""
-        for entry in entries:
-            if entry.get("recording_only"):
-                row = self._recording_row(entry)
+        """Make the list show a row per entry — a transcript's or a
+        recording's own — from layout index `insert_at` on. The rows
+        `_clear_history_rows` kept stay where their entry is still the same,
+        and the others go."""
+        shown = [
+            (entry, bool(entry.get("recording_only")) and entry["id"] == self._transcribing_take)
+            for entry in entries
+        ]
+        places = {_history_key(entry): place for place, (entry, _busy) in enumerate(shown)}
+        kept: dict[int, QWidget] = {}
+        last = -1
+        for row, was in self._history_shown:
+            place = places.get(row.property("historyKey"), -1)
+            if place > last and shown[place] == was:
+                kept[place], last = row, place
             else:
-                row = self._history_row(entry)
-            # Which row it is, so a re-render can put the focus back on it.
-            row.setProperty("historyKey", _history_key(entry))
-            self._history_layout.insertWidget(insert_at, row)
-            insert_at += 1
-        # Rebuilt rows join the end of the window's Tab chain, behind Save.
-        tab_after(self._history_scroll, self._history_inner)
+                self._drop_history_widget(row)
+        self._history_shown = []
+        before: QWidget = self._history_scroll
+        for place, (entry, _busy) in enumerate(shown):
+            row = kept.get(place)
+            if row is None:
+                if entry.get("recording_only"):
+                    row = self._recording_row(entry)
+                else:
+                    row = self._history_row(entry)
+                # Which row it is, so a re-render can put the focus back on it.
+                row.setProperty("historyKey", _history_key(entry))
+                self._history_layout.insertWidget(insert_at + place, row)
+                # A new row joins the end of the window's Tab chain, behind Save.
+                tab_after(before, row)
+            self._history_shown.append((row, shown[place]))
+            before = next(reversed(_tab_controls(row)), before)
+        self._sync_retry_buttons()  # a kept row's may still read "Retrying…"
 
     def _recording_entries(self) -> list[dict]:
         """The kept recordings, newest first, each marked "recording_only"
@@ -6632,16 +6932,18 @@ class SettingsWindow(QDialog):
         transcript) for the app's state: "Retrying…" / "Transcribing…" on the
         take being transcribed again, disabled with the reason while anything
         else records or transcribes (App refuses a retry then), enabled from
-        idle. Delete… is off only on the take being transcribed again."""
+        idle. Delete… is off only on the take being transcribed, for the first
+        time (its text would arrive all the same, #534) or again."""
         retrying = take_id and getattr(self.app, "retrying_take", None) == take_id
         idle = getattr(self.app, "state", "idle") == "idle"
+        transcribing = not idle and bool(take_id) and take_id == self._transcribing_take
         label, busy = (
             (_RETRANSCRIBE_LABEL, _RETRANSCRIBING_LABEL)
             if retranscribe
             else (_RETRY_LABEL, _RETRYING_LABEL)
         )
         retry_btn.setAccessibleName(name)
-        delete_btn.setEnabled(not retrying)
+        delete_btn.setEnabled(not (retrying or transcribing))
         if retrying:
             retry_btn.setText(busy)
             retry_btn.setEnabled(False)
@@ -6655,15 +6957,18 @@ class SettingsWindow(QDialog):
         else:
             retry_btn.setText(label)
             retry_btn.setEnabled(True)
+            if not self.cfg["history_enabled"]:
+                goes = (
+                    "The history is off, so the transcript goes to the clipboard and the "
+                    "recording stays until it expires"
+                )
+            elif retranscribe:
+                goes = "The new transcript replaces the one in the history"
+            else:
+                goes = "The transcript is added to the history at the time it was recorded"
             retry_btn.setToolTip(
                 "Transcribe this recording again with the current engine settings. "
-                + (
-                    "The new transcript replaces the one in the history"
-                    if retranscribe
-                    else "The transcript is added to the history at the time it was "
-                    "recorded"
-                )
-                + " — nothing is inserted at the cursor."
+                f"{goes} — nothing is inserted at the cursor."
             )
 
     def _sync_retry_buttons(self) -> None:
@@ -7075,8 +7380,9 @@ class SettingsWindow(QDialog):
         """Expand or re-collapse the one History row this button belongs to.
 
         The state lives on the button rather than in a set of expanded
-        entries: `_refresh_history` rebuilds every row from scratch (a finished
-        dictation and every keystroke in the search field do that), so a
+        entries: a finished dictation leaves the other rows as they are, and
+        where `_refresh_history` rebuilds every row from scratch (every
+        keystroke in the search field does that), a
         remembered expansion would have to be matched back onto rows that no
         longer exist — and matching a transcript by index is the mistake
         `TranscriptHistory.remove` exists to avoid.
@@ -7237,9 +7543,10 @@ class SettingsWindow(QDialog):
         the list is re-rendered either way and says so.
 
         A transcript whose recording is still kept (#506) loses it too — the
-        question says so. The recording goes first, for the reason "Clear
-        history…" removes the takes first: a retry running now checks its
-        take right before and after storing its transcript.
+        question says so. Only once the transcript is off the disk, though,
+        and in one step with it (`then` of TranscriptHistory.remove): a
+        history that cannot be read or written keeps both, which is what the
+        message then says (#534).
         """
         from .history import HistoryUnavailable
 
@@ -7264,15 +7571,21 @@ class SettingsWindow(QDialog):
         unreadable = False
         failed = False
         audio_kept = False
-        if take_id:
-            self._stop_playback(take_id)
+
+        def remove_recording() -> None:
+            nonlocal audio_kept
             try:
                 self.app.failed_takes.remove(take_id)
             except Exception:
                 log.exception("could not delete the recording of the transcript")
                 audio_kept = True
+
+        if take_id:
+            self._stop_playback(take_id)
         try:
-            removed = self.app.history.remove(text, entry.get("time"))
+            removed = self.app.history.remove(
+                text, entry.get("time"), then=remove_recording if take_id else None
+            )
         except HistoryUnavailable:
             # Nothing was deleted, and saying "no longer in the history" here
             # would report the transcript as gone when the whole file is what
@@ -7285,7 +7598,9 @@ class SettingsWindow(QDialog):
             # the refresh below, and "no longer in the history" would be false.
             log.exception("could not delete the transcript")
             failed = True
-        self._refresh_history()
+        view = self._history_view()
+        self._refresh_history(keep=True)
+        self._restore_history_view(*view)
         self._focus_history_row(place)
         if unreadable:
             QMessageBox.warning(
@@ -7296,13 +7611,15 @@ class SettingsWindow(QDialog):
         elif failed:
             QMessageBox.warning(
                 self, APP_NAME,
-                "The transcript could not be deleted — the history file could not be "
-                "written. See the log file.",
+                "The history file could not be written, so nothing was deleted. "
+                "See the log file.",
             )
         elif not removed:
             QMessageBox.warning(
                 self, APP_NAME,
-                "That transcript is no longer in the history — the list has been refreshed.",
+                "That transcript is no longer in the history"
+                + (" and its recording is deleted" if take_id and not audio_kept else "")
+                + " — the list has been refreshed.",
             )
         if audio_kept:
             QMessageBox.warning(
@@ -7326,7 +7643,9 @@ class SettingsWindow(QDialog):
         """After a Delete… re-rendered the list, put the focus on the row that
         took the deleted one's place (or the new last one). Qt drops it on
         Refresh above the list once the focused button is gone, and a keyboard
-        user would Tab through every row again to get back (WCAG 2.4.3)."""
+        user would Tab through every row again to get back (WCAG 2.4.3). Only
+        after `_restore_history_view`: rows not laid out yet all claim the top
+        of the list, and making one visible scrolled there (#534)."""
         if place is None:
             return
         rows = self._history_rows()
@@ -7367,9 +7686,39 @@ class SettingsWindow(QDialog):
             target = next((w for w in controls if w.isEnabled()), None)
         if target is None:
             target = self.history_filter_edit
-        else:
-            self._history_scroll.ensureWidgetVisible(target)
         target.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _history_view(self) -> tuple[int, str | None, int]:
+        """What the History list shows: its scroll position, the key of the
+        topmost visible row and where that starts in the viewport. No key at
+        the very top, where a new take's row is meant to come into view."""
+        value = self._history_scroll.verticalScrollBar().value()
+        viewport = self._history_scroll.viewport()
+        for row in self._history_rows() if value > 0 else ():
+            top = row.mapTo(viewport, QPoint(0, 0)).y()
+            if top + row.height() > 0:
+                return value, row.property("historyKey"), top
+        return value, None, 0
+
+    def _restore_history_view(self, value: int, key: str | None, top: int) -> None:
+        """Scroll the re-rendered list so the row `key` names is where it was,
+        whatever was added above it — or back to `value` without that row: Qt
+        scrolls along when the focused control is deleted. What is new in the
+        list, the note above the rows included, is laid out here already: Qt
+        would do that with the next events, and paint the list in the wrong
+        place until then."""
+        rows = self._history_rows()
+        row = next((r for r in rows if r.property("historyKey") == key), None)
+        if value > 0:
+            for index in range(self._history_layout.count() - 1):  # not the stretch
+                self._history_layout.itemAt(index).widget().show()
+            self._history_layout.activate()
+            QApplication.sendEvent(self._history_scroll, QEvent(QEvent.Type.LayoutRequest))
+        bar = self._history_scroll.verticalScrollBar()
+        bar.setValue(value)
+        if row is not None:
+            now = row.mapTo(self._history_scroll.viewport(), QPoint(0, 0)).y()
+            bar.setValue(bar.value() + now - top)
 
     def _delete_recording(self, entry: dict, row: QWidget | None = None) -> None:
         """Delete one kept recording that has no transcript listed, confirmed
@@ -7394,7 +7743,9 @@ class SettingsWindow(QDialog):
         except Exception:
             log.exception("could not delete the kept recording")
             failed = True
-        self._refresh_history()
+        view = self._history_view()
+        self._refresh_history(keep=True)
+        self._restore_history_view(*view)
         self._focus_history_row(place)
         if failed:
             QMessageBox.warning(
@@ -7435,31 +7786,42 @@ class SettingsWindow(QDialog):
             return
         cleared = takes_cleared = True
         self._stop_playback()
-        # The kept recordings first, and whatever the listing above said: one
-        # that could not be listed (and so was not counted) still holds audio,
-        # and "Clear" promises it is gone. First, because a retry running now
-        # checks its take right before and after storing its transcript —
-        # removing the take before the history is what keeps that transcript
-        # from landing in the history this click just emptied.
         store = getattr(self.app, "failed_takes", None)
-        if store is not None:
+
+        def clear_recordings() -> None:
+            # Whatever the listing above said: a recording that could not be
+            # listed (and so was not counted) still holds audio, and "Clear"
+            # promises it is gone.
+            nonlocal takes_cleared
+            if store is None:
+                return
             try:
                 store.clear()
             except Exception:
                 log.exception("could not delete the kept recordings")
                 takes_cleared = False
-        if count != 0:
-            try:
-                self.app.history.clear()
-            except Exception:
-                # Logged by the store. The list keeps every transcript, which
-                # without a word reads as a click that never registered.
-                cleared = False
+
+        # In one step with the transcripts and only once those are gone (`then`
+        # of TranscriptHistory.remove): a history that cannot be written keeps
+        # the recordings too, and a retry running now does not store its
+        # transcript in the history this just emptied. Also when none was
+        # stored before the question: a take may have finished meanwhile, and
+        # would be left with a transcript but no recording.
+        try:
+            self.app.history.clear(then=clear_recordings)
+        except Exception:
+            # Logged by the store. The list keeps every transcript, which
+            # without a word reads as a click that never registered. With none
+            # stored there is nothing a recording has to be kept for — on a
+            # full disk they are what makes room.
+            cleared = count == 0
+            if cleared:
+                clear_recordings()
         self._refresh_history()
         if not cleared:
             QMessageBox.warning(
                 self, APP_NAME,
-                "The history could not be cleared — its file could not be written. "
+                "The history file could not be written, so nothing was deleted. "
                 "See the log file.",
             )
         if not takes_cleared:
@@ -7685,15 +8047,28 @@ class SettingsWindow(QDialog):
             )
         return None
 
+    @staticmethod
+    def _live_typing_mute_problem(target: dict) -> str:
+        """Why live typing could not run next to this mute target, which
+        integrations.modifier_hold_target named."""
+        return (
+            f"muting “{target['name'] or 'an app'}” holds {target['hotkey']} down while you "
+            "speak, and text typed under a held Ctrl/Alt/Shift/Win would turn into "
+            "shortcuts. Under Integrations, set that app to “Toggle mute” or give it a key "
+            "without a modifier, or turn live typing off."
+        )
+
     def _update_live_typing_hint(self, *_args) -> None:
         """Say under the live-typing box why it is greyed out or would stay
         off, instead of leaving that to the tooltip and a log line.
 
-        Two reasons, one label: the backend (the box is disabled, and a
+        Three reasons, one label: the backend (the box is disabled, and a
         greyed-out control with no visible reason reads as broken — same rule
-        as the Parakeet note under the model rows) and the hotkey (see
-        _live_typing_problem). Hidden when neither applies. Slot for several
-        signals whose arguments are not needed, hence *_args.
+        as the Parakeet note under the model rows), the hotkey (see
+        _live_typing_problem) and an app muted with a held modifier (edited on
+        the Integrations page, so _on_page_changed calls this as well). Hidden
+        when none applies. Slot for several signals whose arguments are not
+        needed, hence *_args.
         """
         if getattr(self, "backend_combo", None) is None:
             return  # General is built before Engine; _on_backend_changed calls again
@@ -7709,6 +8084,13 @@ class SettingsWindow(QDialog):
         elif self.chk_live_typing.isChecked():
             mode = "hold" if self.rb_hold.isChecked() else "toggle"
             problem = self._live_typing_problem(self.hotkey_edit.text().strip(), mode)
+            # The Integrations page is built after this ran for the first time.
+            if problem is None and getattr(self, "_target_rows", None):
+                target = modifier_hold_target({
+                    "mute_while_recording": self.chk_mute_enabled.isChecked(),
+                    "targets": [row.values() for row in self._target_rows],
+                })
+                problem = target and self._live_typing_mute_problem(target)
             if problem is not None:
                 text = f"Live typing would stay off: {problem} Save refuses this combination."
         self._live_typing_hint.setText(text)
@@ -7831,8 +8213,8 @@ class SettingsWindow(QDialog):
         self.model_combo.setCurrentIndex(row)
         self._model_index = row
 
-    def _selected_input_device(self):
-        """The configured input device index, or None for "System default".
+    def _selected_microphone(self) -> Pick:
+        """The selected microphone; no index means "System default".
 
         Reads the dropdown only once it holds the real device list. Before
         that it shows a placeholder, and answering from it would report
@@ -7840,38 +8222,46 @@ class SettingsWindow(QDialog):
         Save would then quietly drop the user's microphone.
         """
         if not self._devices_loaded:
-            stored = self.cfg["input_device"]
-            # `input_device` defaults to None, and config.py passes a key with a
-            # None default through untouched — so a hand-edited "abc" would be
-            # written straight back. An index or nothing is what the rest of the
-            # app reads, exactly like input_device_from_label returns.
-            if isinstance(stored, bool) or not isinstance(stored, int):
-                return None
-            return stored
-        return input_device_from_label(self.input_combo.currentText())
+            return device_picks.stored(self.cfg, SOURCE_MIC)
+        return microphone_in_combo(self.input_combo)
 
-    def _selected_system_device(self):
-        """The configured system-audio device index, or None for "Automatic".
+    def _selected_input_device(self) -> int | None:
+        return self._selected_microphone().index
 
-        Same trap as `_selected_input_device`, same answer: before the Audio
+    def _testable_microphone(self) -> tuple[int | None, str | None]:
+        """`choices.testable_microphone` of the selected one, by a list that is
+        not out of date."""
+        reason = device_picks.rescan_if_changed(self.cfg, self.devices_rescanned)
+        return (None, reason) if reason else testable_microphone(self._selected_microphone())
+
+    def _microphone_values(self, pick: Pick | None = None) -> dict:
+        """The config keys of `pick`, left out: of the selected microphone."""
+        pick = pick or self._selected_microphone()
+        return {"input_device": pick.index, "input_device_name": pick.name}
+
+    def _selected_system_pick(self) -> Pick:
+        """The selected system-audio device; no index means "Automatic".
+
+        Same trap as `_selected_microphone`, same answer: before the Audio
         page has been opened the dropdown holds nothing but the "Automatic"
         placeholder, and answering from it would report auto-pick for a window
         whose Audio page was never visited — Save would then drop the loopback
-        device the user picked. The stored value is passed through with the
-        same type check, because `system_audio.device` defaults to null and
-        config.py hands a hand-edited value back untouched.
+        device the user picked.
 
-        None does NOT mean "the system default input" here: it means auto-pick
-        the best loopback candidate (see
+        No index does NOT mean "the system default input" here: it means
+        auto-pick the best loopback candidate (see
         `system_audio.resolve_loopback_device`, which refuses a take rather
         than recording the room).
         """
         if not self._sys_devices_loaded:
-            stored = self.cfg["system_audio"]["device"]
-            if isinstance(stored, bool) or not isinstance(stored, int):
-                return None
-            return stored
-        return input_device_from_label(self.sys_device_combo.currentText())
+            return device_picks.stored(self.cfg, SOURCE_SYSTEM)
+        return self.sys_device_combo.currentData() or Pick()
+
+    def _system_device_values(self, pick: Pick | None = None) -> dict:
+        """The keys of `pick` in the config's system_audio section, left out:
+        of the selected device."""
+        pick = pick or self._selected_system_pick()
+        return {"device": pick.index, "device_name": pick.name}
 
     # -------------------------------------------------------- save / apply
 
@@ -7886,7 +8276,7 @@ class SettingsWindow(QDialog):
             "hotkey_mode": "hold" if self.rb_hold.isChecked() else "toggle",
             "language": self._selected_language(),
             "model": self._selected_model(),
-            "model_dir": self.model_dir_edit.text().strip() or None,
+            "model_dir": self._model_folder(),
             "injection_mode": "type" if self.rb_type.isChecked() else "paste",
             "append_space": self.chk_append_space.isChecked(),
             "drop_final_period": self.chk_drop_period.isChecked(),
@@ -7930,13 +8320,13 @@ class SettingsWindow(QDialog):
             # digit at all (“...”, “♪♪”), a case that never depended on the
             # list (see fillers.is_filler).
             "filler_phrases": self.filler_edit.toPlainText().strip(),
-            "input_device": self._selected_input_device(),
+            **self._microphone_values(),
             "max_seconds": int(self.max_seconds_spin.value()),
             "auto_stop_silence": int(self.auto_stop_spin.value()),
             "system_audio": {
                 "hotkey": self.sys_hotkey_edit.text().strip(),
                 "hotkey_mode": "hold" if self.rb_sys_hold.isChecked() else "toggle",
-                "device": self._selected_system_device(),
+                **self._system_device_values(),
                 "max_seconds": int(self.sys_max_seconds_spin.value()),
                 "insert_at_cursor": self.chk_sys_insert.isChecked(),
             },
@@ -8007,7 +8397,8 @@ class SettingsWindow(QDialog):
         # Only for faster-whisper: on the other backends live typing is inert
         # (the box is greyed out but keeps its value), so refusing would block
         # Save for a setting that cannot even be changed there.
-        if values["live_typing"] and values["backend"] == "faster-whisper":
+        live_typing = values["live_typing"] and values["backend"] == "faster-whisper"
+        if live_typing:
             problem = self._live_typing_problem(hotkey, values["hotkey_mode"])
             if problem is not None:
                 self._show_page("General")
@@ -8085,15 +8476,18 @@ class SettingsWindow(QDialog):
                 )
                 # Every key config_problem can name needs a field of its own,
                 # or the caret lands on something the message did not talk
-                # about: base_url is the shared one on the Connection card,
-                # system_prompt is this profile's own prompt box (blank there
-                # used to be reported nowhere at all — assistant._gate read the
-                # profile as disabled and left a log line as the only trace),
+                # about: base_url and api_key are the shared ones on the
+                # Connection card, system_prompt is this profile's own prompt
+                # box (blank there used to be reported nowhere at all —
+                # assistant._gate read the profile as disabled and left a log
+                # line as the only trace),
                 # and the model can come from the profile's own override or
                 # from the shared field, where an empty override means the
                 # shared one is what has to be filled in.
                 if field == "base_url":
                     widget = self.a_url_edit
+                elif field == "api_key":
+                    widget = self.a_key_edit
                 elif field == "system_prompt":
                     widget = prompt_widget
                 else:
@@ -8113,6 +8507,7 @@ class SettingsWindow(QDialog):
         # same reason the hotkey and assistant branches above put it there —
         # focus is otherwise still on Save, and a screen reader never reads
         # the row the box just named. Focusing also scrolls the row into view.
+        blocker = modifier_hold_target(values["integrations"]) if live_typing else None
         for row, target in zip(self._target_rows, values["integrations"]["targets"]):
             if not target["enabled"]:
                 continue
@@ -8127,6 +8522,8 @@ class SettingsWindow(QDialog):
                 )
                 row.hotkey_edit.setFocus()
                 return False
+            if not values["integrations"]["mute_while_recording"]:
+                continue  # nothing is sent, so nothing can clash
             # Against both recording hotkeys (#191), and the message names which
             # one it hit: "the recording hotkey" no longer identifies one of
             # them, and a keybind clashing with the system-audio combination
@@ -8146,16 +8543,40 @@ class SettingsWindow(QDialog):
                 )
                 row.hotkey_edit.setFocus()
                 return False
+            # A keybind that merely contains a hotkey sets it off as well, but
+            # not on every platform and in every mode: the run-time guard in
+            # integrations.py answers that, so the two cannot disagree.
+            fired = own_hotkey_fired(values, target["hotkey"], target["mode"])
+            if fired is not None:
+                self._show_page("Integrations")
+                QMessageBox.critical(
+                    self,
+                    APP_NAME,
+                    f"The keybind of “{target['name']}” ({target['hotkey']}) contains the "
+                    f"{fired[0]} hotkey ({fired[1]}).\n\nGive the app a different "
+                    "combination, or change the hotkey — otherwise muting the app would "
+                    "also start/stop your recording.",
+                )
+                row.hotkey_edit.setFocus()
+                return False
+            if target is blocker:
+                self._show_page("Integrations")
+                QMessageBox.critical(
+                    self,
+                    APP_NAME,
+                    "Live typing is switched on, but it could not run: "
+                    f"{self._live_typing_mute_problem(target)}",
+                )
+                row.hotkey_edit.setFocus()
+                return False
 
         # Last, because it is the only check that writes. An unusable model
         # folder used to fail at "Open folder" or at the first download on a
-        # worker thread; mkdir catches a typo, a missing drive letter and a
-        # read-only parent alike. Empty = the Hugging Face cache, nothing to do.
+        # worker thread; creating it catches a typo, a missing drive letter and
+        # a read-only parent alike. Empty = the Hugging Face cache, nothing to do.
         if values["model_dir"]:
-            from pathlib import Path
-
             try:
-                Path(values["model_dir"]).mkdir(parents=True, exist_ok=True)
+                self._create_model_folder(values["model_dir"])
             except OSError as exc:
                 self._show_page("Engine")
                 QMessageBox.critical(
@@ -8220,6 +8641,9 @@ class SettingsWindow(QDialog):
                 # this is belt and braces) — merging into it would raise.
                 section = cfg[name] = {}
             self._merge_section(section, values[name])
+        # With what the values cannot say: whether the device is missing.
+        device_picks.store(self.cfg, SOURCE_MIC, self._selected_microphone())
+        device_picks.store(self.cfg, SOURCE_SYSTEM, self._selected_system_pick())
         if not self.cfg.save():
             # Disk full / read-only config dir: the values still apply to this
             # session (they are in cfg.data), but silence here would let the
@@ -8309,13 +8733,20 @@ class SettingsWindow(QDialog):
         return True
 
     def _confirm_abort_update_download(self) -> bool:
-        """Ask before cancelling an active update download on window close."""
+        """Ask before cancelling an active update download — or a finished
+        one that still waits — on window close."""
         if self._force_close or not self._update_downloading:
             return True
+        question = (
+            "A download is still in progress. Cancel the download and close?"
+            if self._ready_update is None
+            else "The downloaded update is about to be installed. "
+            "Cancel the update and close?"
+        )
         confirm = QMessageBox.question(
             self,
             APP_NAME,
-            "A download is still in progress. Cancel the download and close?",
+            question,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

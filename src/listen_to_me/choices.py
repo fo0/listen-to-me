@@ -196,11 +196,11 @@ CLIPBOARD_COPY_MODES = [
 
 SYSTEM_DEFAULT_DEVICE = "System default"
 
-# The input devices the last live enumeration returned, index → name. Read by
+# The input devices the last enumeration returned, index → name. Read by
 # the tray, whose "Microphone" entry names the configured device every time the
 # menu opens and must never ask PortAudio for it: the enumeration runs on the
 # Qt main thread and can stall, and a menu that hangs on opening is worse than
-# one that names nothing. Written only here, by the two functions below that
+# one that names nothing. Written only here, by the functions below that
 # enumerate anyway (every Audio page, Home page, wizard and tray-submenu list
 # goes through them, and so does every microphone take with a stored index),
 # and replaced as a whole — a rebind, never an in-place edit, so a reader on
@@ -220,10 +220,9 @@ def known_input_device_name(device) -> str | None:
     `None` (the default device) is the System default. A stored index gives
     the name the last enumeration listed it under, or None when nothing has
     enumerated yet or that index was not in the list — the caller then names
-    no device rather than guessing one. Indices are positional, so the name is
-    as current as that enumeration; every microphone take with a stored index
-    re-enumerates before it opens the stream (`resolve_input_device`). A
-    hand-edited device *name* (sounddevice accepts one) is shown as it is.
+    no device rather than guessing one. PortAudio's list changes only with a
+    re-scan (`device_scan.rescan`). A hand-edited device *name* (sounddevice
+    accepts one) is shown as it is.
     """
     if device is None:
         return SYSTEM_DEFAULT_DEVICE
@@ -234,6 +233,22 @@ def known_input_device_name(device) -> str | None:
     if isinstance(device, str) and device.strip():
         return device.strip()
     return None
+
+
+def microphone_in_use(cfg) -> str | None:
+    """What the tray and the Home hub call the microphone the next take records
+    from: the configured one, or the system default while that is not listed.
+    None as for `known_input_device_name`, which answers for an index without
+    a name."""
+    from .device_picks import stored
+
+    pick = stored(cfg, SOURCE_MIC)
+    if not pick.name and pick.missing is None:
+        return known_input_device_name(cfg["input_device"])
+    if not _known_input_devices:
+        return None
+    listed = pick.missing is None and pick.name in _known_input_devices.values()
+    return pick.name if listed else SYSTEM_DEFAULT_DEVICE
 
 
 # The recording source of a take: the microphone, or what the computer is
@@ -412,7 +427,10 @@ def clipboard_copy_from_label(label: str) -> str:
 
 
 def resolve_input_device(
-    index: int | None, devices: list[tuple[int, str]] | None = None
+    index: int | None,
+    devices: list[tuple[int, str]] | None = None,
+    name: str = "",
+    missing=None,
 ) -> tuple[int | None, str | None]:
     """The device to actually record from, plus the sentence to show when that
     is not the one the user configured (None = nothing to report).
@@ -421,14 +439,18 @@ def resolve_input_device(
     unplug the USB headset the app was pointed at — or plug in a webcam — and
     the index either points at nothing (PortAudio raises, and the dictation is
     lost with a message naming no fix) or at a device that is simply no longer
-    the same microphone. Falling back to the system default keeps the take,
-    and saying so is what stops it from being a silent swap.
+    the same microphone. `name` is what tells the two apart, and `missing` that
+    a re-scan did not find it (`device_picks`, which has the rule). Falling back
+    to the system default keeps the take, and saying so is what stops it from
+    being a silent swap.
 
-    `devices` is injectable so the rule is testable headlessly; left out, the
-    live list is enumerated. An enumeration that fails or comes back empty
-    passes the configured index through untouched: it cannot tell "this
-    microphone is gone" from "PortAudio could not be asked", and guessing here
-    would move a recording off a device that works.
+    `devices` is injectable so the rule is testable headlessly; left out,
+    PortAudio's list is read — the one from its last (re-)scan, so a microphone
+    unplugged since is still in it, and one plugged in since is not. App
+    re-scans when that shows, and asks here again. An enumeration that fails or
+    comes back empty passes the configured index through untouched: it cannot
+    tell "this microphone is gone" from "PortAudio could not be asked", and
+    guessing here would move a recording off a device that works.
 
     Only a real index is checked. `input_device` has a `null` default, so the
     config merge passes anything stored under it through unvalidated, and
@@ -437,6 +459,9 @@ def resolve_input_device(
     resolve rather than being overruled here on a list it cannot be compared
     against. (`bool` is an int subclass, and `True` is not a device.)
     """
+    from .device_picks import Pick, lookup
+    from .device_scan import InputDevice
+
     if not isinstance(index, int) or isinstance(index, bool):
         return index, None
     if devices is None:
@@ -448,10 +473,17 @@ def resolve_input_device(
             log.exception("could not check whether the selected microphone still exists")
             return index, None
         _remember_input_devices(devices)
-    if not devices:
+    if missing is None and not devices:
         return index, None
-    if any(idx == index for idx, _name in devices):
-        return index, None
+    listed = [InputDevice(idx, listed_name) for idx, listed_name in devices]
+    device = lookup(Pick(index, name, missing), listed, SOURCE_MIC)
+    if device is not None:
+        return device.index, None
+    if name:
+        return None, (
+            f"The microphone “{name}” is no longer available — recording with the "
+            "system default instead until it is back. Settings → Audio lists the others."
+        )
     return None, (
         "The microphone selected in the settings is no longer available — "
         "recording with the system default instead. Pick it again under "
@@ -468,6 +500,77 @@ def input_device_from_label(label: str) -> int | None:
         return int(label.split(":", 1)[0])
     except ValueError:
         return None
+
+
+def input_device_name_from_label(label: str) -> str:
+    """The device name in an "<index>: <name>" entry, to the last blank (MME
+    cuts names at 31 characters, wherever that is); "" where there is none."""
+    if input_device_from_label(label) is None:
+        return ""
+    return label.split(":", 1)[1].removeprefix(" ")
+
+
+def absent_microphone_label(pick) -> str:
+    """The entry for a `device_picks.Pick` that is not listed right now. It
+    keeps the pick through a Save and is no device to record from: the index
+    in it may be another one's by now."""
+    name = f" {pick.name}" if pick.name else ""
+    return f"{pick.index}:{name} (not available right now)"
+
+
+def listed_microphone(pick, labels: list[str]) -> str | None:
+    """The one of `labels` (:func:`input_device_choices`) that `pick` stands
+    for, None when its microphone is not among them."""
+    from .device_picks import lookup
+    from .device_scan import InputDevice
+
+    if pick.index is None:
+        return SYSTEM_DEFAULT_DEVICE
+    listed = [
+        InputDevice(index, input_device_name_from_label(label))
+        for label in labels
+        if (index := input_device_from_label(label)) is not None
+    ]
+    device = lookup(pick, listed, SOURCE_MIC)
+    return None if device is None else f"{device.index}: {device.name}"
+
+
+def fill_microphone_combo(combo, pick, labels: list[str]) -> None:
+    """Fill an Input device box (Settings, setup wizard) with `labels`, `pick`
+    selected — in a row of its own while its microphone is not among them, so
+    that a Save keeps it."""
+    current = listed_microphone(pick, labels)
+    combo.clear()
+    combo.addItems(labels)
+    if current is None:
+        # The pick as the row's data: a label cannot say that it is missing.
+        current = absent_microphone_label(pick)
+        combo.addItem(current, pick)
+        combo.setCurrentIndex(combo.count() - 1)
+    else:
+        combo.setCurrentText(current)
+
+
+def microphone_in_combo(combo):
+    """The `device_picks.Pick` selected in an Input device box."""
+    from .device_picks import Pick
+
+    label, absent = combo.currentText(), combo.currentData()
+    if absent is not None:
+        return absent
+    return Pick(input_device_from_label(label), input_device_name_from_label(label))
+
+
+def testable_microphone(pick) -> tuple[int | None, str | None]:
+    """The device a test of the selected microphone records from, or why there
+    is none: a verdict on the system default in its place would mislead."""
+    device, note = resolve_input_device(pick.index, name=pick.name, missing=pick.missing)
+    if note is None:
+        return device, None
+    return None, (
+        "The selected microphone is not available right now — plug it in and press "
+        "Refresh next to the list, or pick another one."
+    )
 
 
 # Ready-made mute targets for the apps people actually dictate next to, so the

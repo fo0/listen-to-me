@@ -24,6 +24,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QFormLayout,
     QHBoxLayout,
     QLineEdit,
@@ -35,13 +36,17 @@ from PySide6.QtWidgets import (
     QWizardPage,
 )
 
-from . import APP_NAME
+from . import APP_NAME, device_picks
 from .choices import (
     LANGUAGES,
+    SOURCE_MIC,
+    fill_microphone_combo,
     input_device_choices,
     input_device_from_label,
     language_from_label,
     language_label,
+    microphone_in_combo,
+    testable_microphone,
 )
 from .hotkeys import Hotkeys
 from .mic_test_widget import APP_BUSY_TEXT, MicTestWidget, app_busy
@@ -91,6 +96,7 @@ class OnboardingWizard(QWizard):
         self._hotkeys_paused_for_mic = False
         # Set once the user has moved on from the first page; see reject().
         self._past_start = False
+        self._force_close = False  # set by force_close(); see there
         self._screen_clamped = False
         self.setWindowTitle(f"Welcome to {APP_NAME}")
         self.setWizardStyle(QWizard.WizardStyle.ClassicStyle)
@@ -230,7 +236,7 @@ class OnboardingWizard(QWizard):
         form.addRow("", hint_label("Speak for three seconds — the bar should move."))
         # The same test as Settings → Audio, on the device selected above.
         self.mic_test = MicTestWidget(
-            lambda: input_device_from_label(self.input_combo.currentText()),
+            lambda: microphone_in_combo(self.input_combo).index,
             can_start=self._mic_test_refusal,
         )
         self.mic_test.started.connect(self._on_mic_test_started)
@@ -368,7 +374,12 @@ class OnboardingWizard(QWizard):
     def _mic_test_refusal(self) -> str | None:
         """The microphone test's can_start: not while a take runs (the
         hotkey still records behind the wizard)."""
-        return APP_BUSY_TEXT if app_busy(self._app) else None
+        if app_busy(self._app):
+            return APP_BUSY_TEXT
+        return (
+            device_picks.rescan_if_changed(self.cfg, self.devices_rescanned)
+            or testable_microphone(microphone_in_combo(self.input_combo))[1]
+        )
 
     def _on_mic_test_started(self) -> None:
         self._hotkeys_paused_for_mic = self._pause_app_hotkeys()
@@ -387,11 +398,15 @@ class OnboardingWizard(QWizard):
         if self.currentPage() is not self._audio_page:
             self.mic_test.cancel()
 
-    def _load_devices(self) -> None:
-        values, current = input_device_choices(self.cfg["input_device"])
-        self.input_combo.clear()
-        self.input_combo.addItems(values)
-        self.input_combo.setCurrentText(current)
+    def _load_devices(self, scan=None) -> None:
+        # Refresh keeps the microphone picked here, as Settings → Audio does:
+        # refilled from the config, Finish would store "System default".
+        pick = device_picks.stored(self.cfg, SOURCE_MIC)
+        if self.input_combo.count():
+            shown = microphone_in_combo(self.input_combo)
+            pick = shown if scan is None else device_picks.follow(shown, scan, SOURCE_MIC)
+        labels, _current = input_device_choices(pick.index)
+        fill_microphone_combo(self.input_combo, pick, labels)
 
     def _rescan_devices(self) -> None:
         """Re-scan on the Refresh button and confirm on it that it happened.
@@ -406,17 +421,28 @@ class OnboardingWizard(QWizard):
         # PortAudio enumerates on the Qt main thread and can stall for hundreds
         # of ms — the same wait cursor as the settings window's Refresh.
         with busy_cursor():
-            self._load_devices()
+            scan = device_picks.rescan(self.cfg)
+            if scan is not None:
+                self._load_devices(scan)
+        if scan is None:  # a take or a test is running (device_scan.rescan)
+            flash_button(self._devices_refresh_button, "Audio in use", "Refresh")
+            return
         found = sum(
             1
             for row in range(self.input_combo.count())
             if input_device_from_label(self.input_combo.itemText(row)) is not None
+            and self.input_combo.itemData(row) is None  # picked, and not found
         )
         flash_button(
             self._devices_refresh_button,
             f"{found} found ✓" if found else "None found",
             "Refresh",
         )
+
+    def devices_rescanned(self, scan) -> None:
+        """Refill the list after a `device_scan.Scan` of App's; the microphone
+        picked here stays the one picked."""
+        self._load_devices(scan)
 
     # -------------------------------------------------------------- accept
 
@@ -431,7 +457,7 @@ class OnboardingWizard(QWizard):
         # them, because it is the speech page's alone, whatever they hold.
         cfg.update(self.engine_page.values())
         cfg["language"] = self._selected_language()
-        cfg["input_device"] = input_device_from_label(self.input_combo.currentText())
+        device_picks.store(self.cfg, SOURCE_MIC, microphone_in_combo(self.input_combo))
         cfg["autostart"] = self.chk_autostart.isChecked()
         cfg["start_in_tray"] = self.chk_start_in_tray.isChecked()
         log.info(
@@ -452,9 +478,20 @@ class OnboardingWizard(QWizard):
         choice made so far without a word — Finish is the only way they are
         kept — so ask first. Untouched, the wizard still closes at once."""
         changed_hotkey = self.hotkey_edit.text().strip() != str(self.cfg["hotkey"]).strip()
-        if (self._past_start or changed_hotkey) and not self._confirm_leave():
+        ask = not self._force_close and (self._past_start or changed_hotkey)
+        if ask and not self._confirm_leave():
             return
         super().reject()
+
+    def force_close(self) -> None:
+        """Close without asking and without keeping any choice — for App._quit,
+        like `SettingsWindow.force_close`. A question or the key picker open on
+        top is dismissed first: it runs an event loop of its own inside the
+        wizard's, which would otherwise wait for an answer."""
+        self._force_close = True
+        for dialog in self.findChildren(QDialog):
+            dialog.reject()
+        self.reject()
 
     def _confirm_leave(self) -> bool:
         """Ask whether to leave the setup; "Keep setting up" is the default

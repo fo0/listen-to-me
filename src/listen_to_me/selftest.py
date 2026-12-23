@@ -82,15 +82,15 @@ def _config_defaults():
     # a microphone (system_audio.resolve_loopback_device).
     system_audio = DEFAULTS["system_audio"]
     assert set(system_audio) == {
-        "hotkey", "hotkey_mode", "device", "max_seconds", "bundled_portaudio",
-        "insert_at_cursor",
+        "hotkey", "hotkey_mode", "device", "device_name", "max_seconds",
+        "bundled_portaudio", "insert_at_cursor",
     }
     assert system_audio["hotkey"] == ""
     # Inserted at the cursor like a dictation unless the user picks the
     # clipboard: the source behaves the way it always did by default.
     assert system_audio["insert_at_cursor"] is True
     assert system_audio["hotkey_mode"] in ("toggle", "hold")
-    assert system_audio["device"] is None
+    assert system_audio["device"] is None and system_audio["device_name"] == ""
     # A recorded meeting is not a dictation, so its cap is the longer one.
     assert system_audio["max_seconds"] == 900
     assert system_audio["max_seconds"] > DEFAULTS["max_seconds"]
@@ -268,6 +268,93 @@ def _config_guards_scalar_types():
         assert cfg.load_failed is False
 
 
+def _model_folder_expands_the_home_directory():
+    """`~/models` as the model folder is the one in the home directory (#534),
+    typed into Settings and stored by an older version alike; it became a
+    folder named `~` where the app was started from. Every reader gets the
+    expanded path: the config is what both engines are built from. A path that
+    is not a full one is refused, before anything is created — by Save, and by
+    the two buttons that download with the unsaved value. The folder shown for
+    an empty field expands the hub's variables like the hub does."""
+    import json
+
+    from listen_to_me import settings_ui
+    from listen_to_me.config import Config, default_model_dir
+    from listen_to_me.engine_fallback import FallbackConfig
+
+    class _FakeCriticalBox:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        shown: list = []
+
+        @classmethod
+        def critical(cls, *args, **_kwargs):
+            cls.shown.append(args[-1])
+
+    real_box, real_cwd = settings_ui.QMessageBox, os.getcwd()
+    hub_names = ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME")
+    real_home = {name: os.environ.get(name) for name in ("HOME", "USERPROFILE", *hub_names)}
+    app = _ensure_qapp()
+    with _fake_pynput(), tempfile.TemporaryDirectory() as tmp:
+        home, start = Path(tmp) / "home", Path(tmp) / "start"
+        home.mkdir()
+        start.mkdir()
+        os.environ.update(HOME=str(home), USERPROFILE=str(home))
+        os.chdir(start)
+        settings_ui.QMessageBox = _FakeCriticalBox
+        window = None
+        try:
+            stored = Path(tmp) / "old.json"
+            stored.write_text(json.dumps({"model_dir": "~/old"}), encoding="utf-8")
+            cfg = Config(path=stored)
+            assert Path(cfg["model_dir"]) == home / "old", cfg["model_dir"]
+            assert FallbackConfig(cfg)["model_dir"] == cfg["model_dir"]
+
+            for name, below in zip(hub_names, ("", "", "hub")):
+                for unset in hub_names:
+                    os.environ.pop(unset, None)
+                for value in ("~/hf", "$HOME/hf"):
+                    os.environ[name] = value
+                    shown = default_model_dir()
+                    assert shown == home / "hf" / below, (name, value, shown)
+            os.environ.pop("HF_HOME")
+
+            window = settings_ui.SettingsWindow(_StubApp(Path(tmp)))
+            notes: list[str] = []
+            window.app.notify = lambda message, force=False: notes.append(message)
+            window.model_dir_edit.setText(" ~/models ")
+            values = window._collect()
+            assert Path(values["model_dir"]) == home / "models", values["model_dir"]
+            assert window._diag_snapshot()["model_dir"] == values["model_dir"]
+            assert window._validate(values) is True, _FakeCriticalBox.shown
+            assert (home / "models").is_dir()
+            for typed in ("models", "%USERPROFILE%/models"):
+                window.model_dir_edit.setText(typed)
+                assert window._validate(window._collect()) is False, typed
+                said = _FakeCriticalBox.shown[-1]
+                assert typed in said and "not a full path" in said, said
+                window._open_model_dir()
+                assert "not a full path" in notes[-1], notes
+                for start_job in (window._download_model, window._test_transcription):
+                    window._set_diag_status("")
+                    start_job()
+                    said = window.diag_status.text()
+                    assert not window._diag_busy, (typed, start_job.__name__)
+                    assert typed in said and "not a full path" in said, (start_job.__name__, said)
+            assert not list(start.iterdir()), list(start.iterdir())
+            window.model_dir_edit.setText("")
+            assert window._collect()["model_dir"] is None
+        finally:
+            settings_ui.QMessageBox = real_box
+            os.chdir(real_cwd)
+            for name, value in real_home.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            if window is not None:
+                _delete_now(app, window)
+
+
 def _config_beep_cue_is_held_to_known_values():
     """`beep_sound` / `beep_volume` (#469): `_coerce` fixes their types at
     load, `beep_cue` the choice and the range at the point of use — a
@@ -350,9 +437,13 @@ def _config_read_failure_never_costs_the_file():
     """A config that cannot be READ must not be overwritten by the next save:
     the in-memory data is only the defaults then, and the file on disk may be
     intact (a transient AV lock) or recoverable. save() moves it aside once
-    (config.json.bad) so the original stays available."""
+    (config.json.bad) so the original stays available. A write that fails
+    after that move (disk full) has saved nothing: the file goes back to its
+    place — a missing config.json makes the next start a first run — and still
+    counts as unreadable."""
     import json
 
+    from listen_to_me import config as config_module
     from listen_to_me.config import DEFAULTS, Config
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -363,13 +454,162 @@ def _config_read_failure_never_costs_the_file():
         assert cfg.load_failed is True
         assert cfg["language"] == DEFAULTS["language"]  # defaults, not a crash
         assert path.read_text(encoding="utf-8") == broken  # load alone touches nothing
-        assert cfg.save() is True
         bad = path.with_name(path.name + ".bad")
+
+        def disk_full(*_args):
+            raise OSError(28, "No space left on device")
+
+        real_write, config_module.atomic_write_json = config_module.atomic_write_json, disk_full
+        try:
+            assert cfg.save() is False
+        finally:
+            config_module.atomic_write_json = real_write
+        assert cfg.load_failed is True, "a failed write counted as saved"
+        assert path.exists(), "the next start would be a first run"
+        assert path.read_text(encoding="utf-8") == broken and not bad.exists()
+
+        assert cfg.save() is True
         assert bad.read_text(encoding="utf-8") == broken  # original preserved
         assert json.loads(path.read_text(encoding="utf-8"))  # fresh valid config
         assert cfg.load_failed is False
         assert cfg.save() is True  # later saves stay normal
         assert bad.read_text(encoding="utf-8") == broken  # and never touch the backup
+
+
+def _config_with_a_byte_order_mark_is_read():
+    """A config.json an editor saved with a byte order mark is read like any
+    other: json refuses the mark, and the app then ran on the defaults over an
+    intact file."""
+    from listen_to_me.config import Config
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "config.json"
+        path.write_text('{"language": "de", "history_max": 900}', encoding="utf-8-sig")
+        cfg = Config(path=path)
+        assert cfg.load_failed is False
+        assert cfg["language"] == "de" and cfg["history_max"] == 900
+        assert cfg.save() is True
+        assert not path.read_bytes().startswith(b"\xef\xbb\xbf")
+        assert not path.with_name(path.name + ".bad").exists()
+
+
+def _unreadable_config_deletes_and_unregisters_nothing():
+    """While config.json cannot be read, the app runs on defaults it must not
+    delete by: the start used to remove the autostart entry ("off" is the
+    default), purge recordings past the default day and trim the history to
+    the default 200 — then told the user nothing was lost. Checked on the real
+    App at start, for the hourly purge and for the first dictation — and after
+    a save of something else entirely (a tray toggle, Apply with one unrelated
+    change), which writes every value: applied at once and read back by the
+    next start, neither may bring the defaults in. A limit the user lowers
+    applies, and a factory reset still writes the real defaults."""
+    import json
+    import threading
+    import time
+
+    from listen_to_me import app as app_module
+    from listen_to_me.config import DEFAULTS, Config
+
+    _ensure_qapp()
+    day, now = 86400.0, time.time()
+
+    def settle():
+        for thread in threading.enumerate():
+            if thread.name in ("failed-takes-purge", "history-prune"):
+                thread.join(10)
+
+    synced: list = []
+    autostart = app_module.autostart
+    entry: list = ["the registered command"]  # [] none, an exception: unreadable
+
+    def stored_command():
+        if entry and isinstance(entry[0], Exception):
+            raise entry[0]
+        return entry[0] if entry else None
+
+    real = app_module.Config, app_module.failed_takes_dir, autostart.sync, autostart.stored_command
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "config.json"
+        config.write_text('{"autostart": true, "history_max": 5000, "langu', encoding="utf-8")
+        stored = [{"time": now - (260 - n) * 60, "text": f"take {n}"} for n in range(260)]
+        stored[0]["time"] = now - 900 * day
+        history = Path(tmp) / "history.json"
+        history.write_text(json.dumps(stored), encoding="utf-8")
+        takes = Path(tmp) / "failed-takes"
+        takes.mkdir(mode=0o700)
+        take = takes / f"{'a' * 32}.wav"
+        take.write_bytes(b"RIFF")
+        take.with_suffix(".json").write_text(json.dumps({"time": now - 5 * day}), encoding="utf-8")
+
+        app_module.Config = lambda: Config(path=config)
+        app_module.failed_takes_dir = lambda: takes
+        autostart.sync = lambda desired, repair_block=False: synced.append(desired)
+        autostart.stored_command = stored_command
+
+        def start():
+            app = app_module.App()
+            app._register_hotkey = lambda: None  # pynput; not what is checked here
+            app._sync_autostart()
+            return app
+
+        try:
+            app = start()
+            assert app.cfg.load_failed is True
+
+            def untouched(entries, when):
+                settle()
+                assert len(app.history.entries()) == entries, (when, len(app.history.entries()))
+                assert take.exists(), f"{when}: a recording was deleted by the default retention"
+                assert False not in synced, f"{when}: the autostart entry was removed"
+
+            untouched(260, "at start")
+            app_module.purge_when_due(app, now=time.monotonic() + 7200.0)
+            untouched(260, "hourly")
+            app.history.add("the first dictation")
+            untouched(261, "first dictation")
+
+            # The file cannot be moved aside either (still locked): not saved,
+            # still unreadable, and applying the settings deletes nothing.
+            real_replace = os.replace
+            os.replace = lambda *_args: (_ for _ in ()).throw(PermissionError("locked"))
+            try:
+                assert app.cfg.save() is False and app.cfg.load_failed is True
+            finally:
+                os.replace = real_replace
+            app.apply_settings()
+            untouched(261, "after a refused save")
+
+            # A save of anything else writes the whole dict: the next start
+            # reads what stands in it as the user's settings.
+            app.cfg["overlay"]["enabled"] = False
+            assert app.cfg.save() is True and app.cfg.load_failed is False
+            assert app.cfg["auto_update"] is False, "the default swaps the exe without a click"
+            app.apply_settings()
+            untouched(261, "after an unrelated save")
+            app = start()
+            assert app.cfg.load_failed is False
+            app.history.add("a dictation after the restart")
+            untouched(262, "the start after an unrelated save")
+
+            app.cfg["history_max"], app.cfg["recording_retention_days"] = 100, 1
+            assert app.cfg.save() is True
+            app.apply_settings()
+            settle()
+            assert not take.exists(), "the saved retention is not in force"
+            app.history.add("the next dictation")
+            assert len(app.history.entries()) == 100
+
+            # Autostart follows what is registered, not a fixed value; an entry
+            # that cannot be looked up is not taken for "none".
+            for entry[:], wanted in (([], False), ([OSError("access denied")], True)):
+                config.write_text("{", encoding="utf-8")
+                app = app_module.App()
+                assert app.cfg["autostart"] is wanted, (entry, app.cfg["autostart"])
+            assert app.cfg.reset() is True
+            assert json.loads(config.read_text(encoding="utf-8")) == DEFAULTS
+        finally:
+            app_module.Config, app_module.failed_takes_dir = real[:2]
+            autostart.sync, autostart.stored_command = real[2:]
 
 
 def _config_factory_reset():
@@ -443,8 +683,8 @@ def _history_normalizes_entries():
         # Appending still works on top of a filtered file.
         store.add("second")
         assert [e["text"] for e in store.entries()] == ["second", "kept"]
-        store.add("second")  # exact consecutive duplicate → ignored
-        assert len(store.entries()) == 2
+        store.add("second")  # the same words again: a transcript of its own (#534)
+        assert len(store.entries()) == 3
 
 
 def _history_latest_transcript():
@@ -742,10 +982,10 @@ def _history_inserts_a_retried_take_where_it_was_recorded():
     delivered twice, a stored time that is no number stops the walk instead
     of being jumped, and the default path (no timestamp) is untouched.
 
-    `strict` re-raises a failed write — the retry path relies on it before it
-    deletes a take's audio — while the default stays lenient, because a
-    dictation must never die on its history. And a hand-edited time too big
-    for a float (a 400-digit integer) neither raises nor redirects a retry."""
+    A failed write is re-raised, for the caller to say so (#534); `App._process`
+    catches it, because a dictation must never die on its history. And a
+    hand-edited time too big for a float (a 400-digit integer) neither raises
+    nor redirects a retry."""
     import json
 
     from listen_to_me import history as history_module
@@ -775,7 +1015,8 @@ def _history_inserts_a_retried_take_where_it_was_recorded():
         store.add("early", timestamp=10.0)
         assert [e["text"] for e in store.entries()] == ["late", "early", "odd"]
 
-        assert store.add("fresh") is True and store.add("fresh") is False and store.add("") is False
+        # Without a time of its own a transcript is a take of its own (#534).
+        assert store.add("fresh") is True and store.add("fresh") is True and store.add("") is False
 
         def _full_disk(path, data):
             raise OSError(28, "No space left on device")
@@ -783,17 +1024,17 @@ def _history_inserts_a_retried_take_where_it_was_recorded():
         real_write = history_module.atomic_write_json
         history_module.atomic_write_json = _full_disk
         try:
-            store.add("lenient")  # logged, never raised
-            try:
-                store.add("strict", timestamp=20.0, strict=True)
-            except OSError:
-                pass
-            else:
-                raise AssertionError("a strict add swallowed a failed write")
+            for unwritten in ({}, {"timestamp": 20.0}):
+                try:
+                    store.add("unwritten", **unwritten)
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError("add swallowed a failed write")
         finally:
             history_module.atomic_write_json = real_write
         texts = [e["text"] for e in store.entries()]
-        assert "lenient" not in texts and "strict" not in texts, texts
+        assert "unwritten" not in texts, texts
 
         store.path.write_text('[{"time": 1' + "0" * 400 + ', "text": "huge"}]', encoding="utf-8")
         assert store.add("after", timestamp=10.0) is True
@@ -832,6 +1073,248 @@ def _history_inserts_a_retried_take_where_it_was_recorded():
         finally:
             history_module.atomic_write_json = real_write
         assert [e["text"] for e in swap.entries()] == ["wednesday", "monday", "sunday"]
+
+
+class _StoringApp:
+    """The part of App that stores what a take said, with a real history and
+    a real store of kept recordings in `tmp`: `App._process`, "Transcribe
+    again" and "Copy last transcript" run on it as the app runs them, so a
+    check reads what really reached the disk — not what a stub noted."""
+
+    def __init__(self, tmp: Path):
+        import threading
+
+        from listen_to_me.app import STATE_IDLE
+        from listen_to_me.config import Config
+        from listen_to_me.failed_takes import FailedTakes
+        from listen_to_me.history import TranscriptHistory
+
+        self.cfg, self.state = Config(path=tmp / "config.json"), STATE_IDLE
+        self.history = TranscriptHistory(tmp / "history.json")
+        self.failed_takes = FailedTakes(tmp / "failed-takes")
+        self.transcriber = self.injector = self
+        self.says = ""  # what the model answers
+        self.clipboard: list[str] = []
+        self.copied: list[str] = []  # what "Copy last transcript" handed over
+        self.inserted: list[str] = []
+        self.no_speech = 0
+        self.messages: list[tuple[str, bool]] = []
+        self._withhold, self._withhold_lock = None, threading.Lock()
+
+    def __getattr__(self, name):
+        # Only what is not set here: App's own methods, borrowed unbound.
+        from listen_to_me.app import App
+
+        method = vars(App).get(name)
+        if not callable(method):
+            raise AttributeError(name)
+        return method.__get__(self)
+
+    def take(self, says: str, live=None, withhold=None) -> None:
+        """Dictate `says` for two seconds."""
+        from listen_to_me.audio import SAMPLE_RATE
+        from listen_to_me.choices import SOURCE_MIC
+
+        self.says = says
+        self._process([0.1] * (2 * SAMPLE_RATE), live, SOURCE_MIC, withhold)
+
+    def again(self, says: str, take: dict) -> None:
+        """"Transcribe again" on `take`, whose recording now reads `says`."""
+        self.says = says
+        self._process(None, None, take["source"], retry=take)
+
+    def rows(self) -> tuple[list[str], list[tuple[str, str]]]:
+        """The History page's rows, newest first: the transcripts, and the
+        (status, error) of every recording listed without one."""
+        from listen_to_me.failed_takes_text import join_recordings
+
+        joined, alone = join_recordings(self.history.entries(), self.failed_takes.entries())
+        return [e["text"] for e in joined], [(t["status"], t["error"]) for t in alone]
+
+    # The transcriber, the injector and the event queue _process talks to.
+    def ensure_loaded(self, notify=None, progress=None):
+        pass
+
+    def transcribe(self, audio, notify=None, progress=None):
+        return self.says
+
+    def copy_to_clipboard(self, text):
+        self.clipboard.append(text)
+        return True
+
+    def notify(self, message, force=False):
+        self.messages.append((message, force))
+
+    def post(self, kind, payload=None):
+        pass
+
+    def progress(self, *args, **kwargs):
+        pass
+
+    def _beep(self, cue):
+        pass
+
+    def _insert_transcript(self, text):
+        self.inserted.append(text)
+
+    def _copy_transcript(self, text):
+        self.copied.append(text)
+
+    def _notify_no_speech(self, audio, source="mic", verdict=None):
+        self.no_speech += 1
+
+
+def _same_words_twice_are_two_transcripts():
+    """Two takes that say the same words are both in the history (#534).
+
+    `add` used to drop a transcript equal to its neighbour. Every take has
+    its own kept recording, joined to its transcript by the take's time, so
+    the second of two equal dictations was listed as a recording whose
+    transcript is not in the history — missing from search and export, and
+    still there after the first one was deleted. The two other ways into the
+    history, a held-back transcript and one that looks like a recognition
+    error, store through the same call. The same take delivered twice is
+    still one entry: same words at the same time."""
+    import threading
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.take("Good morning.")
+        app.take("Good morning.")
+        assert app.inserted == ["Good morning."] * 2
+        assert app.rows() == (["Good morning."] * 2, []), app.rows()
+        newest = app.history.entries()[0]
+        assert app.history.add("Good morning.", timestamp=newest["time"]) is False
+        assert app.history.remove("Good morning.", newest["time"]) is True
+        assert app.failed_takes.remove(app.failed_takes.entries()[0]["id"]) is True
+        assert app.rows() == (["Good morning."], []), app.rows()
+        # A recording that could not be kept costs the second one nothing.
+        app.failed_takes.keep = lambda *args, **kwargs: None
+        app.take("Good morning.")
+        app.take("Good morning.")
+        del app.failed_takes.keep
+        assert app.rows() == (["Good morning."] * 3, []), app.rows()
+        app.inserted.clear()
+
+        held = threading.Event()
+        held.set()
+        app.history.clear()
+        app.failed_takes.clear()
+        for _ in range(2):
+            app.take("Good night.", withhold=held)
+        for _ in range(2):
+            app.take("word " * 200)  # a repetition loop: stored, never inserted
+        loop = ("word " * 200).strip()
+        assert app.rows() == ([loop] * 2 + ["Good night."] * 2, []), app.rows()
+        assert app.inserted == []
+        assert not [m for m, _ in app.messages if "failed" in m], app.messages
+
+
+@contextlib.contextmanager
+def _history_disk_full():
+    """No transcript reaches the disk; everything else is written as usual."""
+    from listen_to_me import history as history_module
+
+    def _full_disk(path, data):
+        raise OSError(28, "No space left on device")
+
+    real_write = history_module.atomic_write_json
+    history_module.atomic_write_json = _full_disk
+    try:
+        yield
+    finally:
+        history_module.atomic_write_json = real_write
+
+
+def _unwritten_transcript_is_not_reported_as_stored():
+    """A full disk or a locked history.json: the take is still inserted, and
+    nothing claims its transcript is in the history (#534).
+
+    The failed write was only logged, so the app said "it is in Settings →
+    History" about a transcript that is not, and "Copy last transcript"
+    handed over an older one with a "Copied" receipt."""
+    import threading
+
+    from listen_to_me.app import LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, notification_target
+    from listen_to_me.failed_takes_text import UNWRITTEN_KEPT_NOTE, UNWRITTEN_NOTE
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.take("An older dictation.")
+        held = threading.Event()
+        held.set()
+        with _history_disk_full():
+            app.take("Words the disk refused.")
+            assert app.inserted[-1] == "Words the disk refused.", app.inserted
+            app._copy_last_transcript()
+            assert app.copied == [], "an older transcript was copied as the last one"
+            assert app.messages[-1] == (LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, True)
+            app.take("Held back.", withhold=held)
+            message, force = app.messages[-1]
+            assert force and "could not be saved to the history" in message, message
+            assert notification_target(message) == ("log", ""), message
+            # A recognition error: its recording is kept, so the words are not
+            # called discarded — unless the recording could not be kept either.
+            app.take("word " * 200)
+            message, force = app.messages[-1]
+            assert force and "discarded" not in message, message
+            assert message.endswith(f"It {UNWRITTEN_KEPT_NOTE}"), message
+            assert notification_target(message) == ("page", "History"), message
+            app.failed_takes.keep = lambda *args, **kwargs: None
+            app.take("word " * 200)
+            del app.failed_takes.keep
+            message, force = app.messages[-1]
+            assert message.endswith(f"It was discarded — it {UNWRITTEN_NOTE}"), message
+            assert notification_target(message) == ("log", ""), message
+        app.take("Written again.")
+        app._copy_last_transcript()
+        assert app.copied == ["Written again."], app.copied
+
+
+def _transcribe_again_makes_the_last_transcript_copyable():
+    """"Transcribe again" on the newest take, whose transcript the history
+    did not take the first time, or on one recorded after it, ends "Copy last
+    transcript"'s refusal — and on an older take it does not (#534). Only fresh
+    takes used to set the flag, so the refusal outlived the transcript's
+    arrival in the history."""
+    from listen_to_me.app import LAST_TRANSCRIPT_UNWRITTEN_MESSAGE
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.take("An older dictation.")
+        with _history_disk_full():
+            app.take("Words the disk refused.")
+            newest, older = app.failed_takes.entries()
+            app.again("Refused again.", newest)
+        app.again("An older dictation, heard better.", older)
+        app._copy_last_transcript()
+        assert app.copied == [], "an older transcript was copied as the last one"
+        assert app.messages[-1] == (LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, True)
+        app.again("Words the disk took.", newest)
+        app._copy_last_transcript()
+        assert app.copied == ["Words the disk took."], app.messages[-1]
+        # A recognition error the retry stores is that take's transcript too.
+        with _history_disk_full():
+            app.take("Refused once more.")
+        app.again("word " * 200, app.failed_takes.entries()[0])
+        app._copy_last_transcript()
+        assert app.copied[-1] == ("word " * 200).strip(), app.messages[-1]
+        # A newer take, whose transcription failed first, gets its transcript:
+        # that is the last one now — whatever kept the older one out, a write
+        # that failed or a history that was off (no recording to retry).
+        for history_on in (True, False):
+            app.cfg["history_enabled"] = history_on
+            with _history_disk_full():
+                app.take("Never stored.")
+            app.cfg["history_enabled"] = True
+            newer = app.failed_takes.keep([0.1] * 16000, "mic", "the decoder failed")
+            app.again("An older one again.", older)
+            copied = len(app.copied)
+            app._copy_last_transcript()
+            assert len(app.copied) == copied, "an older transcript was copied as the last one"
+            app.again("The newest words.", newer)
+            app._copy_last_transcript()
+            assert app.copied[copied:] == ["The newest words."], app.messages[-1]
 
 
 def _failed_takes_stay_on_this_machine():
@@ -1338,7 +1821,8 @@ def _history_preview_cuts_long_transcripts():
 
 
 def _history_deletes_transcripts_by_age():
-    """`history_days` deletes transcripts older than the limit, and only those.
+    """`history_days` deletes transcripts older than the limit, and only
+    those; `prune` also holds the history to its number of entries.
 
     `prune` drops by the stored time; a time nobody can read is never a reason
     to delete (the file is hand-editable); 0 days keeps everything; `add`
@@ -1376,6 +1860,23 @@ def _history_deletes_transcripts_by_age():
         texts = [e["text"] for e in store.entries()]
         assert "retried" in texts, "the retried take must survive its own store"
         assert "undated" in texts
+
+        # A lowered number of transcripts applies at once, not with the next
+        # dictation (#534): the oldest go, beside the ones past the age limit.
+        capped = TranscriptHistory(Path(tmp) / "capped.json")
+        for age in (40, 3, 2, 1):
+            capped.add(f"{age} days ago", timestamp=now - age * day)
+        assert capped.prune(now) == 0
+        capped.max_entries = 3
+        assert capped.prune(now) == 1
+        assert [e["text"] for e in capped.entries()] == ["1 days ago", "2 days ago", "3 days ago"]
+        capped.max_age_days, capped.max_entries = 3, 2
+        capped.path.write_text(
+            capped.path.read_text(encoding="utf-8").replace("[", '[{"time": 1, "text": "old"},', 1),
+            encoding="utf-8",
+        )
+        assert capped.prune(now) == 2
+        assert [e["text"] for e in capped.entries()] == ["1 days ago", "2 days ago"]
 
         # An unreadable file is reported by _load and left alone.
         path.write_text("{not json", encoding="utf-8")
@@ -2025,6 +2526,88 @@ def _text_replacements():
     assert apply_replacements("", "a => b") == ""
     for junk in (None, "no separator here", "   ", "=>", "\n\n#\n"):
         assert apply_replacements("keep me", junk) == "keep me"
+
+
+def _rules_that_delete_everything_say_so():
+    """A replacement rule that deletes the whole transcript is reported like
+    a take without text, with the rules as the reason (#534): the take used
+    to end without a word, or to insert the lone "." the rule left behind.
+    What a rule writes for a word — an emoji, a full stop — is wanted output,
+    a rule that only restyles punctuation writes nothing. And the rules are
+    parsed once: the parser logs a warning per malformed line."""
+    from listen_to_me import app as app_module
+    from listen_to_me.app import (
+        apply_replacements,
+        notification_target,
+        parse_replacements,
+        preview_replacements,
+        replacements_left_nothing,
+    )
+    from listen_to_me.failed_takes_text import (
+        EMPTY_REPLACED,
+        REPLACED_NOTE,
+        RETRY_REPLACED,
+        STAYS_NOTE,
+        TRANSCRIPT_STAYS_NOTE,
+        row_status,
+        with_note,
+    )
+
+    for text, rules, nothing in (
+        ("Thank you...", "thank you =>\n... => …", True),
+        ("Danke - danke.", "danke =>\n- => –", True),
+        ("Thank you.", "thank you. =>", True),
+        ("Thank you.", "thank you =>", True),
+        ("Thank you — thank you!", "thank you =>\nsmiley => 🙂", True),
+        ("Thank you.", "thank => thanks\nthanks you =>", True),  # by way of a word
+        ("Smiley.", "smiley => 🙂", False),
+        ("Punkt", "punkt => .", False),
+        ("Thank you punkt", "thank you =>\npunkt => .", False),
+        ("Thank you, Anna.", "thank you =>", False),
+        ("...", "thank you =>", False),  # not the rules' doing
+        ("...", "... =>", True),
+    ):
+        result = apply_replacements(text, rules)
+        parsed = parse_replacements(rules)
+        assert replacements_left_nothing(text, result, parsed) is nothing, (text, rules, result)
+        assert preview_replacements(text, rules).startswith("Result: nothing") is nothing
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.cfg["replacements"] = "thank you =>\nsmiley => 🙂\nword =>"
+        parses: list[str] = []
+
+        def _count(spec, *args):
+            parses.append(spec)
+            return parse_replacements(spec, *args)
+
+        app_module.parse_replacements = _count
+        try:
+            preview_replacements("Thank you.", app.cfg["replacements"])
+            assert len(parses) == 1, "the preview parsed the rules twice"
+            for says in ("Thank you.", "word " * 200):  # the second is a repetition loop too
+                parses.clear()
+                app.take(says)
+                assert app.messages.pop() == (REPLACED_NOTE, False), says
+                assert len(parses) == 1, says
+        finally:
+            app_module.parse_replacements = parse_replacements
+        assert notification_target(REPLACED_NOTE) == ("page", "Engine")
+        assert app.inserted == [] and app.no_speech == 0
+        assert app.rows() == ([], [("empty", EMPTY_REPLACED)] * 2), app.rows()
+        # Not "No speech recognized": the reason under it says there was some.
+        row = row_status(app.failed_takes.entries()[0])
+        assert row == ("No text left", "hint", EMPTY_REPLACED), row
+        app.take("Smiley.")
+        assert app.inserted == ["🙂."] and app.rows()[0] == ["🙂."] and app.messages == []
+        # The retry goes through the same rules: the row stays, or — for a
+        # take that has a transcript — row and transcript stay as they are.
+        newest, *_, oldest = app.failed_takes.entries()
+        app.again("Thank you.", oldest)
+        assert app.messages[-1] == (with_note(RETRY_REPLACED, STAYS_NOTE), True)
+        app.again("Thank you.", newest)
+        assert app.messages[-1] == (with_note(RETRY_REPLACED, TRANSCRIPT_STAYS_NOTE), True)
+        assert app.rows() == (["🙂."], [("empty", EMPTY_REPLACED)] * 2), app.rows()
 
 
 def _replacement_rules_report_what_was_skipped():
@@ -2896,12 +3479,24 @@ def _failed_take_is_kept_and_retried():
         app = _App(tmp, cfg)
 
         # --- the recording is on disk before the model runs ----------------
+        # …and an open History page is told, or its "Transcribing…" row never
+        # appears: nothing else tells it before the take is over (#534).
         during: list[dict] = []
-        app.transcriber.seen = lambda: during.extend(app.failed_takes.entries())
+        posted: list[tuple] = []
+
+        def _mid_take():
+            during.extend(app.failed_takes.entries())
+            posted.extend(app.posts)
+
+        app.transcriber.seen = _mid_take
         app.transcriber.answer = "This text made it."
         before = time.time()
         app._process(audio, None, SOURCE_SYSTEM)
         app.transcriber.seen = None
+        assert posted == [("take_kept", None)], posted
+        changed = app._settings_window.changed
+        app._handle("take_kept", None)
+        assert app._settings_window.changed == changed + 1, "the History page was not re-rendered"
         assert [(t["status"], t["source"], t["error"]) for t in during] == [
             ("pending", SOURCE_SYSTEM, "")
         ], during
@@ -3180,15 +3775,27 @@ def _failed_take_is_kept_and_retried():
         assert app.messages[-1][0].startswith("Retry failed:")
         assert app.messages[-1][0].endswith(STAYS_NOTE)
 
-        # --- history off: the clipboard instead, or the take stays ----------
+        # --- history off: the clipboard instead, and the take stays (#534) ---
         cfg["history_enabled"] = False
         before = len(app.history.entries())
         take = app.failed_takes.keep(audio, SOURCE_MIC, "boom")
         app.transcriber.answer = "Words for the clipboard."
         retry(app, take["id"])
         assert app.injector.copied == ["Words for the clipboard."], app.injector.copied
-        assert len(app.history.entries()) == before and take["id"] not in kept(app)
-        assert "clipboard" in app.messages[-1][0], app.messages[-1]
+        assert len(app.history.entries()) == before
+        assert kept(app)[take["id"]]["status"] == "ok", "the only audio went with the retry"
+        assert kept(app)[take["id"]]["error"] == "", kept(app)[take["id"]]
+        assert app.messages[-1] == (
+            "Retry worked — the history is off, so the transcript is on the clipboard: "
+            "Words for the clipboard. " + STAYS_NOTE,
+            True,
+        ), app.messages[-1]
+        # One that has a transcript keeps that one as well, and is told so.
+        app.history.add("The words it had.", timestamp=take["time"])
+        retry(app, take["id"])
+        assert take["id"] in kept(app) and app.messages[-1][0].endswith(TRANSCRIPT_STAYS_NOTE)
+        assert app.history.remove("The words it had.", take["time"]) is True
+        app.injector.copied.clear()
         take = app.failed_takes.keep(audio, SOURCE_MIC, "boom")
         app.injector.clipboard_works = False
         retry(app, take["id"])
@@ -3987,13 +4594,174 @@ def _implausible_take_inserts_nothing():
         assistant_module.refine = real_refine
 
 
+def _echo_check_asks_the_engine_that_ran():
+    """The prompt-echo check goes by the engine that transcribed the take, not
+    by the configured main engine (#534): while the VRAM fallback runs, a
+    dictation of vocabulary words was dropped as an echo of a prompt Parakeet
+    never reads, and a real echo from a Whisper fallback was inserted. The
+    engine is the take's own, also for a retried recording and when a save
+    swaps `App.transcriber` while the take runs."""
+    import types
+
+    from listen_to_me import app as app_module
+    from listen_to_me.app import App
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.config import Config
+
+    words = "Kubernetes, Docker, Helm."
+
+    def take(cfg, backend, swapped_to=None, retry=None):
+        """What became of `words` said to an engine of the kind `backend`:
+        "inserted", "refused" — or the same of a retried recording."""
+        done: list[str] = []
+        stub = types.SimpleNamespace(cfg=cfg, post=lambda *a: None, progress=lambda *a: None)
+        stub.notify = lambda message, force=False: done.append("refused") if force else None
+        stub._beep = lambda cue: None
+        stub._insert_transcript = lambda text: done.append("inserted")
+
+        def transcribe(audio, notify=None, progress=None):
+            if swapped_to is not None:
+                stub.transcriber = types.SimpleNamespace(backend=swapped_to)
+            return words
+
+        stub.transcriber = types.SimpleNamespace(
+            backend=backend, ensure_loaded=lambda **kw: None, transcribe=transcribe
+        )
+        real = app_module.finish_retry, app_module.implausible_retry
+        app_module.finish_retry = lambda *a: done.append("inserted")
+        app_module.implausible_retry = lambda *a: done.append("refused")
+        try:
+            App._process(stub, [0.0] * (2 * SAMPLE_RATE), None, SOURCE_MIC, retry=retry)
+        finally:
+            app_module.finish_retry, app_module.implausible_retry = real
+        return done
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Config(path=Path(tmp) / "config.json")
+        cfg["initial_prompt"] = words
+        cfg["history_enabled"] = False
+        for retry in (None, {"id": "kept"}):
+            cfg["backend"] = "faster-whisper"
+            assert take(cfg, "parakeet", retry=retry) == ["inserted"], retry
+            assert take(cfg, "faster-whisper", "parakeet", retry=retry) == ["refused"], retry
+            cfg["backend"] = "parakeet"
+            assert take(cfg, "faster-whisper", retry=retry) == ["refused"], retry
+            assert take(cfg, "parakeet", "faster-whisper", retry=retry) == ["inserted"], retry
+
+
+def _take_keeps_its_engine_through_a_save():
+    """A take whose engine a save replaces while it runs (#534): it stays on
+    the one it started on while that has its model — transcription, the unload
+    before the second attempt, and the failure handed to the VRAM fallback.
+    Once the model is gone it moves to the new engine: the old one reads the
+    same live config and would load the new engine's model into itself."""
+    import types
+
+    from listen_to_me.app import App
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.config import Config
+
+    def run(cfg, *, swap_in, unload="unloaded", fails=True):
+        """One take on the engine "old", replaced by "new" in the step
+        `swap_in`; returns every call in order and what became of the text."""
+        calls: list[tuple] = []
+        stub = types.SimpleNamespace(cfg=cfg, post=lambda *a: None, progress=lambda *a: None)
+        stub.notify = lambda message, force=False: None
+        stub._beep = lambda cue: None
+        stub._insert_transcript = lambda text: calls.append(("inserted", text))
+
+        class _Engine:
+            backend, loaded = "faster-whisper", False
+
+            def __init__(self, name):
+                self.name = name
+
+            def step(self, what):
+                calls.append((self.name, what))
+                if self.name == "old" and what == swap_in:
+                    stub.transcriber = new
+
+            def ensure_loaded(self, notify=None, progress=None):
+                if not self.loaded:
+                    self.step("load")
+                    # As the real ones: what was loaded is the model of before
+                    # a save that came during the load.
+                    self.loaded = stub.transcriber is self
+
+            def transcribe(self, audio, notify=None, progress=None):
+                self.step("transcribe")
+                if fails:
+                    raise RuntimeError("a hiccup")
+                return f"from {self.name}"
+
+            def unload(self):
+                self.step("unload")
+                self.loaded = self.loaded and unload == "busy"
+                return unload
+
+        stub.transcriber, new = _Engine("old"), _Engine("new")
+        stub.engine_fallback = types.SimpleNamespace(
+            take_failed=lambda exc, transcriber: calls.append((transcriber.name, "blamed"))
+        )
+        App._process(stub, [0.0] * (2 * SAMPLE_RATE), None, SOURCE_MIC)
+        return calls
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Config(path=Path(tmp) / "config.json")
+        cfg["history_enabled"], cfg["transcription_auto_retry"] = False, True
+        # Between two failing attempts, the model still held: the old one.
+        assert run(cfg, swap_in="transcribe", unload="busy") == [
+            ("old", "load"), ("old", "transcribe"), ("old", "unload"),
+            ("old", "transcribe"), ("old", "blamed"),
+        ]
+        # The same with the model unloaded: the second attempt is the new one's.
+        assert run(cfg, swap_in="transcribe") == [
+            ("old", "load"), ("old", "transcribe"), ("old", "unload"),
+            ("new", "load"), ("new", "transcribe"), ("new", "blamed"),
+        ]
+        # During the first load, which took the model of before the save.
+        assert run(cfg, swap_in="load", fails=False) == [
+            ("old", "load"), ("new", "load"), ("new", "transcribe"), ("inserted", "from new"),
+        ]
+
+
 def _assistant_failure_is_actionable():
     """A failing assistant interrupts a real dictation, so its notification has
     to say what to do — not print the `requests` transport chain. The app's own
-    wording and an HTTP status survive untouched, and every message says the
-    transcript was still inserted."""
+    wording and an HTTP status survive untouched, and every message says that
+    the take goes on with the raw transcript — not where that ends up: a
+    system-audio take may only go to the clipboard, a held-back or retried one
+    only to the history, and the replacement rules may delete it (#534)."""
+    import threading
+
+    from listen_to_me.audio import SAMPLE_RATE
+    from listen_to_me.choices import SOURCE_SYSTEM
+    from listen_to_me.failed_takes_text import REPLACED_NOTE, RETRY_DONE
     from listen_to_me.app import assistant_failure_message
     from listen_to_me.assistant import AssistantError
+
+    failed = "Assistant failed: no model name is set (Settings → Assistant). "
+    failed += "Continuing with the raw transcript."
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.cfg["assistant"].update(enabled=True, model="")
+        app.cfg["assistant"]["system_audio"].update(enabled=True, model="")
+        held = threading.Event()
+        held.set()
+        app.take("Good morning.", withhold=held)
+        app.again("Good night.", app.failed_takes.entries()[0])
+        app.cfg["system_audio"]["insert_at_cursor"] = False
+        app.says = "The minutes."
+        app._process([0.1] * (2 * SAMPLE_RATE), None, SOURCE_SYSTEM)
+        app.cfg["replacements"] = "words =>"
+        app.take("Words.")
+        assert app.inserted == [] and app.clipboard == ["The minutes."], app.inserted
+        said = [message for message, _force in app.messages]
+        assert said[::2] == [failed] * 4, said
+        assert "not inserted, as requested" in said[1] and said[3] == RETRY_DONE, said
+        assert said[5].startswith("Copied to the clipboard") and said[7] == REPLACED_NOTE, said
 
     try:
         import requests
@@ -4020,11 +4788,11 @@ def _assistant_failure_is_actionable():
     assert "raw transcript" in message
 
     # An exception with no message at all still produces a usable sentence
-    # rather than "Assistant failed:  Inserting…", and a passed-through reason
+    # rather than "Assistant failed:  Continuing…", and a passed-through reason
     # is punctuated so it does not run into the sentence that follows it.
     message = assistant_failure_message(RuntimeError())
     assert message.count("  ") == 0
-    assert "RuntimeError. Inserting" in message
+    assert "RuntimeError. Continuing" in message
     assert assistant_failure_message(AssistantError("no model name is set")).count("..") == 0
 
 
@@ -4071,6 +4839,917 @@ def _missing_microphone_falls_back():
         assert resolve_input_device(3) == (3, None)
     finally:
         audio_mod.list_input_devices = original
+
+
+def _pluggable_sounddevice(*plugged):
+    """A `sounddevice` whose device list is as old as its last `_initialize`,
+    like the real one: `plugged` (a list to edit) is what the machine has,
+    `query_devices` answers with what was there then, and opening a device that
+    is gone by now fails. Terminating it under an open stream, which kills the
+    stream in the real one, fails the check. Input devices only. What follows a
+    "#" is not in the name PortAudio reports: it tells equal devices apart, and
+    "#jack" puts one under the second host API. The system default is the device
+    named `preferred`, else the first one. `positional` opens the way MME does —
+    whatever has that place now, the default being the place it had at the last
+    `_initialize`. `streams` holds every stream opened, with the `device` it got
+    and the `name` of what it really records."""
+    import types
+
+    fake = types.ModuleType("sounddevice")
+    fake.plugged, fake.streams, fake.scans = list(plugged), [], 0
+    fake._initialized, fake.positional, fake.preferred = 0, False, ""
+
+    class PortAudioError(Exception):
+        pass
+
+    def default_input():
+        return fake.plugged.index(fake.preferred) if fake.preferred in fake.plugged else 0
+
+    def _initialize():
+        fake._initialized += 1
+        fake.scans += 1
+        fake.listed, fake.default_input = list(fake.plugged), default_input()
+
+    def _terminate():
+        assert all(stream.closed for stream in fake.streams), "re-scan under an open stream"
+        fake._initialized -= 1
+
+    def query_devices():
+        if not fake._initialized:
+            raise PortAudioError("PortAudio not initialized")
+        return [
+            {"name": name.partition("#")[0], "hostapi": int(name.endswith("#jack")),
+             "max_input_channels": 2, "max_output_channels": 0, "default_samplerate": 48000.0}
+            for name in fake.listed
+        ]
+
+    class InputStream:
+        def __init__(self, device=None, **_kwargs):
+            place, listed = device, fake.plugged if fake.positional else fake.listed
+            if device is None:
+                place = fake.default_input if fake.positional else default_input()
+                listed = fake.plugged
+            name = listed[place] if place < len(listed) else None
+            if name not in fake.plugged:
+                raise OSError("Error opening InputStream")
+            self.device, self.name, self.closed = device, name, False
+            fake.streams.append(self)
+
+        def start(self):
+            pass
+
+        stop = start
+
+        def close(self):
+            self.closed = True
+
+    fake.PortAudioError, fake.CallbackStop = PortAudioError, RuntimeError
+    fake.InputStream = InputStream
+    fake.query_devices, fake._initialize, fake._terminate = query_devices, _initialize, _terminate
+    apis = [{"name": "ALSA"}, {"name": "JACK"}]
+    fake.query_hostapis = lambda index=None: apis if index is None else apis[index]
+    fake.default = types.SimpleNamespace(hostapi=0)
+    fake.get_portaudio_version = lambda: (190700, "PortAudio V19.7.0-devel")
+    fake._libname, fake._lib = "libportaudio.so.2", types.SimpleNamespace()
+    _initialize()
+    return fake
+
+
+@contextlib.contextmanager
+def _pluggable_devices(*plugged):
+    """Run on a :func:`_pluggable_sounddevice`, with no stream of an earlier
+    check still counted as open, no device remembered as missing, and nothing
+    to say cheaply what changed (`winmm`), as outside Windows."""
+    from listen_to_me import choices, device_picks, device_scan, winmm
+
+    def put(streams, scanned, noted, missing, known, probe):
+        device_scan._streams[:] = streams
+        device_scan._scanned_inputs, device_scan._scan_noted = scanned, noted
+        device_picks._missing, choices._known_input_devices = missing, known
+        winmm.recording_devices = probe
+
+    before = (list(device_scan._streams), device_scan._scanned_inputs, device_scan._scan_noted,
+              device_picks._missing, choices._known_input_devices, winmm.recording_devices)
+    put([], None, False, {}, {}, lambda: None)
+    try:
+        with _as_sounddevice(_pluggable_sounddevice(*plugged), "linux") as fake:
+            yield fake
+    finally:
+        put(*before)
+
+
+def _take_app(folder: Path, **config):
+    """An App as far as starting a take goes: `take()` runs one from start to
+    end and returns the stream it was recorded from as `(device, name)`, None
+    without one, and what the user was told. `config` goes into its config; an
+    existing file in `folder` is loaded, which is a restart."""
+    from listen_to_me.app import App
+    from listen_to_me.audio import Recorder
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.config import Config
+
+    class _App:
+        # Borrowed unbound: a real App needs a tray, a transcriber, an injector.
+        _start_recording = App._start_recording
+        _rescan_devices = App._rescan_devices
+        _refill_device_lists = App._refill_device_lists
+        _set_input_device = App._set_input_device
+
+        def __init__(self):
+            self.cfg = Config(path=folder / "config.json")
+            self.cfg["overlay"]["enabled"] = self.cfg["overlay"]["live_preview"] = False
+            self.cfg["system_audio"].update(config.pop("system_audio", {}))
+            self.cfg.data.update(config)
+            self.recorder, self.state, self._recording_id = Recorder(), "idle", 0
+            self._device_fallback_notified: dict = {}
+            self._output_not_found = None
+            self._settings_window = self._wizard = None
+            self.notes: list[str] = []
+
+        def notify(self, message, **_kwargs):
+            self.notes.append(message)
+
+        def take(self, source=SOURCE_MIC):
+            self.notes.clear()
+            self._start_recording(source)
+            stream, self.recorder._stream = self.recorder._stream, None
+            self.state = "idle"
+            if stream is not None:
+                stream.close()
+            return stream and (stream.device, stream.name), list(self.notes)
+
+        post = _beep = lambda self, *_args, **_kwargs: None
+        _warm_up_model = lambda self: None
+
+        def _set_state(self, state):
+            self.state = state
+
+    return _App()
+
+
+@contextlib.contextmanager
+def _win32(**dlls):
+    """As on Windows, with stand-ins for its DLLs, by name."""
+    import ctypes
+
+    missing = object()
+    fakes = {"WinDLL": lambda name, **_kwargs: dlls[name], "get_last_error": lambda: 5}
+    platform = sys.platform
+    before = {name: getattr(ctypes, name, missing) for name in fakes}
+    try:
+        for name, fake in fakes.items():
+            setattr(ctypes, name, fake)
+        sys.platform = "win32"
+        yield
+    finally:
+        sys.platform = platform
+        for name, real in before.items():
+            if real is missing:
+                delattr(ctypes, name)
+            else:
+                setattr(ctypes, name, real)
+
+
+@contextlib.contextmanager
+def _quiet(*modules):
+    """Without the log lines of a failure a check provokes on purpose."""
+    import logging
+
+    logs = [logging.getLogger(f"listen_to_me.{module}") for module in modules]
+    levels = [log.level for log in logs]
+    for log in logs:
+        log.setLevel(logging.CRITICAL)
+    try:
+        yield
+    finally:
+        for log, level in zip(logs, levels):
+            log.setLevel(level)
+
+
+def _device_list_is_rescanned_only_while_nothing_is_open():
+    """PortAudio lists the devices once, when it is initialized, so a re-scan
+    has to terminate and initialize it again (B2) — which kills whatever stream
+    this process has open. The guard sits in `device_scan`, where everything
+    that talks to PortAudio says so, and says when nothing was re-scanned."""
+    from listen_to_me import audio, device_scan, failed_takes_wav
+    from listen_to_me.playback import Player
+
+    with _pluggable_devices("Mic", "Headset") as fake:
+        fake.plugged[:] = ["Webcam#jack", "Mic"]
+        assert audio.list_input_devices() == [(0, "Mic"), (1, "Headset")]  # the old list
+        before, after = device_scan.rescan()
+        assert before == [(0, "Mic", "ALSA"), (1, "Headset", "ALSA")], before
+        assert after == [(0, "Webcam", "JACK"), (1, "Mic", "ALSA")], after
+        # An initialize from zero, however often it was initialized before.
+        fake._initialize()
+        fake.plugged.append("Headset")
+        device_scan.rescan()
+        assert fake._initialized == 1 and audio.list_input_devices()[-1] == (2, "Headset")
+
+        # Not under a take; `_terminate` above fails the check if it happens.
+        recorder = audio.Recorder()
+        recorder.start(device=1)
+        scans = fake.scans
+        assert device_scan.rescan() is None and fake.scans == scans
+        fake.streams[-1].close()
+        assert device_scan.rescan() is not None
+
+        # Nor while a kept recording is played.
+        fake.RawOutputStream = lambda **kwargs: fake.InputStream()
+        query = fake.query_devices
+        fake.query_devices = lambda device=None, kind=None: (
+            {"default_samplerate": 16000.0} if kind else query()
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = failed_takes_wav.write_temp(Path(tmp), "take", b"\x00\x00" * 1600)
+            player = Player(post=lambda *_args: None, notify=lambda *_args, **_kwargs: None)
+
+            def play():
+                opened = len(fake.streams)
+                player._current = 1
+                player._open(1, path)
+                assert len(fake.streams) == opened + 1, "the recording was not played"
+
+            play()
+            assert device_scan.rescan() is None
+            player.stop()
+            assert device_scan.rescan() is not None
+
+            # Nor while another thread asks PortAudio something or is opening a
+            # stream that nobody holds yet.
+            refused: list[bool] = []
+            asking: list = []
+
+            def ask(*args, **kwargs):
+                if not asking:
+                    asking.append(1)  # the re-scan asks as well
+                    refused.append(device_scan.rescan() is None)
+                    asking.clear()
+                return asked(*args, **kwargs)
+
+            asked, fake.query_devices = fake.query_devices, ask
+            for use in (audio.list_input_devices, audio.list_output_devices,
+                        audio.input_device_profiles, device_scan.list_inputs, play):
+                refused.clear()
+                use()
+                assert refused and all(refused), use
+                player.stop()
+            fake.query_devices = asked
+            asked, fake.InputStream = fake.InputStream, ask
+            refused.clear()
+            audio.Recorder().start(device=1)
+            assert refused == [True], refused
+            fake.streams[-1].close()
+            fake.InputStream = asked
+
+        # A PortAudio that does not come back lists nothing; the next one heals.
+        initialize, fake._initialize = fake._initialize, lambda: (_ for _ in ()).throw(OSError())
+        with _quiet("device_scan"):
+            assert device_scan.rescan().after == []
+        fake._initialize = initialize
+        device_scan.rescan()
+        assert [name for _index, name in audio.list_input_devices()] == ["Webcam", "Mic", "Headset"]
+
+
+def _unplugged_microphone_is_noticed_by_the_take():
+    """The microphone picked in Settings is unplugged while the app runs (B2):
+    PortAudio still lists it, so only opening it fails — and every take then
+    did. The app re-scans, records with the system default and says so once, as
+    the guide promises; it uses the microphone again as soon as it is back, and
+    it does not re-scan for a take that opens."""
+    from listen_to_me import device_picks
+    from listen_to_me.choices import SOURCE_SYSTEM, microphone_in_use
+    from listen_to_me.config import Config
+
+    with tempfile.TemporaryDirectory() as tmp, _quiet("app", "system_audio"), _pluggable_devices(
+        "Laptop", "Headset", "Webcam"
+    ) as fake:
+        app = _take_app(Path(tmp), input_device=1)
+        # A config from before names were stored has one from now on, and which
+        # one is said once: another device may have had the index already.
+        stream, notes = app.take()
+        assert stream == (1, "Headset") and len(notes) == 1, (stream, notes)
+        assert "microphone" in notes[0] and "“Headset”" in notes[0], notes
+        assert Config(path=app.cfg.path)["input_device_name"] == "Headset"
+        assert app.take() == ((1, "Headset"), [])
+        assert fake.scans == 1, "a take that opens must not re-scan"
+
+        fake.plugged.remove("Headset")
+        failed_id = app._recording_id + 1
+        stream, notes = app.take()
+        assert stream == (None, "Laptop"), (stream, notes)
+        assert len(notes) == 1 and "system default" in notes[0] and "“Headset”" in notes[0], notes
+        # A late event of the stream that failed must not end this take.
+        assert app._recording_id > failed_id
+        # The webcam has the headset's index now and is not the microphone
+        # that was picked: not on the next take, not in any list.
+        assert app.take() == ((None, "Laptop"), [])
+        assert microphone_in_use(app.cfg) == "System default" and app.cfg["input_device"] == 1
+
+        # Back at another index: the next take uses it, and stores that.
+        fake.plugged[:] = ["Dock", "Laptop", "Webcam", "Headset"]
+        assert app.take() == ((3, "Headset"), [])
+        assert Config(path=app.cfg.path)["input_device"] == 3
+        assert microphone_in_use(app.cfg) == "Headset"
+        scans = fake.scans
+        assert app.take() == ((3, "Headset"), []) and fake.scans == scans
+        # Gone again is said again, also when no take ran while it was back.
+        fake.plugged.remove("Headset")
+        assert len(app.take()[1]) == 1
+        fake.plugged.append("Headset")
+        device_picks.rescan(app.cfg)
+        fake.plugged.remove("Headset")
+        assert len(app.take()[1]) == 1
+        # Picking the device that has its index from the tray means that device.
+        fake.plugged[:] = ["Laptop", "Dock", "Webcam", "Line-In"]
+        assert app.take() == ((None, "Laptop"), [])
+        app._set_input_device(3)
+        assert app.cfg["input_device"] == 3 and "Line-In" in app.notes[-1], app.notes
+        assert app.take() == ((3, "Line-In"), [])
+
+        # What the computer plays: a loopback device that appeared after the
+        # start is found instead of refusing until a restart.
+        refused, notes = app.take(SOURCE_SYSTEM)
+        assert refused is None and "nothing was recorded" in notes[0], notes
+        fake.plugged.insert(0, "Monitor of Speakers")
+        assert app.take(SOURCE_SYSTEM) == ((0, "Monitor of Speakers"), [])
+        assert app.cfg["input_device"] == 4  # moved along with its device
+
+        # Nothing left to open: the error is said, once.
+        fake.plugged.clear()
+        stream, notes = app.take()
+        assert stream is None and len(notes) == 1, notes
+        assert "Could not start recording" in notes[0], notes
+
+
+def _take_makes_room_for_a_rescan():
+    """A re-scan a take needs is not ruled out by a kept recording being played
+    (B2) — the take would stop that anyway — and the lists on screen, which
+    hold the indices of the old one, are refilled. So they are when a take
+    stores the name of a pick from an old config, or closing the window would
+    ask about unsaved changes."""
+    import types
+
+    from listen_to_me import device_scan
+
+    with tempfile.TemporaryDirectory() as tmp, _quiet("app"), _pluggable_devices(
+        "Laptop", "Headset"
+    ) as fake:
+        app = _take_app(Path(tmp), input_device=1)
+        refilled: list = []
+        app._settings_window = types.SimpleNamespace(devices_rescanned=refilled.append)
+        app._wizard = types.SimpleNamespace(devices_rescanned=refilled.append)
+        assert app.take()[0] == (1, "Headset") and len(refilled) == 2, refilled
+        assert app.take() == ((1, "Headset"), []) and len(refilled) == 2, refilled
+        refilled.clear()
+        playing = fake.InputStream()
+        device_scan.hold(playing)
+        app.player = types.SimpleNamespace(stop=playing.close)
+        fake.plugged.remove("Headset")
+        stream, notes = app.take()
+        assert stream == (None, "Laptop") and "system default" in notes[0], (stream, notes)
+        assert [[device.name for device in scan.after] for scan in refilled] == [["Laptop"]] * 2
+
+
+def _pick_is_a_device_not_an_index():
+    """What a stored index stands for once devices come and go (B2, B27): the
+    device that was picked, or none — never the one that has its place."""
+    from listen_to_me import device_picks
+    from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
+    from listen_to_me.config import Config
+
+    laptop = (None, "Laptop")
+
+    def check(plugged, takes, source=SOURCE_MIC, **config):
+        """One take per list in `takes`, on what is plugged in by then."""
+        with tempfile.TemporaryDirectory() as tmp, _pluggable_devices(*plugged) as fake:
+            app = _take_app(Path(tmp), **config)
+            for now, expected, notes in takes:
+                fake.plugged[:] = now
+                stream, said = app.take(source)
+                assert (stream, len(said)) == (expected, notes), (now, stream, said)
+            return app.cfg.data, said
+
+    with _quiet("app", "system_audio"):
+        # Not there at the start and known by its index alone: what is plugged
+        # in at that index later is another device. Its name finds it.
+        speakers = ["Laptop", "Speakers"]
+        check(speakers, [(speakers, laptop, 1), ([*speakers, "Webcam"], laptop, 0)],
+              input_device=2)
+        check(speakers, [(speakers, laptop, 1), ([*speakers, "Webcam"], laptop, 0),
+                         ([*speakers, "Webcam", "Headset"], (3, "Headset"), 0)],
+              input_device=2, input_device_name="Headset")
+        check(["Laptop", "Webcam"], [(["Laptop", "Webcam"], laptop, 1)],
+              input_device=1, input_device_name="Headset")
+
+        # Two of one name, the picked one unplugged: nothing says which of them
+        # is left, so it is not used, and the pick is right again afterwards.
+        both, left = ["Laptop", "USB#a", "USB#b"], ["Laptop", "USB#b"]
+        check(both, [(both, (1, "USB#a"), 1), (left, laptop, 1), (both, (1, "USB#a"), 0)],
+              input_device=1)
+
+        # The same device under two host APIs comes back under its own, and
+        # under the other one when only that is left.
+        twice = ["Laptop", "Headset", "Laptop#jack", "Headset#jack"]
+        check(twice, [(twice, (3, "Headset#jack"), 1), (["Laptop", "Laptop#jack"], laptop, 1),
+                      (twice, (3, "Headset#jack"), 0), (twice[:3], (1, "Headset"), 0)],
+              input_device=3)
+
+        # System audio: another output's monitor is not the one that was
+        # picked, also for a config that never knew its name.
+        monitors = ["Laptop", "Monitor of Speakers", "Monitor of HDMI"]
+        for name in ("Monitor of HDMI", ""):
+            check(monitors, [(monitors[:2], (1, "Monitor of Speakers"), 1),
+                             (monitors[:2], (1, "Monitor of Speakers"), 0),
+                             (monitors, (2, "Monitor of HDMI"), 0)],
+                  SOURCE_SYSTEM, system_audio={"device": 2, "device_name": name})
+        # A mixer picked by hand is recorded from, whatever its name says, but
+        # not its twin: that may be a microphone in the room (ADR-0009). Until
+        # it is picked again, also after a restart.
+        both, left = ["Laptop", "Mixer#line", "Mixer#room"], ["Laptop", "Mixer#room"]
+        saved, said = check(
+            both, [(both, (1, "Mixer#line"), 0), (left, None, 1), (left, None, 1)],
+            SOURCE_SYSTEM, system_audio={"device": 1, "device_name": "Mixer"},
+        )
+        assert "pick it again" in said[0], said
+        assert saved["system_audio"]["device_name"] == "", saved["system_audio"]
+        check(left, [(left, None, 1)], SOURCE_SYSTEM, system_audio=dict(saved["system_audio"]))
+        check(left, [(left, (1, "Mixer#room"), 0)], SOURCE_SYSTEM,
+              system_audio={"device": 1, "device_name": "Mixer"})
+        # Nor is one of two taken for the pick when neither has its index:
+        # both still there, or gone before anything was re-scanned — one, or
+        # both and only one of them back.
+        shifted = ["Dock", *both]
+        for now in (shifted, ["Dock", *left], left, ["Dock", "Laptop"]):
+            check(shifted, [(now, None, 1), (["Dock", *left], None, 1)], SOURCE_SYSTEM,
+                  system_audio={"device": 1, "device_name": "Mixer"})
+
+    # A name is given only to what may be used without being picked again.
+    with tempfile.TemporaryDirectory() as tmp, _pluggable_devices("Laptop", "Mixer") as fake:
+        cfg = Config(path=Path(tmp) / "config.json")
+        cfg["input_device"], cfg["system_audio"]["device"] = 0, 1
+        fake.plugged.insert(0, "Dock")
+        device_picks.rescan(cfg)
+        assert (cfg["input_device"], cfg["input_device_name"]) == (1, "Laptop")
+        section = cfg["system_audio"]
+        assert (section["device"], section["device_name"]) == (2, ""), section
+
+        # Equal names count within a host API: another one that lists the name
+        # twice makes no twins of a device its own lists once — until only the
+        # other one is left to go by.
+        fake.plugged[:] = ["Laptop", "Mixer", "Mixer#jack", "Mixer#jack"]
+        device_picks.rescan(cfg)
+        section.update(device=1, device_name="Mixer")
+        fake.plugged.insert(0, "Dock")
+        device_picks.rescan(cfg)
+        assert (section["device"], section["device_name"]) == (2, "Mixer"), section
+        fake.plugged.remove("Mixer")
+        device_picks.rescan(cfg)
+        assert (section["device"], section["device_name"]) == (2, ""), section
+
+
+def _windows_device_change_is_noticed_before_the_take():
+    """MME opens a device by its place in the list, so after an unplugged
+    headset the stream opens on its neighbour without an error (B2) — also with
+    "System default", which is the place the default had. Before a take the app
+    asks Windows itself what is connected, and re-scans when that changed;
+    where it did not, a missing microphone costs one scan, not one per take. An
+    answer that cannot be had never costs the take."""
+    from listen_to_me import device_scan, winmm
+    from listen_to_me.choices import SOURCE_SYSTEM
+
+    with tempfile.TemporaryDirectory() as tmp, _quiet("app"), _pluggable_devices(
+        "Laptop", "Headset", "Webcam"
+    ) as fake:
+        fake.positional = True
+        winmm.recording_devices = lambda: tuple(fake.plugged)
+        app = _take_app(Path(tmp), input_device=1, input_device_name="Headset")
+        assert app.take() == ((1, "Headset"), []) and fake.scans == 1
+        fake.plugged.remove("Headset")
+        stream, notes = app.take()
+        assert stream == (None, "Laptop") and len(notes) == 1, (stream, notes)
+        assert app.take() == ((None, "Laptop"), []) and fake.scans == 2, fake.scans
+        fake.plugged.insert(0, "Headset")
+        assert app.take() == ((0, "Headset"), []) and fake.scans == 3, fake.scans
+        # The device chosen for "Automatic" is opened by its place as well.
+        fake.plugged[:] = ["Room", "Stereo Mix"]
+        assert app.take(SOURCE_SYSTEM) == ((1, "Stereo Mix"), [])
+        fake.plugged[:] = ["Stereo Mix", "Room"]
+        assert app.take(SOURCE_SYSTEM) == ((0, "Stereo Mix"), [])
+        # Not known any more: as elsewhere, by the failed or missing device.
+        winmm.recording_devices = lambda: None
+        assert app.take()[0] == (None, "Stereo Mix")
+        fake.plugged.append("Headset")
+        assert app.take() == ((2, "Headset"), [])
+
+        # "System default": the new one, and the old one again once it is back.
+        winmm.recording_devices = lambda: tuple(fake.plugged)
+        fake.plugged[:], fake.preferred = ["Laptop", "Headset", "Webcam"], "Headset"
+        device_scan.rescan()
+        default = _take_app(Path(tmp) / "default")
+        assert default.take() == ((None, "Headset"), [])
+        fake.plugged.remove("Headset")
+        assert default.take() == ((None, "Laptop"), [])
+        fake.plugged.append("Headset")
+        assert default.take() == ((None, "Headset"), [])
+
+        # The old list is known to be wrong and cannot be read again: no take
+        # by it, whatever is picked.
+        assert app.take() == ((2, "Headset"), [])
+        playing = fake.InputStream()
+        device_scan.hold(playing)
+        fake.plugged.remove("Laptop")
+        for host in (app, default):
+            stream, notes = host.take()
+            assert stream is None and len(notes) == 1, (stream, notes)
+            assert "nothing was recorded" in notes[0] and "again" in notes[0], notes
+        playing.close()
+        assert app.take() == ((1, "Headset"), [])
+
+        # Missing from the start is one disappearance, whatever is plugged in
+        # next: said once.
+        fake.plugged.remove("Headset")
+        device_scan.rescan()
+        late = _take_app(Path(tmp) / "late", input_device=1, input_device_name="Headset")
+        assert len(late.take()[1]) == 1
+        fake.plugged.append("Dock")
+        assert late.take() == ((None, "Webcam"), [])
+
+        # Known by its index alone, which another device had at the start: that
+        # one is named, once — here by the re-scan of the other hotkey's take.
+        old = _take_app(Path(tmp) / "old", input_device=0)
+        fake.plugged.insert(0, "Headset")
+        assert "“Webcam”" in old.take(SOURCE_SYSTEM)[1][0], old.notes
+        assert old.take() == ((1, "Webcam"), [])
+
+
+def _microphone_tests_go_by_the_devices_of_now():
+    """A microphone test and the transcription test, in Settings and the setup
+    wizard, record from what is plugged in now (B2). On Windows the old list
+    opens the neighbour of an unplugged microphone, and the test said that the
+    microphone works. Re-scanned first where Windows reports a change, for
+    "System default" too, and refused where that is ruled out."""
+    from types import SimpleNamespace
+
+    from listen_to_me import device_scan, settings_ui, winmm
+    from listen_to_me.choices import SYSTEM_DEFAULT_DEVICE
+    from listen_to_me.onboarding import OnboardingWizard
+
+    app = _ensure_qapp()
+    everything = ["Laptop", "Headset", "Webcam"]
+    with tempfile.TemporaryDirectory() as tmp, _pluggable_devices(*everything) as fake:
+        winmm.recording_devices = lambda: tuple(fake.plugged)
+        stub = _StubApp(Path(tmp))
+        stub.cfg.data.update(input_device=1, input_device_name="Headset")
+        window = settings_ui.SettingsWindow(stub)
+        wizard = OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        tested: list = []
+        window._diag = SimpleNamespace(
+            transcription_test=lambda _snapshot, device, **_kwargs: tested.append(device)
+        )
+
+        class _Now:
+            def __init__(self, target, **_kwargs):
+                self.start = target
+
+        def transcription():
+            """What the transcription test says instead of recording."""
+            ran = len(tested)
+            window._test_transcription()
+            return None if len(tested) > ran else window.diag_status.text()
+
+        real, settings_ui.threading = settings_ui.threading, SimpleNamespace(
+            Thread=_Now, Event=settings_ui.threading.Event
+        )
+        try:
+            wizard.engine_page._probe_thread.join(5)
+            window._show_page("Audio")
+            tests = (
+                (window.input_combo, window._mic_test_refusal),
+                (window.input_combo, transcription),
+                (wizard.input_combo, wizard._mic_test_refusal),
+            )
+            for combo, refusal in tests:
+                fake.plugged[:] = everything
+                assert refusal() is None and combo.currentText() == "1: Headset", refusal
+                scans = fake.scans
+                assert refusal() is None and fake.scans == scans, "nothing had changed"
+                fake.plugged.remove("Headset")
+                assert "not available" in refusal(), refusal
+                fake.plugged.append("Headset")
+                assert refusal() is None and combo.currentText() == "2: Headset", refusal
+
+                combo.setCurrentText(SYSTEM_DEFAULT_DEVICE)
+                fake.plugged.remove("Laptop")
+                stream = fake.InputStream()
+                device_scan.hold(stream)
+                scans = fake.scans
+                assert "still in use" in refusal() and fake.scans == scans, refusal
+                stream.close()
+                assert refusal() is None and fake.scans == scans + 1, refusal
+                combo.setCurrentText("1: Headset")
+            assert tested == [1, 1, 2, None], tested
+        finally:
+            settings_ui.threading = real
+            wizard.mic_test.cancel()
+            _delete_now(app, wizard)
+            _delete_now(app, window)
+
+
+def _windows_recording_devices_are_read():
+    """`winmm`, on a stand-in for the DLL: the names in Windows' order, cut at
+    31 characters as MME reports them, and None — logged once — where they
+    cannot be read. The real one runs in the release build's self-test."""
+    import ctypes
+    import logging
+
+    from listen_to_me import winmm
+
+    class _Function:
+        def __init__(self, call):
+            self.call = call
+
+        def __call__(self, *args):
+            return self.call(*args)
+
+    names = ["Microphone (Realtek High Defini", "Mikrofon (Größe) ", "gone"]
+
+    def details(number, pointer, size):
+        assert size == ctypes.sizeof(winmm._WaveInCaps) == 80
+        if number == 2:
+            return 2  # MMSYSERR_BADDEVICEID
+        raw = names[number].encode("utf-16-le")
+        ctypes.memmove(ctypes.addressof(pointer._obj) + 8, raw, len(raw))
+        return 0
+
+    class _WinMM:
+        waveInGetNumDevs = _Function(lambda: 3)
+        waveInGetDevCapsW = _Function(details)
+
+    assert winmm._ask(_WinMM) == (*names[:2], "")
+
+    warnings: list = []
+    handler = logging.Handler()
+    handler.emit = warnings.append
+    platform, logged = sys.platform, winmm._failure_logged
+    winmm.log.addHandler(handler)
+    winmm.log.propagate, winmm._failure_logged = False, False
+    ask, winmm._ask = winmm._ask, lambda _dll: (_ for _ in ()).throw(OSError("no winmm"))
+    try:
+        sys.platform = "linux"
+        assert winmm.recording_devices() is None and not warnings
+        sys.platform = "win32"
+        assert winmm.recording_devices() is None and winmm.recording_devices() is None
+        assert len(warnings) == 1, warnings
+    finally:
+        sys.platform, winmm._ask, winmm._failure_logged = platform, ask, logged
+        winmm.log.propagate = True
+        winmm.log.removeHandler(handler)
+
+
+def _refresh_lists_what_is_plugged_in_now():
+    """Refresh on the Audio page and in the setup wizard shows a device plugged
+    in while the app runs (B2) — it re-read the list from the app's start and
+    called that found. What is selected stays selected when the indices shift,
+    and under an open stream the button says that nothing was re-scanned."""
+    from listen_to_me.audio import Recorder
+    from listen_to_me.onboarding import OnboardingWizard
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp, _pluggable_devices("Laptop", "Mixer") as fake:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["input_device"] = 1
+        stub.cfg["system_audio"].update(device=1, device_name="Mixer")
+        window = SettingsWindow(stub)
+        wizard = OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        try:
+            wizard.engine_page._probe_thread.join(5)
+            window._show_page("Audio")
+            mic, system = window.input_combo, window.sys_device_combo
+            refresh, sys_refresh = window._devices_refresh_button, window._sys_refresh_button
+            assert (mic.currentText(), wizard.input_combo.currentText()) == ("1: Mixer",) * 2
+
+            # A new device in front of the others: listed, and every selection
+            # is still the same device. Nobody edited anything.
+            fake.plugged.insert(0, "Headset")
+            refresh.click()
+            assert refresh.text() == "3 found ✓", refresh.text()
+            assert mic.findText("0: Headset") > 0 and mic.currentText() == "2: Mixer"
+            assert system.currentText() == "2: Mixer", system.currentText()
+            assert stub.cfg["input_device"] == stub.cfg["system_audio"]["device"] == 2
+            assert window._collect() == window._saved_snapshot
+
+            # An unsaved pick follows its device too, and stays an edit.
+            mic.setCurrentText("1: Laptop")
+            fake.plugged.insert(0, "Dock")
+            sys_refresh.click()
+            assert mic.currentText() == "2: Laptop" and stub.cfg["input_device"] == 3
+            assert window._collect() != window._saved_snapshot
+            mic.setCurrentText("3: Mixer")
+            assert window._collect() == window._saved_snapshot
+
+            # Gone: still the pick, in a row that is no device — not the
+            # stranger at its index — and again no question on closing.
+            fake.plugged[:] = ["Dock", "Laptop", "Headset", "Webcam"]
+            refresh.click()
+            assert refresh.text() == "4 found ✓", refresh.text()
+            assert mic.currentText() == "3: Mixer (not available right now)", mic.currentText()
+            assert system.currentText() == "3: (not available right now)", system.currentText()
+            assert window._collect() == window._saved_snapshot
+            fake.plugged.append("Mixer")
+            refresh.click()
+            assert mic.currentText() == system.currentText() == "4: Mixer", mic.currentText()
+            assert window._collect() == window._saved_snapshot
+
+            # A take is running: the old list, and no claim about a new one.
+            recorder = Recorder()
+            recorder.start()
+            fake.plugged.append("Late")
+            for button in (refresh, sys_refresh, wizard._devices_refresh_button):
+                button.click()
+                assert button.text() == "Audio in use", button.text()
+            assert mic.findText("5: Late") < 0 and mic.currentText() == "4: Mixer"
+            fake.streams[-1].close()
+
+            wizard._load_devices()
+            wizard.input_combo.setCurrentText("4: Mixer")
+            fake.plugged.insert(0, "First")
+            wizard._devices_refresh_button.click()
+            assert wizard._devices_refresh_button.text() == "7 found ✓"
+            assert wizard.input_combo.currentText() == "5: Mixer", wizard.input_combo.currentText()
+        finally:
+            wizard.mic_test.cancel()
+            _delete_now(app, wizard)
+            _delete_now(app, window)
+
+
+def _missing_microphone_stays_picked():
+    """Saving anything while the picked microphone is unplugged keeps the pick
+    (B2) — the box had fallen back to "System default", which Save then stored.
+    In Settings, the setup wizard and the tray alike it is shown as what it is,
+    and no test records another device in its name. The name ends in a blank, as
+    MME's do where it cuts them."""
+    from listen_to_me import device_picks
+    from listen_to_me.choices import SOURCE_MIC, testable_microphone
+    from listen_to_me.onboarding import OnboardingWizard
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.tray import Tray
+
+    app = _ensure_qapp()
+    both = ["Laptop", "USB #a", "USB #b"]
+    with tempfile.TemporaryDirectory() as tmp, _pluggable_devices(*both) as fake:
+        stub = _StubApp(Path(tmp))
+        stub.cfg.data.update(input_device=1, input_device_name="USB ")
+        window = SettingsWindow(stub)
+        window._validate = lambda _values: True  # the hotkeys need pynput
+        wizard = OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        tray = Tray(stub)
+        tray.start()
+
+        def picked():
+            pick = device_picks.stored(stub.cfg, SOURCE_MIC)
+            return pick.index, pick.name, pick.missing is not None
+
+        try:
+            wizard.engine_page._probe_thread.join(5)
+            window._show_page("Audio")
+            hosts = (
+                (window, window._apply_values, window._devices_refresh_button),
+                (wizard, wizard._apply, wizard._devices_refresh_button),
+            )
+            for host, save, refresh in hosts:
+                absent = "1: USB  (not available right now)"
+                fake.plugged[:] = both
+                refresh.click()
+                assert host.input_combo.currentText() == "1: USB ", host.input_combo.currentText()
+                assert host._mic_test_refusal() is None
+                fake.plugged.remove("USB #a")
+                refresh.click()
+                assert refresh.text() == "2 found ✓", refresh.text()
+                assert host.input_combo.currentText() == absent, host.input_combo.currentText()
+                assert "not available" in host._mic_test_refusal()
+                save()
+                assert picked() == (1, "USB ", True), picked()
+                tray._fill_mic_menu()
+                ticked = [entry for entry in tray._mic_menu.actions() if entry.isChecked()]
+                assert [entry.text() for entry in ticked] == [absent]
+                assert not ticked[0].isEnabled()
+
+                # Its twin has the same index and name now, and is another
+                # device — which counts from the moment it is picked.
+                host.input_combo.setCurrentText("1: USB ")
+                save()
+                assert picked() == (1, "USB ", False), picked()
+                assert testable_microphone(device_picks.stored(stub.cfg, SOURCE_MIC)) == (1, None)
+        finally:
+            tray.stop()
+            wizard.mic_test.cancel()
+            _delete_now(app, wizard)
+            _delete_now(app, window)
+
+
+def _automatic_records_the_default_output():
+    """"Automatic" records what the computer plays through (W4): with several
+    outputs it took the loopback device listed first, and the take was silent.
+
+    Asked of WinMM at every take, because PortAudio's own default is as old as
+    its device list. WinMM cuts names at 31 UTF-16 units. An output that came
+    after the last scan has no loopback device in the list yet: the take has it
+    read anew, once per output, and the log says when there is none. Where
+    nothing names a default the list's order stays, and a pick of the user is not
+    overruled."""
+    import ctypes
+    import types
+
+    from listen_to_me import app as app_module
+    from listen_to_me import winmm
+    from listen_to_me.choices import SOURCE_SYSTEM
+    from listen_to_me.system_audio import loopback_candidates, resolve_loopback_device
+
+    emoji = "🎧 Kopfhörer (USB Audio Gerät 1) von Rand zu Rand"
+    split = "Kopfhörer am Schreibtisch neu 🎧 (USB)"  # cut in the middle of the emoji
+    outputs = ["CABLE Input (VB-Audio Virtual C", "Speakers (USB) ", emoji, split]
+    now = types.SimpleNamespace(default=0, failed=0)
+
+    def message(device, number, value, flags):
+        assert (device, number) == (0xFFFFFFFF, 0x2015) and flags is not None
+        value._obj.value = now.default
+        return now.failed
+
+    def details(number, pointer, size):
+        assert size == ctypes.sizeof(winmm._WaveOutCaps) == 84
+        raw = outputs[number].encode("utf-16-le")[:62]
+        ctypes.memmove(ctypes.addressof(pointer._obj) + 8, raw, len(raw))
+        return 0
+
+    dll = types.SimpleNamespace(waveOutMessage=message, waveOutGetDevCapsW=details)
+    names = [
+        "Microphone (USB)",
+        "Speakers (USB) 2 [Loopback]",
+        "CABLE In 16ch (VB-Audio Virtual Cable) [Loopback]",
+        "Speakers (USB) [Loopback]",
+        "CABLE Input (VB-Audio Virtual Cable) [Loopback]",
+        "Stereo Mix (USB)",
+        f"{emoji} [Loopback]",
+        f"{split} [Loopback]",
+    ]
+    profiles = [{"index": index, "name": name} for index, name in enumerate(names)]
+
+    def order() -> list[int]:
+        return [entry["index"] for entry in loopback_candidates(profiles)]
+
+    with _win32(winmm=dll), _quiet("system_audio"):
+        assert order() == [4, 1, 2, 3, 6, 7, 5], order()
+        now.default = 1  # switched while the app runs
+        assert order() == [3, 1, 2, 4, 6, 7, 5], order()
+        for now.default, twin in ((2, 6), (3, 7)):  # 31 UTF-16 units, not characters
+            assert len(winmm.default_output()) < 32 and order()[0] == twin, order()
+        now.default = 1
+        assert resolve_loopback_device(None, profiles) == (3, None, False)
+        assert resolve_loopback_device(2, profiles) == (2, None, False)
+        assert resolve_loopback_device(9, profiles, "Gone [Loopback]", True).index == 3
+        assert resolve_loopback_device(None, profiles[:1]).refuse
+        for now.default, now.failed in ((0xFFFFFFFF, 0), (0, 2)):  # no output, no answer
+            assert winmm.default_output() is None and order() == [1, 2, 3, 4, 6, 7, 5]
+
+    default, before = "Headset", winmm.default_output
+    with tempfile.TemporaryDirectory() as tmp, _quiet("app", "system_audio"), _pluggable_devices(
+        "Room", "Speakers [Loopback]"
+    ) as fake:
+        try:
+            winmm.default_output = lambda: default
+            app = _take_app(Path(tmp))
+            fake.plugged.append("Headset [Loopback]")
+            assert app.take(SOURCE_SYSTEM) == ((2, "Headset [Loopback]"), [])
+            scans = fake.scans
+            default = "Speakers"
+            assert app.take(SOURCE_SYSTEM) == ((1, "Speakers [Loopback]"), [])
+            assert fake.scans == scans, "a listed output needs no new list"
+            # One that never gets a loopback device is looked for once, until
+            # the default changes.
+            warned, logged = [], app_module.log.warning
+            app_module.log.warning = lambda text, *args, **_kwargs: warned.append(args)
+            try:
+                for default, looks in (
+                    ("HDMI", 1), ("HDMI", 0), ("HDMI", 0), ("Line", 1), ("Line", 0),
+                    ("Speakers", 0), ("Line", 1),
+                ):
+                    scans = fake.scans
+                    assert app.take(SOURCE_SYSTEM) == ((1, "Speakers [Loopback]"), [])
+                    assert fake.scans - scans == looks, (default, fake.scans - scans)
+                # A re-scan for another reason does not say it again.
+                assert not app_module._look_for_default_output(app, rescanned=True)
+            finally:
+                app_module.log.warning = logged
+            assert warned == [("HDMI",), ("Line",), ("Line",)], warned
+            # No loopback device per output on this build: nothing to look for.
+            fake.plugged[:], default = ["Room", "Stereo Mix"], "Headset"
+            app._rescan_devices()
+            scans = fake.scans
+            assert app.take(SOURCE_SYSTEM) == ((1, "Stereo Mix"), []) and fake.scans == scans
+        finally:
+            winmm.default_output = before
 
 
 def _loopback_device_is_ranked_and_resolved():
@@ -4708,6 +6387,8 @@ def _bundled_portaudio_can_be_switched_off():
             # hand-edit following a support instruction is not silently ignored.
             assert prepared({"system_audio": {"bundled_portaudio": 0}})[0] is None
             assert prepared({"system_audio": {"bundled_portaudio": 1}})[0] == bundle
+            # A byte order mark an editor put in front hides nothing.
+            assert prepared('\ufeff{"system_audio": {"bundled_portaudio": false}}')[0] is None
 
             # 3 — everything unreadable is ON: no file, no section, no key,
             # broken JSON, a wrong type.
@@ -4989,9 +6670,17 @@ def _quit_asks_while_a_take_would_be_lost():
     """Quit from the tray or the floating icon asks first while a take is
     recording or transcribing, quits straight away when idle, re-reads the
     state after the question, ignores a second Quit while the question is
-    open, and both menus post the asking event — never the bare "quit" the
-    updater's restart uses. The box itself is stubbed (`_confirm_quit`): a
-    modal question would hang this run."""
+    open, and both menus post the asking event. The box itself is stubbed
+    (`_confirm_quit`): a modal question would hang this run.
+
+    While it is open the event queue drains: inside the poll timer's own slot
+    Qt would not fire that timer again, and the hotkey press that stops the
+    take in question sat there until the box was answered."""
+    import queue
+    import time
+
+    from PySide6.QtCore import QEventLoop, QTimer
+
     from listen_to_me import tray as tray_module
     from listen_to_me.app import (
         STATE_IDLE,
@@ -5080,7 +6769,45 @@ def _quit_asks_while_a_take_would_be_lost():
     shutting_down._request_quit()
     assert not shutting_down.asked and shutting_down.quits == 0
 
-    _ensure_qapp()
+    qt = _ensure_qapp()
+
+    class _Polled(_App):
+        _poll = App._poll
+        overlay = None
+        _check_length_warning = _check_silent_microphone = lambda self: None
+        _check_silence_auto_stop = _tick_recording_clock = lambda self: None
+
+        def __init__(self):
+            super().__init__(STATE_RECORDING)
+            self.events: queue.Queue = queue.Queue()
+            self.events.put(("quit_request", None))
+
+        def _handle(self, kind, payload):
+            if kind == "stops the take":
+                self.state = STATE_IDLE
+            else:
+                App._handle(self, kind, payload)
+
+        def _confirm_quit(self, question):
+            self.asked.append(question)
+            self.events.put(("stops the take", None))
+            loop = QEventLoop()  # what the box runs
+            QTimer.singleShot(300, loop.quit)
+            loop.exec()
+            self.state_behind_the_box = self.state
+            return False
+
+    polled = _Polled()
+    timer = QTimer()
+    timer.timeout.connect(polled._poll)
+    timer.start(5)
+    deadline = time.monotonic() + 5
+    while not hasattr(polled, "state_behind_the_box") and time.monotonic() < deadline:
+        qt.processEvents()
+    timer.stop()
+    assert polled.state_behind_the_box == STATE_IDLE, "the queue stood still behind the box"
+    assert len(polled.asked) == 1 and polled.quits == 0
+
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
         tray = tray_module.Tray(stub)
@@ -5102,6 +6829,83 @@ def _quit_asks_while_a_take_would_be_lost():
             assert stub.posts == [("quit_request",)], stub.posts
         finally:
             overlay.destroy()
+
+
+# What `_quit_ends_the_process_during_a_download` runs: the real `app.main()`
+# with an App whose run ends like one that was quit while a model downloads.
+_QUIT_DURING_A_DOWNLOAD = """
+import concurrent.futures, sys, threading, time
+from PySide6.QtCore import QCoreApplication
+from listen_to_me import app, singleinstance
+
+started = threading.Event()
+
+def download():  # snapshot_download: a pool, used from a daemon thread
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        pool.submit(lambda: (started.set(), time.sleep(60)))
+
+class QuitApp:
+    def run(self):
+        self.qapp = QCoreApplication([])
+        self.qapp.destroyed.connect(lambda: app.log.info("Qt is down"))
+        threading.Thread(target=download, daemon=True).start()
+        assert started.wait(20)
+        print("printed without a flush")
+        if sys.argv[1] == "fails":
+            raise RuntimeError("the run failed")
+
+app.App = QuitApp
+singleinstance.acquire = lambda: object()  # a running app is none of this check's business
+sys.exit(app.main([]))
+"""
+
+
+def _quit_ends_the_process_during_a_download():
+    """Quit ends the process at once although a model download goes on
+    (BACKLOG 103): the interpreter's exit waits for the workers of a
+    `ThreadPoolExecutor`, daemon or not, and until then a process without a
+    window kept the single-instance lock. In processes of their own, one that
+    was quit and one whose run failed: the exit code is the right one, Qt is
+    taken down (a text copied in one of our windows is handed to the system
+    there), and what was logged and printed last arrives."""
+    import subprocess
+
+    if getattr(sys, "frozen", False):
+        return "SKIPPED: a frozen build has no Python to run a script with"
+    # This process's own path: the changed HOME would hide a user's site-packages.
+    path = [str(Path(__file__).resolve().parents[1]), *filter(None, sys.path)]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(path))
+    with tempfile.TemporaryDirectory() as tmp:
+        runs = {}
+        for case in ("quits", "fails"):
+            home = str(Path(tmp) / case)
+            env.update(APPDATA=home, XDG_CONFIG_HOME=home, HOME=home)
+            runs[case] = home, subprocess.Popen(
+                [sys.executable, "-c", _QUIT_DURING_A_DOWNLOAD, case],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8",
+            )
+        try:
+            for case, (home, process) in runs.items():
+                try:
+                    out, err = process.communicate(timeout=40)
+                except subprocess.TimeoutExpired:
+                    raise AssertionError(f"{case}: the process outlived its app") from None
+                assert process.returncode == (1 if case == "fails" else 0), (
+                    case, process.returncode, err,
+                )
+                assert "printed without a flush" in out, (case, out)
+                files = list(Path(home).rglob("listen-to-me.log"))
+                assert files, f"{case}: no log file"
+                logged = files[0].read_text(encoding="utf-8")
+                assert logged.rstrip().endswith("Qt is down"), (case, logged)
+                if case == "fails":
+                    assert "Traceback" in logged and "the run failed" in logged, logged
+        finally:
+            for _home, process in runs.values():
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
 
 
 def _silence_stops_a_toggle_take():
@@ -5383,10 +7187,12 @@ def _hotkeys_route_to_their_own_source():
     app._handle("hotkey_press", SOURCE_SYSTEM)
     assert app.started == [SOURCE_SYSTEM]
     app.state, app._source = STATE_RECORDING, SOURCE_SYSTEM
-    app._handle("hotkey_release", SOURCE_SYSTEM)
-    assert app.finished == 0, "a toggle-mode release must not end the take"
-    app._handle("hotkey_press", SOURCE_SYSTEM)  # …the next press does
+    app._handle("hotkey_press", SOURCE_SYSTEM)  # …the next press ends it
     assert app.finished == 1
+    # A release is honoured whatever the mode says by now: only a hold-mode
+    # listener reports one, so Save has switched the mode since (B24).
+    app._handle("hotkey_release", SOURCE_SYSTEM)
+    assert app.finished == 2, "the release of a hold-mode take was ignored"
     # The other way round in the same config: the microphone is push-to-talk.
     app = _App()
     app.cfg["hotkey_mode"], app.cfg["system_audio"]["hotkey_mode"] = "hold", "toggle"
@@ -5647,6 +7453,343 @@ def _assistant_config_is_checked():
             assert named in str(exc), (named, str(exc))
         else:
             raise AssertionError(f"refine accepted an assistant config with no {named}")
+
+
+@contextlib.contextmanager
+def _assistant_endpoint(answer):
+    """`requests` faked for `assistant.refine` (absent in the light CI env):
+    `answer` is the body text of every response, or a function that gets the
+    request's headers and returns it (or raises)."""
+    import types
+
+    def _post(url, json=None, headers=None, **kwargs):
+        body = answer(headers) if callable(answer) else answer
+        pieces = iter((body.encode(), b""))
+        return types.SimpleNamespace(
+            raise_for_status=lambda: None,
+            close=lambda: None,
+            raw=types.SimpleNamespace(read1=lambda amt, decode_content=None: next(pieces)),
+        )
+
+    fake = types.ModuleType("requests")
+    fake.post = _post
+    fake.exceptions = types.SimpleNamespace(  # what netutil.describe_error asks for
+        **{
+            name: type(name, (ValueError,), {})
+            for name in (
+                "SSLError", "Timeout", "ConnectionError", "MissingSchema", "InvalidURL"
+            )
+        }
+    )
+    saved = sys.modules.get("requests")
+    sys.modules["requests"] = fake
+    try:
+        yield
+    finally:
+        if saved is None:
+            del sys.modules["requests"]
+        else:
+            sys.modules["requests"] = saved
+
+
+def _assistant_answer_comes_without_its_thinking():
+    """A reasoning model's `<think>…</think>` in front of the answer never
+    reaches the cursor (#534) — with or without the opening tag, which some
+    servers swallow. A reply that is nothing but thinking is an empty answer,
+    and a text about the tag keeps it."""
+    import json
+
+    from listen_to_me import assistant
+
+    acfg = {"base_url": "http://localhost:11434/v1", "model": "m", "system_prompt": "fix it"}
+
+    def refined(content: str) -> str:
+        with _assistant_endpoint(json.dumps({"choices": [{"message": {"content": content}}]})):
+            return assistant.refine("hello", acfg)
+
+    for content in (
+        "<think>\nThe user wants…\n</think>\n\nHello.",
+        "  <THINK>hm</THINK>Hello.",
+        "<think></think> Hello.",
+        "The user wants a greeting.\n</think>\n\nHello.",
+        "The user wants a greeting.</think>Hello.",
+        "</think>\nHello.",
+    ):
+        assert refined(content) == "Hello.", content
+    for content in ("<think>only thoughts</think>", "<think>cut off", "thoughts\n</think>\n"):
+        try:
+            refined(content)
+        except assistant.AssistantError as exc:
+            assert "empty response" in str(exc), (content, exc)
+        else:
+            raise AssertionError(f"thinking was handed over as the answer: {content!r}")
+    for content in (
+        "It puts <think>notes</think> in front.",
+        "Close it with the </think> tag.",
+        "Close it with `</think>`.",
+    ):
+        assert refined(content) == content, content
+    kept = "Close it with </think>.\n</think>\nReally."
+    assert refined(f"<think>hm</think>{kept}") == kept
+
+
+def _assistant_credentials_stay_out_of_log_and_notification():
+    """The API key and the credentials of the base URL reach neither the log
+    file nor a notification, whatever a failed request quotes (#534).
+
+    `requests` and `http.client` put the URL, or a header they refuse, into
+    their errors, and a server can send either back — as it was, percent-
+    encoded, escaped or as the Basic header. A key that cannot be sent at all
+    is refused before any request, without showing it."""
+    import base64
+    import html
+    import json
+    import logging
+    from urllib.parse import quote, quote_plus
+
+    from listen_to_me import app as app_module
+    from listen_to_me import assistant, netutil
+
+    key, password = "sk-dummy/+K\"ey", "dummy-p@ss w0rd"
+    typed, encoded = quote(password, safe=""), quote(key, safe="")
+    basic = base64.b64encode(f"user:{password}".encode()).decode()
+    good = {"enabled": True, "model": "m", "system_prompt": "fix it"}
+    host = "gateway.example/v1"
+
+    def _asked(_headers):
+        raise AssertionError("a request was sent with an unusable key")
+
+    for char in ("\n", "\r", "\t", "\0", "\x7f", "\x9f", "\u200b", "€"):
+        broken = {**good, "base_url": f"https://{host}", "api_key": f"sk-du{char}mmy"}
+        field, reason = assistant.config_problem(broken)
+        assert field == "api_key" and "du" not in reason and "mmy" not in reason, reason
+        with _assistant_endpoint(_asked):
+            try:
+                assistant.refine("hello", broken)
+            except assistant.AssistantError as exc:
+                assert "API key" in str(exc) and "mmy" not in str(exc), exc
+    assert assistant.config_problem({**good, "base_url": f"https://us€r:x@{host}"})[0] == "base_url"
+
+    sent: list[str] = []
+
+    def _answer(headers):
+        sent.append(headers["Authorization"])
+        return '{"choices": [{"message": {"content": "Hello."}}]}'
+
+    with _assistant_endpoint(_answer):
+        assistant.refine("hello", {**good, "base_url": f"https://{host}", "api_key": f" {key}\n"})
+    assert sent == [f"Bearer {key}"], sent
+
+    lines: list[str] = []
+
+    class _Log(logging.Handler):
+        def emit(self, record):
+            lines.append(self.format(record))
+
+    def _raise(message, name="", cause=None):
+        def _post(_headers):
+            kind = getattr(sys.modules["requests"].exceptions, name) if name else RuntimeError
+            raise kind(message) from cause
+
+        return _post
+
+    handler = _Log()
+    handler.setFormatter(netutil.RedactingFormatter("%(message)s"))
+    app_module.log.addHandler(handler)
+    slashed = f"https://user:dummy/pass@{host}"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _StoringApp(Path(tmp))
+            for base_url in (f"https://{host}", f"https://user:{typed}@{host}", slashed):
+                app.cfg["assistant"].update(good, base_url=base_url, api_key=key)
+                for answer in (
+                    _raise(f"Invalid header value {f'Bearer {key}'.encode()!r}"),
+                    _raise(f"404 Client Error: Not Found for url: {base_url}/chat/completions"),
+                    _raise(f"Failed to parse: {base_url}", "InvalidURL"),
+                    _raise("refused", "ConnectionError", OSError(f"{base_url} {key!r}")),
+                    _raise(f"302 to https://x.example/?k={encoded}"),
+                    _raise(f"302 to https://x.example/?k={encoded.replace('%2F', '%2f')}"),
+                    _raise("invalid literal for int() with base 10: 'dummy'"),
+                    f"<p>no such user: Basic {basic}, Bearer {key}</p>",
+                    "x" * 190 + key,
+                    json.dumps({"error": "x" * 180 + key}),  # not cut before it is redacted
+                    f"<p>{html.escape(key)}</p> pw={quote_plus(password)}",
+                    '{"error": "Bearer sk-dummy/+K\\"ey, ' + f'user {password}"}}',
+                ):
+                    lines.clear()
+                    app.messages.clear()
+                    with _assistant_endpoint(answer):
+                        app.take("Hello world.")
+                    assert app.inserted[-1] == "Hello world.", app.messages
+                    shown = "\n".join(lines) + "\n" + "\n".join(m for m, _ in app.messages)
+                    assert "Traceback" in shown and "Assistant failed" in shown, shown
+                    leaks = [key, "sk-du", "%2BK", 'K\\"ey', "&quot;ey"]
+                    if base_url == slashed:
+                        leaks += ["dummy", "pass@"]
+                    elif "@" in base_url:
+                        leaks += [password, typed, quote_plus(password), basic]
+                    for leak in leaks:
+                        assert leak not in shown, (leak, shown)
+    finally:
+        app_module.log.removeHandler(handler)
+
+    # Every other caller, and every other traceback in the log file: the
+    # credentials of any URL — a proxy's, a model mirror's.
+    for text, clean in (
+        ("proxy http://user:dummy@proxy:8080 refused", "proxy http://***@proxy:8080 refused"),
+        ("Failed to parse: http://user:du@m/my@proxy", "Failed to parse: http://***@proxy"),
+        ("http://localhost:8000/v1/@x", "http://localhost:8000/v1/@x"),
+        ('{"url":"https://x.example","mail":"a@b"}', '{"url":"https://x.example","mail":"a@b"}'),
+        ("https://github.com/fo0/x@1", "https://github.com/fo0/x@1"),
+    ):
+        assert netutil.describe_error(RuntimeError(text)) == clean, text
+    # A placeholder key of one letter does not blank that letter everywhere.
+    assert netutil.redact("an exact x", ("x",)) == "an exact ***"
+    # What counts as one: a token for a user name, what a "/", "?", "#" or "\\"
+    # cuts a URL into — a host is quoted in lower case — and nothing of a path
+    # with an "@" of its own.
+    for url, present, absent in (
+        ("https://dummytoken@h/v1", ("dummytoken",), ()),
+        ("https://dummytoken:x@h/v1", ("dummytoken",), ()),
+        ("https://user:dum\tmy@h/v1", ("dummy",), ("user",)),
+        ("https://user:dummy@h/v1/@team", ("dummy",), ("h", "user")),
+        ("https://user:dummy@h/v1/x@y", (base64.b64encode(b"user:dummy").decode(),), ()),
+        ("https://DummyTok/en@h/v1", ("DummyTok", "dummytok", "en"), ("h",)),
+        ("https://user:12\\dummy@h/v1", ("dummy",), ("h",)),
+        ("https://user:p@dummy/pass@h/v1", ("dummy", "pass"), ("h",)),
+        ("http://localhost:8000/v1/@team", (), ("localhost", "8000", "v1")),
+    ):
+        found = assistant.secrets({"base_url": url})
+        assert set(present) <= set(found) and not set(absent) & set(found), (url, found)
+    assert assistant.config_problem({**good, "base_url": "https://h/日本/@x/v1"}) is None
+    # Hosts only, even for a URL that has none — or none that is sure to be one.
+    # Read before the formatter, which would hide a URL that is logged whole.
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    assistant.log.addHandler(handler)
+    warned = assistant._plaintext_key_warned
+    try:
+        for url in ("http://user:dummy@/v1", "http://dummytoken/x@h/v1"):
+            lines.clear()
+            assistant._plaintext_key_warned = False
+            assistant._warn_if_key_travels_in_clear(url, key)
+            assert len(lines) == 1 and "sent to the configured endpoint over" in lines[0], lines
+            assert app_module._endpoint_host(url) == "the configured endpoint"
+    finally:
+        assistant._plaintext_key_warned = warned
+        assistant.log.removeHandler(handler)
+    handlers: list[logging.Handler] = []
+    real_config, real_path = logging.basicConfig, app_module.log_path
+    logging.basicConfig = lambda **kwargs: handlers.extend(kwargs["handlers"])
+    with tempfile.TemporaryDirectory() as tmp:
+        app_module.log_path = lambda: Path(tmp) / "app.log"
+        try:
+            app_module._setup_logging()
+        finally:
+            logging.basicConfig, app_module.log_path = real_config, real_path
+            for made in handlers:
+                made.close()
+    assert handlers
+    record = logging.makeLogRecord({"msg": "GET https://user:dummy@mirror.example/x"})
+    for made in handlers:
+        assert made.format(record).endswith(": GET https://***@mirror.example/x"), made
+
+
+def _credentials_stay_out_of_every_failure_shown():
+    """The credentials of a model mirror and of a proxy, which only the
+    environment knows, reach neither a notification, the History page, the
+    file of a kept recording, the log nor a status line in Settings (#534) —
+    nor does what "Test connection" was given."""
+    import logging
+    from types import SimpleNamespace
+
+    from listen_to_me import assistant, netutil
+    from listen_to_me import settings_ui as settings_module
+
+    mirror, proxy = "dummymirror" * 60, "dummyproxy"  # longer than any URL pattern looks
+    failure = RuntimeError(
+        f"404 for url 'http://user:{mirror}@mirror.example/x' — Failed to parse: 'user:{proxy}' "
+        r"— Illegal header value b'Bearer hf_dummy\x0btoken'"
+    )
+
+    def _clean(text: str) -> None:
+        assert "mirror.example" in text and "***" in text, text
+        for leak in ("dummymirror", proxy, "hf_dummy", "token"):
+            assert leak not in text, (leak, text)
+
+    def _fail(*args, **kwargs):
+        raise failure
+
+    workers: list = []
+
+    class _HeldThread:
+        def __init__(self, target, **kwargs):
+            self.start = lambda: workers.append(target)
+
+    names = {
+        "HF_ENDPOINT": f"http://user:{mirror}@mirror.example",
+        "HF_TOKEN": "hf_dummy\x0btoken",
+        "http_proxy": f"http://user:{proxy}/@proxy.example:8080",
+    }
+    saved = {name: os.environ.get(name) for name in names}
+    real_threading, real_refine = settings_module.threading, assistant.refine
+    os.environ.update(names)
+    netutil._environment_secrets.cache_clear()
+    app = _ensure_qapp()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            taking = _StoringApp(Path(tmp))
+            taking.cfg["transcription_auto_retry"] = False
+            taking.transcribe = _fail
+            taking.take("")
+            _clean(taking.messages[-1][0])
+            _clean(taking.rows()[1][0][1])
+            _clean(next(Path(tmp, "failed-takes").glob("*.json")).read_text(encoding="utf-8"))
+            formatter = netutil.RedactingFormatter("%(message)s")
+            _clean(formatter.format(logging.makeLogRecord({"msg": str(failure)})))
+
+            window = settings_module.SettingsWindow(_StubApp(Path(tmp)))
+            settings_module.threading = SimpleNamespace(
+                Thread=_HeldThread, Event=real_threading.Event
+            )
+            try:
+                window._diag = SimpleNamespace(transcription_test=_fail)
+                window._test_transcription()
+                workers.pop()()
+                assert "Transcription test failed" in window.diag_status.text()
+                _clean(window.diag_status.text())
+
+                # The key has the host's name, as a placeholder may: the
+                # status still says where the request goes.
+                window.a_url_edit.setText("http://user:dummypass@ollama:11434/v1")
+                window.a_model_edit.setText("m")
+                window.a_key_edit.setText("ollama")
+                window._test_assistant()
+                assert " to ollama:11434 as " in window.a_test_status.text()
+                assert "dummy" not in window.a_test_status.text(), window.a_test_status.text()
+                assistant.refine = _fail
+                failure = RuntimeError("no such key: ollama, dummypass")
+                workers.pop()()
+                assert "no such key: ***, ***" in window.a_test_status.text()
+
+                # A key that cannot be sent: no request, the caret in its field.
+                window.show()
+                window._show_page("Assistant")
+                window.a_url_edit.setFocus()
+                window.a_key_edit.setText("sk-du\nmmy")
+                window._test_assistant()
+                assert not workers and "the API key contains" in window.a_test_status.text()
+                assert window.focusWidget() is window.a_key_edit, window.focusWidget()
+            finally:
+                settings_module.threading, assistant.refine = real_threading, real_refine
+                window.deleteLater()
+                app.processEvents()
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = value
+        netutil._environment_secrets.cache_clear()
 
 
 def _assistant_profiles_follow_the_source():
@@ -6067,6 +8210,7 @@ def _append_space_spaces_consecutive_takes():
     """
     import types
 
+    from listen_to_me import injector as injector_module
     from listen_to_me.app import App
     from listen_to_me.audio import SAMPLE_RATE
     from listen_to_me.choices import SOURCE_MIC
@@ -6115,8 +8259,12 @@ def _append_space_spaces_consecutive_takes():
 
     # The real typing path: the space survives sanitizing, newlines do not.
     keys: list[str] = []
+    controllers: list = []
 
     class _Controller:
+        def __init__(self):
+            controllers.append(self)
+
         def type(self, text):
             keys.append(text)
 
@@ -6126,6 +8274,8 @@ def _append_space_spaces_consecutive_takes():
     pynput.keyboard = keyboard
     saved = {name: sys.modules.get(name) for name in ("pynput", "pynput.keyboard")}
     sys.modules.update({"pynput": pynput, "pynput.keyboard": keyboard})
+    # Windows does not type through pynput ("typing on Windows sends characters").
+    platform, sys.platform = sys.platform, "linux"
     try:
         Injector(_cfg(True, "type"))._type("two\nlines  ", " ")
         assert keys == ["two lines "], keys
@@ -6133,7 +8283,18 @@ def _append_space_spaces_consecutive_takes():
         # type_plain (live typing) splits on spaces and must not drop the last.
         assert Injector(_cfg(True)).type_plain(" rest ") == ""
         assert "".join(keys) == " rest ", keys
+        # One controller for all the words: on X11 each is a new connection.
+        controllers.clear()
+        assert Injector(_cfg(True)).type_plain("one two three") == "" and len(controllers) == 1
+        # None at all while a modifier is held, which the end of a take polls.
+        controllers.clear()
+        down, injector_module.modifiers_down = injector_module.modifiers_down, lambda: True
+        try:
+            assert Injector(_cfg(True)).type_plain("one two") == "one two" and not controllers
+        finally:
+            injector_module.modifiers_down = down
     finally:
+        sys.platform = platform
         for name, module in saved.items():
             if module is None:
                 sys.modules.pop(name, None)
@@ -6574,6 +8735,614 @@ def _clipboard_copy_is_announced():
     assert injector.recovered == [] and "Settings → History" in app.messages[0][0]
 
 
+def _failed_insertion_names_where_the_text_is():
+    """A failed insertion points at the history only when the transcript is
+    there (#534). With the history off and the clipboard copy off — or
+    failing — the text is gone: the message says so and names the setting
+    that keeps the next one, and "off" still writes nothing to the clipboard.
+    A text the failed paste itself left there is not called discarded, and
+    after a history write that failed the kept recording is named."""
+    import types
+
+    from listen_to_me.app import App, notification_target
+    from listen_to_me.failed_takes_text import UNWRITTEN_KEPT_NOTE, UNWRITTEN_NOTE
+    from listen_to_me.injector import Injector, ModifierHeldError
+
+    clipboard: list[str] = []
+    writes: list[str] = []
+    refuse = [False]
+
+    def _copy(text):
+        writes.append(text)
+        if refuse[0]:
+            raise RuntimeError("no clipboard backend")
+        clipboard[:] = [text]
+
+    class _Injector(Injector):
+        failure: Exception = RuntimeError("blocked")
+
+        def insert(self, text):
+            raise self.failure
+
+        def type_plain_blocking(self, text):
+            return "words"  # a modifier stayed down: the end was not typed
+
+    class _Live:
+        committed_text, committed_frames = "Already typed", 0
+
+        def join(self, timeout=None):
+            pass
+
+        def is_alive(self):
+            return False
+
+        def hand_over(self):
+            return ("", True)
+
+    real = sys.modules.get("pyperclip")
+    sys.modules["pyperclip"] = types.SimpleNamespace(
+        copy=_copy, paste=lambda: clipboard[0] if clipboard else ""
+    )
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _StoringApp(Path(tmp))
+            app.injector = _Injector(app.cfg)
+            app._insert_transcript = App._insert_transcript.__get__(app)
+
+            def said(history: bool, mode: str, full_disk: bool = False) -> list[str]:
+                app.cfg["history_enabled"], app.cfg["clipboard_copy"] = history, mode
+                messages = []
+                for failure, live in (
+                    (ModifierHeldError("held"), None),
+                    (RuntimeError("blocked"), None),
+                    (None, _Live()),
+                ):
+                    app.injector.failure = failure
+                    with _history_disk_full() if full_disk else contextlib.nullcontext():
+                        app.take("These are the words.", live)
+                    message, force = app.messages[-1]
+                    assert force and "Transcription failed" not in message, message
+                    messages.append(message)
+                return messages
+
+            page, log_file = ("page", "History"), ("log", "")
+            for message in said(True, "off"):
+                assert message.lower().endswith("copy it from settings → history."), message
+            for message in said(False, "off"):
+                assert "copy it from" not in message.lower(), message
+                assert "discarded: the history and the clipboard copy are both off" in message
+                assert notification_target(message) == page, message
+            for message in said(True, "off", full_disk=True):
+                assert message.endswith(f"— and it {UNWRITTEN_KEPT_NOTE}"), message
+                assert notification_target(message) == page, message
+            app.failed_takes.keep = lambda *args, **kwargs: None
+            for message in said(True, "off", full_disk=True):
+                assert message.endswith(f"— and it {UNWRITTEN_NOTE}"), message
+                assert notification_target(message) == log_file, message
+            del app.failed_takes.keep
+            assert writes == [], "the clipboard was written although the copy is off"
+            # What a failed paste left behind, as the transcript or as inserted.
+            for space, left in ((False, "These are the words."), (True, "These are the words. ")):
+                app.cfg["append_space"], clipboard[:] = space, [left]
+                for message in said(False, "off")[:2]:
+                    assert message.endswith("it is on the clipboard, press Ctrl+V."), message
+            app.cfg["append_space"] = False
+            clipboard.clear()
+            refuse[0] = True
+            for message in said(False, "on_failure"):
+                assert "the clipboard could not be written" in message, message
+                assert notification_target(message) == page, message
+    finally:
+        if real is None:
+            del sys.modules["pyperclip"]
+        else:
+            sys.modules["pyperclip"] = real
+
+
+def _own_window_gets_no_transcript():
+    """A take whose text arrives while the app's own window has the focus —
+    stopped with the Home page's button — goes to the clipboard with a notice
+    (#534). It was pasted into that window, where it vanished without a word,
+    and live typing's spaces pressed the button that had the focus.
+
+    Whatever is in front when the text is there decides: a field of the app's
+    own that can be written in, or another program's window, gets it as
+    always. With the clipboard copy off the notice names the history."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+
+    from listen_to_me import APP_NAME
+    from listen_to_me.app import App
+    from listen_to_me.injector import Injector
+    from listen_to_me.livetype import LiveTyper
+
+    class _Injector(Injector):
+        def __init__(self, cfg):
+            super().__init__(cfg)
+            self.inserted: list[str] = []
+            self.copied: list[str] = []
+            self.held_after: int | None = None  # characters typed before a modifier is held
+
+        def insert(self, text):
+            self.inserted.append(text)
+            return False
+
+        def type_plain_blocking(self, text):
+            if self.held_after is not None:
+                return text[self.held_after :]
+            self.inserted.append(text)
+            return ""
+
+        def type_plain(self, text):
+            self.inserted.append(text)
+            return ""
+
+        def copy_to_clipboard(self, text):
+            self.copied.append(text)
+            return True
+
+        def clipboard_has(self, text):
+            return False
+
+    qapp = _ensure_qapp()
+    window, bare = QWidget(), QWidget()
+    tray_icon = QWidget(None, Qt.WindowType.Window | Qt.WindowType.BypassWindowManagerHint)
+    layout = QVBoxLayout(window)
+    button, field = QPushButton("Don't insert"), QLineEdit()
+    prompt, log_view = QPlainTextEdit(), QPlainTextEdit()
+    log_view.setReadOnly(True)
+    for widget in (button, field, prompt, log_view):
+        layout.addWidget(widget)
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.injector = _Injector(app.cfg)
+        app._insert_transcript = App._insert_transcript.__get__(app)
+        note = app._note_focus = app._note_focus
+        app.qapp = qapp
+        app._watch_focus()  # as App.run does
+        cues: list[str] = []
+        app._beep = cues.append
+
+        def told(live=None) -> str:
+            """Dictate "These words."; the one notification about it."""
+            app.messages.clear()
+            app.injector.inserted.clear()
+            app.injector.copied.clear()
+            cues.clear()
+            app.take("These words.", live)
+            assert len(app.messages) <= 1, app.messages
+            return app.messages[0][0] if app.messages else ""
+
+        def typer(typed: str = "", pending: str = "") -> LiveTyper:
+            live = LiveTyper(app, 1, post_preview=False)
+            live.join, live.is_alive = lambda timeout=None: None, lambda: False
+            live.committed_text = f"{typed} {pending}".strip()
+            live.pending, live.typed_any = pending, bool(typed)
+            return live
+
+        try:
+            window.show()
+            window.activateWindow()
+            for widget in (button, log_view):
+                widget.setFocus()
+                qapp.processEvents()
+                assert app.own_window_focused, widget
+                message = told()
+                assert message.startswith(f"{APP_NAME} has the focus"), message
+                assert "on the clipboard, press Ctrl+V" in message, message
+                assert app.injector.copied == ["These words."] and not app.injector.inserted
+                # Live typing: nothing goes out, and only the rest is copied.
+                live = typer("Said before", "and then")
+                live._flush_pending()
+                assert live.pending == "and then", live.pending
+                message = told(live)
+                assert "the rest of the transcript is on the clipboard" in message, message
+                assert app.injector.copied == [" and then These words."], app.injector.copied
+                assert "— the transcript is on the clipboard" in told(typer())
+                app.cfg["append_space"] = True  # not even the space that ends a take
+                told(typer("Said before"))
+                assert not app.injector.inserted, app.injector.inserted
+                app.cfg["append_space"] = False
+            app.cfg["clipboard_copy"] = "off"
+            for live in (None, typer()):
+                message = told(live)
+                assert message.endswith("copy it from Settings → History.")
+                # None of it was typed, so not "part of the transcript", and
+                # it sounds like every take that put nothing at the cursor.
+                assert "part of" not in message and cues == ["fail"], (message, cues)
+                assert not app.injector.copied and not app.injector.inserted
+            assert "part of the transcript was not typed" in told(typer("Said before"))
+            assert not cues, cues
+            app.cfg["history_enabled"] = False
+            assert "discarded: the history and the clipboard copy are both off" in told()
+            app.cfg["history_enabled"], app.cfg["clipboard_copy"] = True, "on_failure"
+
+            for widget in (field, prompt, None):
+                if widget is None:
+                    window.hide()  # another program's window is in front
+                else:
+                    widget.setFocus()
+                qapp.processEvents()
+                assert not app.own_window_focused, widget
+                assert told() == "" and app.injector.inserted == ["These words."], widget
+                live = typer("Said before", "and then")
+                live._flush_pending()
+                assert app.injector.inserted[-1] == " and then" and not live.pending
+            # A modifier held down over live typing's remainder: the same two.
+            for held_after, mode, says, cue in (
+                (0, "off", "— the transcript was not typed —", ["fail"]),
+                (0, "on_failure", "— the transcript is on the clipboard", ["fail"]),
+                (5, "off", "— part of the transcript was not typed —", []),
+                (5, "on_failure", "— the rest of the transcript is on the clipboard", []),
+            ):
+                app.injector.held_after, app.cfg["clipboard_copy"] = held_after, mode
+                # A missing end space alone does not count as "part of" it.
+                app.cfg["append_space"] = not app.cfg["append_space"]
+                message = told(typer())
+                assert message.startswith("A modifier key was held down") and says in message, (
+                    message
+                )
+                assert cues == cue, (message, cues)
+            # A window in which nothing has the focus counts too: only the
+            # second signal of App._watch_focus tells of that one.
+            bare.show()
+            bare.activateWindow()
+            qapp.processEvents()
+            assert qapp.focusWidget() is None and app.own_window_focused
+            # Not the tray icon, which embeds as such a window on X11 and stays
+            # Qt's active one: no transcript was inserted there any more.
+            tray_icon.show()
+            tray_icon.activateWindow()
+            qapp.processEvents()
+            assert qapp.activeWindow() is tray_icon and not app.own_window_focused
+        finally:
+            qapp.focusChanged.disconnect(note)
+            qapp.focusWindowChanged.disconnect(note)
+            for widget in (window, bare, tray_icon):
+                widget.deleteLater()
+            qapp.processEvents()
+
+
+def _tray_menu_gives_the_front_back():
+    """A take started or stopped from the tray menu puts its text into the
+    window the user came from (W1). The click on the tray icon leaves the
+    Windows taskbar in front, also when the menu is closed again: the paste
+    went to the taskbar and the text was nowhere to be seen.
+
+    `App._poll` notes the window in front, the menu's entries that open no
+    window give the front back to it, not only the ones for a take — also when a
+    flyout, Start or Task View was open in between. Where that cannot be had —
+    the window was closed, minimized or cloaked, Windows refuses, the user came
+    from the desktop — the taskbar counts like an own window: clipboard and a
+    notification. Not while it is in front only for the click that changes to
+    another window."""
+    import ctypes
+    import types
+
+    from PySide6.QtWidgets import QMenu
+
+    from listen_to_me import foreground
+    from listen_to_me import tray as tray_module
+    from listen_to_me.app import App
+    from listen_to_me.livetype import LiveTyper
+
+    taskbar, editor, desktop, closed, focus = 1, 2, 3, set(), {}
+    classes = {taskbar: "Shell_TrayWnd", editor: "Notepad", desktop: "Progman", 9: "Edit"}
+    screen = types.SimpleNamespace(
+        front=editor, minimized=False, refuses=False, owner=700, cloaked=0
+    )
+    clock = types.SimpleNamespace(now=0.0, at=None)  # `at`: when the editor is up
+
+    def sleep(seconds):
+        clock.now += seconds
+        if clock.at is not None and clock.now >= clock.at:
+            screen.front, clock.at = editor, None
+
+    def class_name(window, name, _size):
+        name.value = classes[window]
+
+    def process(window, pid):
+        if pid is not None:
+            pid._obj.value = 0 if window in closed else screen.owner
+        return window
+
+    def to_front(window):
+        if screen.refuses:
+            return 0
+        screen.front = window
+        return 1
+
+    def gui_info(thread, info):
+        assert info._obj.cbSize == ctypes.sizeof(foreground._GuiThreadInfo)
+        info._obj.hwndFocus = focus.get(thread)
+        return 1
+
+    def attribute(_window, which, value, size):
+        assert (which, size) == (14, 4)
+        value._obj.value = screen.cloaked
+        return 0
+
+    dwmapi = types.SimpleNamespace(DwmGetWindowAttribute=attribute)
+    user32 = types.SimpleNamespace(
+        GetForegroundWindow=lambda: screen.front,
+        SetForegroundWindow=to_front,
+        IsWindowVisible=lambda window: window not in closed,
+        IsIconic=lambda _window: screen.minimized,
+        GetClassNameW=class_name,
+        GetWindowThreadProcessId=process,
+        GetGUIThreadInfo=gui_info,
+    )
+    poll = types.SimpleNamespace(_quitting=True)  # nothing but the look at the front
+    qapp = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        app = _StoringApp(Path(tmp))
+        app.insert = lambda text: app.inserted.append(text)
+        app.type_plain = lambda text: app.inserted.append(text) or ""
+        app.type_plain_blocking = app.type_plain
+        app.cursor_text, app.trailing_space = lambda text: text, lambda: ""
+        app.clipboard_mode = lambda: "on_failure"
+        app._insert_transcript, app._beep = App._insert_transcript.__get__(app), lambda _cue: None
+        stub = _StubApp(Path(tmp))
+        tray = tray_module.Tray(stub)
+        tray.start()
+        popup = QMenu()
+        popup.addAction("Start recording")
+
+        def choose(action, came_from=editor):
+            """Right-click on the tray icon, then `action`; what is in front."""
+            screen.front = came_from
+            App._poll(poll)
+            screen.front = taskbar
+            App._poll(poll)
+            action.trigger()
+            return screen.front
+
+        def told(**kwargs) -> str:
+            app.messages.clear()
+            app.inserted.clear()
+            app.clipboard.clear()
+            app.take("These words.", **kwargs)
+            assert bool(app.inserted) != bool(app.messages), (app.inserted, app.messages)
+            return app.messages[0][0] if app.messages else ""
+
+        real_time = foreground.time
+        foreground.time = types.SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+        try:
+            # No winmm: the microphone submenu goes by PortAudio's list alone.
+            with _win32(user32=user32, dwmapi=dwmapi), _quiet("winmm"):
+                foreground._user32.cache_clear()
+                foreground._dwmapi.cache_clear()
+                for action, event in (
+                    (tray._act_toggle, ("toggle",)),
+                    (tray._act_system, ("toggle", "system")),
+                    (tray._act_cancel, ("cancel",)),
+                    (tray._act_original, ("copy_original",)),
+                ):
+                    stub.posts.clear()
+                    assert choose(action) == editor and stub.posts == [event], stub.posts
+                    assert told() == "" and app.inserted == ["These words."]
+                # Every entry of the idle menu, submenus included.
+                opens = {"settings", "updates", "open_config", "open_log", "help", "history",
+                         "quit_request"}
+                seen = set()
+
+                def entries(menu):
+                    menu.aboutToShow.emit()
+                    for action in menu.actions():
+                        if action.menu() is not None:
+                            yield from entries(action.menu())
+                        elif action.isEnabled() and not action.isSeparator():
+                            yield action
+
+                for action in entries(tray._icon.contextMenu()):
+                    if action.text() == "Project page":
+                        continue  # starts the browser itself
+                    stub.posts.clear()
+                    front = choose(action)
+                    seen.add(stub.posts[0][0])
+                    expected = taskbar if stub.posts[0][0] in opens else editor
+                    assert front == expected, (action.text(), stub.posts)
+                assert seen == opens | {
+                    "toggle", "copy_last", "copy_text", "set_language", "set_input_device",
+                    "toggle_assistant", "toggle_hotkey_pause", "toggle_overlay",
+                    "reset_overlay_position", "unload_model",
+                }, seen
+                # The app's own menu is no window anybody works in.
+                popup.popup(popup.pos())
+                qapp.processEvents()
+                screen.front = desktop
+                App._poll(poll)
+                popup.close()
+                screen.front = taskbar
+                assert foreground.give_back() and screen.front == editor
+
+                for change, undo in (
+                    (lambda: closed.add(editor), closed.clear),
+                    # Its number belongs to a window of another program by now.
+                    (lambda: setattr(screen, "owner", 701), lambda: setattr(screen, "owner", 700)),
+                    (lambda: setattr(screen, "minimized", True),
+                     lambda: setattr(screen, "minimized", False)),
+                    (lambda: setattr(screen, "cloaked", 2),
+                     lambda: setattr(screen, "cloaked", 0)),
+                    (lambda: setattr(screen, "refuses", True),
+                     lambda: setattr(screen, "refuses", False)),
+                ):
+                    screen.front = editor
+                    App._poll(poll)
+                    screen.front = taskbar
+                    change()
+                    tray._act_toggle.trigger()
+                    assert screen.front == taskbar
+                    message = told()
+                    assert message.startswith("The taskbar has the focus"), message
+                    assert "on the clipboard, press Ctrl+V" in message, message
+                    assert app.clipboard == ["These words."], app.clipboard
+                    undo()
+                # Something of the shell over the window, closed by the click.
+                for classes[desktop] in (
+                    "Windows.UI.Core.CoreWindow",
+                    "ControlCenterWindow",
+                    "XamlExplorerHostIslandWindow",
+                    "MultitaskingViewFrame",
+                    "ForegroundStaging",
+                ):
+                    screen.front = editor
+                    App._poll(poll)
+                    assert choose(tray._act_toggle, desktop) == editor, classes[desktop]
+                # Live typing waits for a window that takes text.
+                screen.front = taskbar
+                live = LiveTyper(app, 1, post_preview=False)
+                live.pending = "and then"
+                live._flush_pending()
+                assert live.pending == "and then" and not app.inserted
+                for name in (
+                    "Shell_SecondaryTrayWnd",
+                    "NotifyIconOverflowWindow",
+                    "TopLevelWindowForOverflowXamlIsland",
+                ):
+                    classes[taskbar] = name
+                    assert choose(tray._act_toggle) == editor
+                    screen.front = taskbar
+                    assert told().startswith("The taskbar has the focus")
+                # Changing windows during the transcription: up after 0.2 s, and
+                # with nothing in front at all between the two.
+                typed = types.SimpleNamespace(  # a live take with nothing typed yet
+                    committed_text="", committed_frames=0, join=lambda timeout: None,
+                    is_alive=lambda: False, hand_over=lambda: ("", False),
+                )
+                for live_take, between in ((None, taskbar), (typed, taskbar), (None, None)):
+                    screen.front, clock.at = between, clock.now + 0.2
+                    assert told(live=live_take) == "" and app.inserted, (live_take, between)
+                    assert screen.front == editor, "inserted before the window was up"
+                # Never up, and an own window, which nothing waits for.
+                screen.front, since = taskbar, clock.now
+                assert told() and 0.3 <= clock.now - since < 0.4, clock.now - since
+                since, app.own_window_focused = clock.now, True
+                assert told() and clock.now == since
+                live._flush_pending()
+                assert clock.now == since
+                app.own_window_focused = False
+                live._flush_pending()
+                assert clock.now == since, "live typing has the next tick to look again"
+                # From the desktop no window is brought up that was left before.
+                for classes[desktop] in ("Progman", "WorkerW"):
+                    assert choose(tray._act_toggle, desktop) == taskbar
+                    screen.front = desktop
+                    assert told().startswith("The desktop has the focus")
+                focus[desktop] = 9  # a file is being renamed there
+                assert told() == ""
+                screen.front = editor
+                live._flush_pending()
+                assert app.inserted[-1] == "and then" and not live.pending
+            assert foreground.textless_front(app) == "" or sys.platform == "win32"
+        finally:
+            foreground.time = real_time
+            foreground._user32.cache_clear()
+            foreground._dwmapi.cache_clear()
+            foreground._worked_in = None
+            popup.deleteLater()
+            tray._icon.hide()
+
+
+def _typing_on_windows_sends_characters():
+    """On Windows every typed character goes out as the character it is (W2).
+    pynput pressed its key instead where the layout has one without Shift:
+    Caps Lock then turned a transcript to upper case, and a dead key swallowed
+    the space after it or made one letter of two. For "Simulate typing" and
+    live typing alike; an emoji is two UTF-16 units pressed in a row. A text of
+    which Windows took nothing is a failed insertion, told and copied."""
+    import ctypes
+    import types
+
+    from listen_to_me import injector, unicode_input
+    from listen_to_me.app import App
+    from listen_to_me.injector import Injector
+    from listen_to_me.livetype import LiveTyper
+
+    calls: list[list[tuple[int, int]]] = []
+    accepts = [True]
+    error = [0]
+
+    def send_input(count, array, size):
+        assert size == ctypes.sizeof(unicode_input._Input)
+        assert size == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28), size
+        assert all(array[at].type == 1 and not array[at].value.ki.wVk for at in range(count))
+        keys = [array[at].value.ki for at in range(count)]
+        calls.append([(key.wScan, key.dwFlags) for key in keys])
+        taken = accepts[0] and keys[0].wScan != ord("§")
+        error[0] = 0 if taken else 5
+        return count if taken else 0
+
+    def typed() -> str:
+        """The text of the presses; every unit has its release in the same call."""
+        units = []
+        for events in calls:
+            pressed = [unit for unit, flags in events if flags == 0x4]
+            assert pressed == [unit for unit, flags in events if flags == 0x6], events
+            assert len(pressed) * 2 == len(events), events
+            units += pressed
+        return b"".join(unit.to_bytes(2, "little") for unit in units).decode("utf-16-le")
+
+    cfg = {
+        "injection_mode": "type",
+        "clipboard_copy": "off",
+        "append_space": True,
+        "drop_final_period": False,
+    }
+    text = "The dogs' owner said 'em all: ^ ` ´ é ß ñ „so“ 9 😀"
+    down, injector.modifiers_down = injector.modifiers_down, lambda: False
+    told, log = [], unicode_input.log
+    try:
+        with _win32(user32=types.SimpleNamespace(SendInput=send_input)), _quiet(
+            "unicode_input", "foreground"
+        ):
+            Injector(cfg).insert(text + "\nnext\tline")
+            assert typed() == text + " next line ", typed()
+            assert [0xD83D, 0xDE00] in [[unit for unit, _flags in events[:2]] for events in calls]
+            calls.clear()
+            assert Injector(cfg).type_plain(" " + text) == ""
+            assert typed() == " " + text, typed()
+            accepts[0] = False  # the lock screen: no exception into live typing, and no loss
+            assert Injector(cfg).type_plain(" kept") == " kept"
+            with tempfile.TemporaryDirectory() as tmp, _quiet("app"):
+                app = _StoringApp(Path(tmp))
+                app.injector = Injector({**cfg, "clipboard_copy": "on_failure"})
+                app.injector.copy_to_clipboard = app.copy_to_clipboard
+                app._insert_transcript = App._insert_transcript.__get__(app)
+                app.take("These words.")
+                assert app.messages == [
+                    ("Could not insert the text (Windows took no typing: the lock screen or a "
+                     "prompt had the keyboard) — it is on the clipboard, press Ctrl+V.", True)
+                ], app.messages
+                assert app.clipboard == ["These words."], app.clipboard
+                # Live typing keeps its words for the next try, and what the end
+                # of the take cannot type either goes to the clipboard.
+                blocking = app.injector.type_plain_blocking
+                app.injector.type_plain_blocking = lambda owed: blocking(owed, timeout=0)
+                live = LiveTyper(app, 1, post_preview=False)
+                live.join, live.is_alive = lambda timeout=None: None, lambda: False
+                live.committed_text = live.pending = "Said before"
+                live._flush_pending()
+                assert live.pending == "Said before" and not live.typed_any
+                app.messages.clear()
+                app.clipboard.clear()
+                app.take("These words.", live)
+                assert app.messages == [
+                    ("Windows took no typing: the lock screen or a prompt had the keyboard — "
+                     "the transcript is on the clipboard, press Ctrl+V.", True)
+                ], app.messages
+                assert app.clipboard == ["Said before These words."], app.clipboard
+                # One character refused is a text that is there; the reason is
+                # read before the next call replaces it.
+                accepts[0], ctypes.get_last_error = True, lambda: error[0]
+                app.messages.clear()
+                unicode_input.log = types.SimpleNamespace(warning=lambda *said: told.append(said))
+                app.take("§ 12.")
+                assert not app.messages and [said[1:] for said in told] == [(1, 6, 5)], told
+    finally:
+        injector.modifiers_down, unicode_input.log = down, log
+
+
 def _contrast(a: str, b: str) -> float:
     """WCAG contrast ratio between two "#rrggbb" palette tokens."""
 
@@ -6818,6 +9587,21 @@ def _mute_keybind_survives_a_superseded_stop():
     assert ("press", "shift") in events, "a toggle target must be re-tapped"
     assert mute._held == [] and mute._toggles == []
 
+    # A tap that fails midway leaves no key down, nor on the books, where the
+    # hotkeys ask what the app holds.
+    def _fails(key):
+        if key == "x":
+            raise RuntimeError("the key could not be sent")
+        events.append(("press", key))
+
+    events.clear()
+    mute._controller.press = _fails
+    mute._toggles = [["shift", "x"]]
+    with mute._lock:
+        mute._undo()
+    assert ("press", "shift") in events and ("release", "shift") in events, events
+    assert mute._held == [], mute._held
+
     # A worker whose generation was bumped must not touch a key at all.
     events.clear()
     mute._held = ["ctrl"]
@@ -6825,6 +9609,109 @@ def _mute_keybind_survives_a_superseded_stop():
     assert events == [], "a superseded worker must not send keys"
     assert mute._held == ["ctrl"], "...and must leave the bookkeeping alone"
     assert not mute._lock.locked(), "the lock must be released either way"
+
+
+def _mute_keybind_does_not_wait_for_itself():
+    """A push-to-mute keybind with a modifier is let go the moment the take is
+    over (B30). The stop waited for the keyboard to go quiet first, and what it
+    saw held was that very keybind: the app stayed muted and the text waited
+    for the full timeout. The wait stays for the tap of a toggle target.
+
+    And while such a key is down nothing can be typed, so live typing names
+    the app in its way instead of silently typing nothing."""
+    import types
+
+    from listen_to_me import injector, settings_ui
+    from listen_to_me.app import App
+    from listen_to_me.integrations import MuteIntegrations, modifier_hold_target
+    from listen_to_me.settings_ui import SettingsWindow
+
+    obs = {"name": "OBS", "enabled": True, "mode": "hold", "hotkey": "<ctrl>+<shift>+<f8>"}
+    discord = {"name": "Discord", "enabled": True, "mode": "toggle", "hotkey": "<alt>+m"}
+
+    class _FakeCriticalBox:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        shown: list = []
+
+        @classmethod
+        def critical(cls, *args, **_kwargs):
+            cls.shown.append(args[-1])
+
+    real_down, real_box = injector.modifiers_down, settings_ui.QMessageBox
+    _ensure_qapp()
+    with _fake_pynput() as send, tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["integrations"]["mute_while_recording"] = True
+        polls: list = []
+
+        def held() -> int:
+            """How many keys the app itself has down."""
+            return sum(1 if kind == "+" else -1 for kind, _key in send.sent)
+
+        def user_lets_go_on_the_third_poll():
+            polls.append(held())
+            return held() > 0 or len(polls) < 3
+
+        try:
+            for targets, start, polled in (([obs], 3, []), ([obs, discord], 7, [0, 0, 0])):
+                stub.cfg["integrations"]["targets"] = targets
+                mute = MuteIntegrations(stub.cfg)
+                injector.modifiers_down = lambda: False
+                send.sent.clear()
+                mute._activate(mute._generation, mute._active_targets())
+                assert (len(send.sent), held()) == (start, 3), send.sent
+                polls.clear()
+                injector.modifiers_down = user_lets_go_on_the_third_poll
+                mute._deactivate(mute._generation)
+                assert polls == polled, polls  # never while it holds the keybind
+                assert held() == 0 and mute._held == [] == mute._toggles, send.sent
+                assert len(send.sent) == start + 3 + (4 if discord in targets else 0), send.sent
+        finally:
+            injector.modifiers_down = real_down
+
+        # Only an enabled, sound push-to-mute keybind with a modifier counts.
+        def blocker(on=True, **changes):
+            return modifier_hold_target(
+                {"mute_while_recording": on, "targets": [discord, 7, {**obs, **changes}]}
+            )
+
+        assert blocker()["name"] == "OBS"
+        for changes in (
+            {"on": False}, {"enabled": False}, {"mode": "toggle"}, {"hotkey": "<f8>"},
+            {"hotkey": "nonsense"}, {"hotkey": ""},
+        ):
+            assert blocker(**changes) is None, changes
+        assert modifier_hold_target(None) is None
+
+        # The take itself …
+        stub.cfg["integrations"]["targets"] = [obs]
+        stub.cfg["hotkey"], stub.cfg["live_typing"] = "<f9>", True
+        app = types.SimpleNamespace(
+            cfg=stub.cfg, transcriber=types.SimpleNamespace(preview_segments=None)
+        )
+        reason = App._live_typing_gate(app)
+        assert reason is not None and "OBS" in reason, reason
+        # … the hint under the box, which follows an edit on the other page …
+        settings_ui.QMessageBox = _FakeCriticalBox
+        window = SettingsWindow(stub)
+        try:
+            window._show_page("General")
+            hint = window._live_typing_hint
+            assert not hint.isHidden() and "“OBS”" in hint.text(), hint.text()
+            # … and Save, which puts the caret where it can be changed.
+            assert window._validate(window._collect()) is False
+            assert "“OBS”" in _FakeCriticalBox.shown[-1], _FakeCriticalBox.shown
+            row = window._target_rows[0]
+            assert window.focusWidget() is row.hotkey_edit
+            row.hotkey_edit.setText("<f8>")
+            window._show_page("General")
+            assert hint.isHidden(), hint.text()
+            assert window._validate(window._collect()) is True, _FakeCriticalBox.shown
+            stub.cfg["integrations"]["targets"] = [{**obs, "hotkey": "<f8>"}]
+            assert App._live_typing_gate(app) is None
+        finally:
+            settings_ui.QMessageBox = real_box
+            window.force_close()
 
 
 def _mute_keybind_worker_failure_is_logged():
@@ -6956,6 +9843,48 @@ def _single_instance_guard():
             assert hits == [1]  # the garbage connection must not have fired it
         finally:
             first.release()  # unlock so the temp dir can be removed on Windows
+
+
+def _second_start_hands_over_the_foreground():
+    """A second start allows the running instance to come to the front, before
+    it asks it to (W3): Windows lets only the program the user has just started
+    do that, and the window stayed behind with a flashing taskbar button. Off
+    Windows, and where the call fails, the ping goes out all the same."""
+    import threading
+    import types
+
+    from listen_to_me import singleinstance
+
+    order: list = []
+    shown = threading.Event()
+
+    def allow(process):
+        order.append(process)
+        return 1
+
+    def on_activate():
+        order.append("shown")
+        shown.set()
+
+    def ping() -> list:
+        order.clear()
+        shown.clear()
+        assert singleinstance.notify_running_instance(port)
+        assert shown.wait(5.0), "the ping never reached the running instance"
+        return list(order)
+
+    holder = singleinstance.SingleInstance(0)
+    port = holder.start_server(on_activate)
+    assert port
+    try:
+        with _win32(user32=types.SimpleNamespace(AllowSetForegroundWindow=allow)):
+            assert ping() == [0xFFFFFFFF, "shown"], order
+        with _win32():  # no user32 to be had
+            assert ping() == ["shown"], order
+        if sys.platform != "win32":
+            assert ping() == ["shown"], order
+    finally:
+        holder.release()
 
 
 def _activation_port_is_exclusive():
@@ -7266,6 +10195,668 @@ def _hotkey_modifier_only_toggle():
     assert keys("+ctrl", "+alt", "-alt", "+alt", "-alt", "-ctrl") == 4  # Ctrl held, Alt twice
 
 
+@contextlib.contextmanager
+def _fake_pynput():
+    """pynput.keyboard as far as the hotkeys need it, without a display.
+
+    Yields `send(*events)`: "+shift" presses a key and "-shift" releases it, on
+    every listener started and not stopped, in the order they were started; an
+    "!" in front marks the event as synthesized, which `GlobalHotKeys` ignores
+    and a plain `Listener` cannot tell apart, as in the real library.
+    `send.started` is that list of listeners. A `Controller` reaches them too,
+    the way X11 delivers its keys or, without `send.x11`, Windows and macOS do,
+    and `send.sent` records them.
+    `send.settle()` lets the release debounce of the hold mode pass."""
+    import enum
+    import inspect
+    import threading
+    import types
+
+    from listen_to_me import hotkeys
+
+    class _KeyCode:
+        def __init__(self, vk=None, char=None):
+            self.vk, self.char = vk, char
+
+        @classmethod
+        def from_vk(cls, vk):
+            return cls(vk=vk)
+
+        def __eq__(self, other):
+            return isinstance(other, _KeyCode) and (self.vk, self.char) == (other.vk, other.char)
+
+        def __hash__(self):
+            return hash((self.vk, self.char))
+
+    class _Key(enum.Enum):
+        ctrl, ctrl_l, ctrl_r = _KeyCode(0x11), _KeyCode(0xA2), _KeyCode(0xA3)
+        alt, alt_l, alt_r = _KeyCode(0x12), _KeyCode(0xA4), _KeyCode(0xA5)
+        shift, shift_r = _KeyCode(0xA0), _KeyCode(0xA1)
+        space, f8, f9 = _KeyCode(0x20), _KeyCode(0x77), _KeyCode(0x78)
+
+    def parse(combo):
+        # Like pynput: a plain modifier stays a Key, every other named key is
+        # its virtual-key code, a character is a char-only KeyCode.
+        keys = []
+        for token in combo.split("+"):
+            if len(token) == 1:
+                keys.append(_KeyCode(char=token))
+            elif token[:1] == "<" and token[1:-1] in _Key.__members__:
+                key = _Key[token[1:-1]]
+                keys.append(key if key in (_Key.ctrl, _Key.alt, _Key.shift) else key.value)
+            else:
+                raise ValueError(token)
+        return keys
+
+    class _Listener:
+        def __init__(self, on_press, on_release):
+            self.callbacks = {"+": on_press, "-": on_release}
+
+        def start(self):
+            send.started.append(self)
+
+        def stop(self):
+            if self in send.started:
+                send.started.remove(self)
+
+        def canonical(self, key):
+            if not isinstance(key, _Key):
+                return key
+            plain = key.name.split("_")[0]
+            return _Key[plain] if plain in ("ctrl", "alt", "shift") else key.value
+
+        def deliver(self, kind, key, injected):
+            handler = self.callbacks[kind]
+            handler(*(key, injected)[: len(inspect.signature(handler).parameters)])
+
+    class _GlobalHotKeys(_Listener):
+        def __init__(self, hotkeys):
+            ((combo, self.fire),) = hotkeys.items()
+            self.keys, self.down = set(parse(combo)), set()
+
+        def deliver(self, kind, key, injected):
+            key = self.canonical(key)
+            if injected or key not in self.keys:
+                return
+            fresh = kind == "+" and key not in self.down
+            (self.down.add if kind == "+" else self.down.discard)(key)
+            if fresh and self.down == self.keys:
+                self.fire()
+
+    def post(kind, key, injected=False):
+        for listener in list(send.started):
+            listener.deliver(kind, key, injected)
+
+    def send(*events):
+        for event in events:
+            kind, name = event.lstrip("!")[0], event.lstrip("!")[1:]
+            key = _Key[name] if name in _Key.__members__ else _KeyCode(char=name)
+            post(kind, key, event.startswith("!"))
+
+    special = {key.value.vk: key for key in _Key}
+
+    class _Controller:
+        """A key with a virtual-key code reaches a listener like a typed one,
+        and once more marked, because the controller reports it as well. A
+        character takes another way and arrives marked only, like every key
+        away from X11."""
+
+        def press(self, key):
+            self.send("+", key)
+
+        def release(self, key):
+            self.send("-", key)
+
+        def send(self, kind, key):
+            send.sent.append((kind, key))
+            vk = getattr(key, "value", key).vk
+            for injected in (True, False) if vk is not None and send.x11 else (True,):
+                post(kind, special.get(vk, key), injected)
+
+    class _Timer:
+        """Run by hand: a pair of auto-repeat events must not depend on how
+        fast this machine is."""
+
+        pending: list = []
+
+        def __init__(self, _delay, work):
+            self.work = work
+
+        def start(self):
+            self.pending.append(self)
+
+        def cancel(self):
+            if self in self.pending:
+                self.pending.remove(self)
+
+    def settle():
+        while _Timer.pending:
+            _Timer.pending.pop(0).work()
+
+    send.started, send.sent, send.settle, send.x11 = [], [], settle, True
+    keyboard = types.ModuleType("pynput.keyboard")
+    keyboard.Key, keyboard.KeyCode = _Key, _KeyCode
+    keyboard.HotKey = types.SimpleNamespace(parse=parse)
+    keyboard.Listener, keyboard.GlobalHotKeys = _Listener, _GlobalHotKeys
+    keyboard.Controller = _Controller
+    pynput = types.ModuleType("pynput")
+    pynput.keyboard = keyboard
+    saved = {name: sys.modules.get(name) for name in ("pynput", "pynput.keyboard")}
+    sys.modules["pynput"], sys.modules["pynput.keyboard"] = pynput, keyboard
+    real_threading = hotkeys.threading
+    hotkeys.threading = types.SimpleNamespace(Timer=_Timer, Lock=threading.Lock)
+    try:
+        yield send
+    finally:
+        hotkeys.threading = real_threading
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+def _larger_hotkey_wins():
+    """Of two recording hotkeys, the one that contains the other gets the press
+    alone (B3). A combo counts as pressed as soon as its keys are down, so
+    Ctrl+Alt+Shift+Space for system audio, the example in the app's own
+    tooltip, also completed the default Ctrl+Alt+Space and both sources
+    answered. Each listener runs on its own thread and may see a key first, so
+    every case runs with either one served first."""
+    from itertools import product
+
+    from listen_to_me import hotkeys, integrations
+    from listen_to_me.app import SOURCE_MIC, SOURCE_SYSTEM, STATE_IDLE, App
+
+    class _App:
+        """Just the parts App._register_hotkey touches."""
+
+        hotkey_paused, state = False, STATE_IDLE
+        _hotkey_clash_notified = None
+        _register_hotkey = App._register_hotkey
+
+        def __init__(self, mic, system):
+            self.cfg = {
+                "hotkey": mic[0],
+                "hotkey_mode": mic[1],
+                "system_audio": {"hotkey": system[0], "hotkey_mode": system[1]},
+            }
+            self.fired: list = []
+            self.integrations = integrations.MuteIntegrations(self.cfg)
+            self.hotkeys, self.system_hotkeys = (
+                hotkeys.Hotkeys(
+                    lambda source=source: self.fired.append(source),
+                    lambda source=source: self.fired.append(f"{source} released"),
+                    self.integrations.holds,
+                    mutes=source == SOURCE_MIC,
+                )
+                for source in (SOURCE_MIC, SOURCE_SYSTEM)
+            )
+
+        def notify(self, message, force=False):
+            raise AssertionError(message)
+
+    small, large = "<ctrl>+<alt>+<space>", "<ctrl>+<alt>+<shift>+<space>"
+    down = "+ctrl_l", "+alt_l", "+shift_r", "+space"
+    up = "-space", "-shift_r", "-alt_l", "-ctrl_l"
+    with _fake_pynput() as send:
+        def run(app, *events):
+            """What fired for `events`, with a debounce passing after them."""
+            app.fired.clear()
+            send(*events)
+            send.settle()
+            return list(app.fired)
+
+        def pairs(one, other):
+            """An App for both owners of the two combos, the listeners
+            served in either order, with the names of their sources."""
+            for mic, system, names in (
+                (one, other, (SOURCE_MIC, SOURCE_SYSTEM)),
+                (other, one, (SOURCE_SYSTEM, SOURCE_MIC)),
+            ):
+                for reverse in (False, True):
+                    app = _App(mic, system)
+                    app._register_hotkey()
+                    assert len(send.started) == 2, send.started
+                    if reverse:
+                        send.started.reverse()
+                    yield app, *names
+                    app.hotkeys.stop()
+                    app.system_hotkeys.stop()
+
+        for small_mode in ("toggle", "hold"):
+            for large_mode in ("toggle", "hold"):
+                for app, less, more in pairs((small, small_mode), (large, large_mode)):
+                    case = small_mode, large_mode, less
+                    held = [f"{more} released"] if large_mode == "hold" else []
+                    assert run(app, *down) == [more], (case, app.fired)
+                    # Shift let go first while Space repeats, the way
+                    # Windows (presses only) and X11 (pairs) report it.
+                    repeats = "+space", "-space", "+space"
+                    assert run(app, "-shift_r", *repeats) == held, (case, app.fired)
+                    assert run(app, "-space", "-alt_l", "-ctrl_l") == [], (case, app.fired)
+                    # The smaller one on its own still works, the next time
+                    # and with the other modifiers still down.
+                    released = [f"{less} released"] if small_mode == "hold" else []
+                    assert run(app, "+ctrl_r", "+alt_l", "+space") == [less], (case, app.fired)
+                    assert run(app, "-space") == released, (case, app.fired)
+                    assert run(app, "+shift_r", "+space") == [more], (case, app.fired)
+                    assert run(app, "-space", "-shift_r") == held, (case, app.fired)
+                    assert run(app, "+space") == [less], (case, app.fired)
+                    assert run(app, "-space", "-alt_l", "-ctrl_r") == released
+                    # Completed before the extra key: it has fired already.
+                    assert run(app, *("+ctrl_l", "+alt_l", "+space", "+shift_r"))[0] == less
+                    run(app, *up)
+                    # The keys the app sends itself (a mute keybind) never
+                    # counted for a toggle combo and still do not.
+                    if small_mode == "toggle":
+                        sent = [f"!{event}" for event in ("+ctrl", "+alt", "+space")]
+                        assert less not in run(app, *sent), (case, app.fired)
+                        run(app, "!-space", "!-alt", "!-ctrl")
+
+        # One key and the same key with a modifier.
+        for app, less, more in pairs(("<f9>", "toggle"), ("<ctrl>+<f9>", "toggle")):
+            assert run(app, "+ctrl_l", "+f9") == [more], app.fired
+            assert run(app, "-ctrl_l", "-f9", "+f9") == [], "a repeat of the held F9 fired"
+            assert run(app, "-f9") == [] and run(app, "+f9", "-f9") == [less], app.fired
+
+        # Modifiers only: the smaller one fires on its release, whether the
+        # extra modifier went down first or last.
+        for large_mode in ("toggle", "hold"):
+            combos = ("<ctrl>+<alt>", "toggle"), ("<ctrl>+<alt>+<shift>", large_mode)
+            for app, less, more in pairs(*combos):
+                for order in (("+shift", "+ctrl", "+alt"), ("+ctrl", "+alt", "+shift")):
+                    fired = run(app, *order, "-shift", "+alt", "-alt", "-ctrl")
+                    assert less not in fired and fired[0] == more, (large_mode, order, fired)
+                assert run(app, "+ctrl", "+alt", "-alt", "-ctrl") == [less], app.fired
+
+        # Two hotkeys that only share keys do not affect each other.
+        for app, less, more in pairs((small, "toggle"), ("<ctrl>+<shift>+m", "toggle")):
+            assert run(app, *down, *up) == [less], app.fired
+
+        # Keys that are not the user's own fingers: those of a remapped or remote
+        # keyboard arrive marked as synthesized and count like any other. So do
+        # the ones the app holds for a mute target during a microphone take, and
+        # as long as it does, every press belongs to the microphone.
+        from pynput.keyboard import Key, KeyCode
+
+        tap, larger_tap = ("+ctrl", "+alt", "-alt", "-ctrl"), "<ctrl>+<alt>+<shift>"
+        f9, larger_f9 = ("+f9", "-f9"), "<ctrl>+<f9>"
+        combos = (
+            ("<ctrl>+<alt>", tap, larger_tap, ("+shift", *tap, "-shift"), "<shift>+<f8>"),
+            ("<f9>", f9, larger_f9, ("+ctrl", *f9, "-ctrl"), "<ctrl>+<shift>+<f8>"),
+        )
+        all_modes = ("toggle", "toggle"), ("toggle", "hold"), ("hold", "hold")
+        remapped = (), ("shift",), ("ctrl",), ("ctrl", "alt", "shift", "f9")
+
+        def fires(app, source, keys, mode, marked=()):
+            """Whether the user's press fired, for `source` alone. A toggle combo
+            never counted marked keys, unless it is one of modifiers only."""
+            fired = run(app, *(f"!{key}" if key[1:] in marked else key for key in keys))
+            deaf = mode == "toggle" and "+f9" in keys and any(key[1:] in marked for key in keys)
+            return fired[:1] == [source] or deaf and not fired
+
+        def app_sends(app, work, *args):
+            """What fired for the keys the app itself sends."""
+            app.fired.clear()
+            work(0, *args)
+            send.settle()
+            return list(app.fired)
+
+        patched = "_wait_for_quiet_modifiers", "_TAP_HOLD_S", "_char_vk"
+        real = [getattr(integrations, name) for name in patched]
+        integrations._wait_for_quiet_modifiers, integrations._TAP_HOLD_S = lambda: True, 0
+        target = {"name": "OBS", "enabled": True, "mode": "hold"}
+        try:
+            for x11, combo, modes, marked in product((False, True), combos, all_modes, remapped):
+                send.x11, (one, press, other, press_larger, target["hotkey"]) = x11, combo
+                for app, less, more in pairs((one, modes[0]), (other, modes[1])):
+                    case, mute = (x11, one, modes, marked, less), app.integrations
+                    presses = (more, press_larger, modes[1]), (less, press, modes[0])
+                    for pressed in presses:
+                        assert fires(app, *pressed, marked), (case, pressed, app.fired)
+                    assert app_sends(app, mute._activate, [target]) == [], (case, app.fired)
+                    if press is tap and modes[1] == "toggle":
+                        run(app, *press_larger)  # spoiled by the app's F8 (#185)
+                    for source, *pressed in presses:
+                        ended = fires(app, SOURCE_MIC, *pressed, marked)
+                        assert ended or source == SOURCE_SYSTEM and not app.fired, (case, pressed)
+                    assert app_sends(app, mute._deactivate) == [], (case, app.fired)
+                    for pressed in presses:
+                        assert fires(app, *pressed, marked), (case, pressed, app.fired)
+
+            for x11, modes in product((False, True), all_modes):
+                send.x11 = x11
+                for app, less, more in pairs(("<f9>", modes[0]), (larger_f9, modes[1])):
+                    # A text expander lets go of the Ctrl the user holds and
+                    # presses it again.
+                    run(app, "+ctrl", "+j", "!-ctrl", "!+ctrl", "-j", "-ctrl")
+                    assert fires(app, more, press_larger, modes[1]), (x11, modes, app.fired)
+                    assert fires(app, less, f9, modes[0]), (x11, modes, app.fired)
+                    # The app's Ctrl goes down while the hotkey still is.
+                    run(app, "+f9")
+                    mute = app.integrations
+                    for target["mode"] in ("hold", "toggle") if less == SOURCE_MIC else ():
+                        for work in ((mute._activate, [target]), (mute._deactivate,)):
+                            assert app_sends(app, *work) == [], (x11, modes, target, app.fired)
+                        assert mute._held == [], target
+            # On Windows a character goes out as its virtual key.
+            integrations._char_vk = {"m": 0x4D}.get
+            target.update(mode="hold", hotkey="<ctrl>+m")
+            mute._activate(0, [target])
+            assert mute.holds({KeyCode(char="m")}) and not mute.holds({KeyCode(char="n")})
+        finally:
+            for name, value in zip(patched, real):
+                setattr(integrations, name, value)
+            send.x11 = True
+
+        # Windows sends no release to the listener while an elevated window or
+        # the lock screen has the keyboard. What was let go there is asked for,
+        # by the physical key: pynput's plain Shift is only the left one.
+        physical: set = set()
+
+        def type_on_windows(app, *events, missed=()):
+            """`run`, with the state Windows reports: it lags one event behind.
+            The releases in `missed` never arrive as events."""
+            app.fired.clear()
+            for event in events + missed:
+                if event not in missed:
+                    send(event)
+                (physical.add if event[0] == "+" else physical.discard)(Key[event[1:]].value.vk)
+            send.settle()
+            return list(app.fired)
+
+        real = hotkeys.held_keys, hotkeys._RECHECK_AFTER_S
+        hotkeys.held_keys = lambda vks: physical & set(vks)
+        try:
+            for one, other, press, press_larger in (
+                (small, large, ("+ctrl_l", "+alt_l", "+space"), down),
+                ("<f9>", "<ctrl>+<f9>", ("+f9",), ("+ctrl_r", "+f9")),
+                ("<ctrl>+<alt>", "<ctrl>+<alt>+<shift>", tap, ("+shift_r", *tap)),
+            ):
+                for mode in ("toggle", "hold"):
+                    for app, less, more in pairs((one, "toggle"), (other, mode)):
+                        hotkeys._RECHECK_AFTER_S = 0.0
+                        let_go = "-shift_r", "-ctrl_r"
+                        type_on_windows(app, "+ctrl_r", "+shift_r", missed=let_go)
+                        if press is tap:  # the Shift spoils one tap, as any key does
+                            assert type_on_windows(app, *tap) == [], app.fired
+                        assert type_on_windows(app, *press) == [less], (one, mode, app.fired)
+                        type_on_windows(app, *(f"-{event[1:]}" for event in press))
+                        assert type_on_windows(app, *press_larger)[:1] == [more], (one, app.fired)
+                        type_on_windows(app, *(f"-{event[1:]}" for event in press_larger))
+                        # A listener that runs late asks about keys that are up
+                        # by now: a tap that short still counts.
+                        hotkeys._RECHECK_AFTER_S = real[1]
+                        assert run(app, *press_larger)[:1] == [more], (one, app.fired)
+                        run(app, *(f"-{event[1:]}" for event in press_larger))
+        finally:
+            hotkeys.held_keys, hotkeys._RECHECK_AFTER_S = real
+
+
+def _hold_ends_with_the_first_key_up():
+    """A hold-mode take ends once any key of the combo is up (#534): the last
+    key pressed is the one that repeats, so with Ctrl let go first its repeats
+    kept the take running until that key came up too. The repeats of a combo
+    still held complete end nothing, and neither does a modifier that comes
+    straight back."""
+    from listen_to_me import hotkeys
+
+    small, large = "<ctrl>+<alt>+<space>", "<ctrl>+<alt>+<shift>+<space>"
+    down = {small: ("+ctrl_l", "+alt_l", "+space"), "<f9>": ("+f9",)}
+    down[large] = "+shift_r", *down[small]
+    with _fake_pynput() as send:
+        pending = hotkeys.threading.Timer.pending
+        # The last key repeats in presses on Windows and macOS, in pairs on X11.
+        for x11 in (False, True):
+            for combo, other in ((small, ""), (small, large), (large, small), ("<f9>", "")):
+                fired: list = []
+                hk = hotkeys.Hotkeys(lambda: fired.append("+"), lambda: fired.append("-"))
+                hk.register(combo, "hold", other)
+                keys, last = down[combo], down[combo][-1]
+                repeat = (last.replace("+", "-"), last) if x11 else (last,)
+                case = combo, other, x11
+                for key in keys[:-1]:
+                    send(*keys, *repeat * 3)
+                    send.settle()
+                    assert fired == ["+"], (case, key, fired)
+                    send(key.replace("+", "-"), key)  # up and straight down again
+                    send.settle()
+                    assert fired == ["+"], (case, key, fired)
+                    send(key.replace("+", "-"))
+                    (timer,) = pending
+                    send(*repeat * 3)
+                    assert pending == [timer], (case, key, "the repeats put the release off")
+                    send.settle()
+                    assert fired == ["+", "-"], (case, key, fired)
+                    send(*repeat * 3)
+                    send.settle()
+                    assert fired == ["+", "-"], (case, key, "a repeat started a take", fired)
+                    send(*(event.replace("+", "-") for event in keys))
+                    send.settle()
+                    assert fired == ["+", "-"], (case, key, fired)
+                    fired.clear()
+                send(*keys, *repeat)
+                send(last.replace("+", "-"))
+                send.settle()
+                assert fired == ["+", "-"], (case, fired)
+                hk.stop()
+
+
+def _hotkey_change_waits_for_the_release():
+    """Settings saved while a hold-mode hotkey is down leave its listener alone
+    until the key is up and the take is over (B24): a new one never saw the key
+    go down, missed the release, and the take ran on to its length cap — or it
+    took the next repeat of the key for a press. A release that never arrives
+    must not keep the new hotkey dead. And saved during a Settings test that
+    records, they do not arm the hotkey the test paused."""
+    import queue
+    import types
+
+    from listen_to_me import hotkeys
+    from listen_to_me.app import STATE_IDLE, STATE_PROCESSING, STATE_RECORDING, App
+    from listen_to_me.hotkeys import Hotkeys
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    apply_theme(_ensure_qapp())
+
+    class _App(_StubApp):
+        _register_hotkey, _handle, _set_state, _poll = (
+            App._register_hotkey, App._handle, App._set_state, App._poll
+        )
+        _check_length_warning = _check_silent_microphone = lambda self: None
+        _check_silence_auto_stop = _tick_recording_clock = lambda self: None
+
+        def __init__(self, tmp, mode):
+            super().__init__(tmp)
+            self.cfg["hotkey"], self.cfg["hotkey_mode"] = "<f9>", mode
+            self.hotkey_paused, self._settings_window, self.overlay = False, None, None
+            self.events: queue.Queue = queue.Queue()
+            self.tray = types.SimpleNamespace(set_state=lambda state: None)
+            self.integrations = types.SimpleNamespace(
+                on_recording_start=lambda: None, on_recording_stop=lambda: None
+            )
+            self.takes: list = []
+            self.hotkeys, self.system_hotkeys = (
+                Hotkeys(
+                    lambda source=source: self._handle("hotkey_press", source),
+                    lambda source=source: self._handle("hotkey_release", source),
+                )
+                for source in ("mic", "system")
+            )
+            self._register_hotkey()
+
+        def notify(self, message, force=False):
+            raise AssertionError(message)
+
+        def _clear_progress(self):
+            pass
+
+        def _start_recording(self, source):
+            self._source = source
+            self.takes.append("start")
+            self._set_state(STATE_RECORDING)
+
+        def _finish_recording(self):
+            self.takes.append("stop")
+            self._set_state(STATE_PROCESSING)
+
+        def end_take(self):
+            """Not by the hotkey: the length cap, Cancel, a click on the icon."""
+            self._finish_recording()
+            self._set_state(STATE_IDLE)
+            self._poll()
+
+        def save(self, combo, mode):
+            """App.apply_settings, as far as the hotkey is concerned."""
+            self.cfg["hotkey"], self.cfg["hotkey_mode"] = combo, mode
+            self._register_hotkey()
+
+    with _fake_pynput() as send, tempfile.TemporaryDirectory() as tmp:
+        def press(*events):
+            send(*events)
+            send.settle()
+            app._poll()  # the timer that runs every 100 ms
+
+        # The new combination in either mode, saved during the held take.
+        for mode in ("hold", "toggle"):
+            app = _App(Path(tmp), "hold")
+            press("+f9")
+            app.save("<f8>", mode)
+            assert app.takes == ["start"] and app.state == STATE_RECORDING
+            press("-f9")
+            assert app.takes == ["start", "stop"], (mode, app.takes)
+            assert app.state == STATE_PROCESSING, app.state
+            app._set_state(STATE_IDLE)
+            app._poll()
+            press("+f9", "-f9")
+            assert app.takes == ["start", "stop"], "the old hotkey is still registered"
+            press("+f8")
+            assert app.takes == ["start", "stop", "start"], "the new hotkey was never registered"
+            press("-f8", *(("+f8", "-f8") if mode == "toggle" else ()))
+            assert app.takes[3:] == ["stop"], (mode, app.takes)
+            app.hotkeys.stop()
+
+        # The take ends while the key is still down (length cap, Cancel, a
+        # click on the icon): its repeats start no ghost take, the release
+        # registers the new combination.
+        for combo in ("<f9>", "<f8>"):
+            app = _App(Path(tmp), "hold")
+            press("+f9")
+            app.save(combo, "hold")
+            app.end_take()
+            press("+f9", "-f9", "+f9")  # X11 repeats in pairs, Windows in presses
+            press("+f9")
+            assert app.takes == ["start", "stop"], (combo, "a ghost take", app.takes)
+            press("-f9")
+            assert app.takes == ["start", "stop"], (combo, app.takes)
+            press(f"+{combo[1:-1]}")
+            assert app.takes[2:] == ["start"], (combo, app.takes)
+            press(f"-{combo[1:-1]}")
+            assert app.takes[3:] == ["stop"], (combo, app.takes)
+            app.hotkeys.stop()
+        # Windows never reported that release (the lock screen came up): the
+        # key is known to be up, and nothing waits for it.
+        app = _App(Path(tmp), "hold")
+        press("+f9")
+        real = hotkeys.held_keys, hotkeys._RECHECK_AFTER_S
+        hotkeys.held_keys, hotkeys._RECHECK_AFTER_S = lambda vks: set(), 0.0
+        try:
+            app.end_take()
+            app.save("<f8>", "toggle")
+            press("+f8", "-f8")
+            assert app.takes == ["start", "stop", "start"], app.takes
+        finally:
+            hotkeys.held_keys, hotkeys._RECHECK_AFTER_S = real
+            app.hotkeys.stop()
+
+        # The release got lost, the user ends the take with a click and saves.
+        # Windows is asked about a key after a second; elsewhere nobody can be,
+        # but a held key repeats, and one that fell silent is taken to be up.
+        clock = [0.0]
+        real = hotkeys.time, hotkeys.sys, hotkeys.held_keys
+        hotkeys.time = types.SimpleNamespace(monotonic=lambda: clock[0])
+        down: set = set()  # what Windows says
+        try:
+            for platform in ("win32", "darwin", "linux"):
+                hotkeys.sys = types.SimpleNamespace(platform=platform)
+                windows = platform == "win32"
+                hotkeys.held_keys = lambda vks, windows=windows: vks & down if windows else None
+                for combo, mode in (("<f8>", "toggle"), ("<f8>", "hold"), ("<f9>", "toggle")):
+                    case, key = (platform, combo, mode), combo[1:-1]
+                    app = _App(Path(tmp), "hold")
+                    press("+f9")
+                    app.end_take()
+                    app.save(combo, mode)
+                    clock[0] += 3
+                    app._poll()
+                    press(f"+{key}", f"-{key}")
+                    assert app.takes[2:3] == ["start"], (case, "a dead hotkey", app.takes)
+                    app.hotkeys.stop()
+
+                # Really held: for as long as the key repeats nothing registers,
+                # not even between the two halves of a repeat on X11, where the
+                # Ctrl went down long ago.
+                app = _App(Path(tmp), "toggle")
+                app.save("<ctrl>+<f9>", "hold")
+                down |= {0xA2, 0x78}
+                press("+ctrl_l", "+f9")
+                app.end_take()
+                app.save("<f9>", "hold")
+                for _ in range(20):
+                    clock[0] += 0.5
+                    if platform == "linux":
+                        send("-f9")
+                        app._poll()
+                    press("+f9")
+                    assert app.takes == ["start", "stop"], (platform, "a ghost take", app.takes)
+                down.clear()
+                press("-f9", "-ctrl_l")
+                press("+f9")
+                assert app.takes[2:] == ["start"], (platform, app.takes)
+                app.hotkeys.stop()
+
+                # During the take a silent key is no lost release: a modifier
+                # never repeats, and its release still has to end the take.
+                app = _App(Path(tmp), "hold")
+                down.add(0x78)
+                press("+f9")
+                clock[0] += 10
+                app.save("<f8>", "hold")
+                app._poll()
+                down.clear()
+                press("-f9")
+                assert app.takes == ["start", "stop"], (platform, "the take runs on", app.takes)
+                app.hotkeys.stop()
+        finally:
+            hotkeys.time, hotkeys.sys, hotkeys.held_keys = real
+
+        # A toggle take needs no release: the new combination is live at once,
+        # which is what the status lines name.
+        app = _App(Path(tmp), "toggle")
+        press("+f9", "-f9")
+        app.save("<f8>", "toggle")
+        press("+f8", "-f8")
+        assert app.takes == ["start", "stop"], app.takes
+        app.hotkeys.stop()
+
+        # A test that records owns the microphone until it ends.
+        app = _App(Path(tmp), "toggle")
+        window = app._settings_window = SettingsWindow(app)
+        try:
+            window._set_hotkey_paused(True)
+            app.save("<f8>", "toggle")
+            press("+f8", "-f8", "+f9", "-f9")
+            assert app.takes == [] and not send.started, "the hotkey is live during the test"
+            window._set_hotkey_paused(False)
+            press("+f8", "-f8")
+            assert app.takes == ["start"], app.takes
+        finally:
+            window.force_close()
+            app.hotkeys.stop()
+
+
 def _live_typing_logic():
     """The live-typing agreement policy commits only segments that two
     consecutive passes agree on (and that end before the tail guard), text is
@@ -7372,6 +10963,58 @@ def _autostart_refresh():
             assert autostart._refresh_reason(autostart._launch_command()) is None
         finally:
             autostart._launch_args = original
+
+
+def _autostart_creates_a_missing_run_key():
+    """Autostart can be switched on in a Windows profile where no program has
+    registered itself yet (W5): the Run key does not exist there, and opening
+    it to write failed. Reading and removing take a missing key for "no
+    entry" and leave none behind."""
+    import types
+
+    from listen_to_me import autostart
+
+    keys: dict[str, dict[str, str]] = {}
+
+    @contextlib.contextmanager
+    def opened(_root, path, _reserved=0, _access=0):
+        if path not in keys:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        yield path
+
+    def create(root, path, reserved=0, access=0):
+        assert access == winreg.KEY_SET_VALUE, "more access than writing takes"
+        keys.setdefault(path, {})
+        return opened(root, path)
+
+    def query(path, name):
+        if name not in keys[path]:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        return keys[path][name], 1
+
+    winreg = types.ModuleType("winreg")
+    winreg.HKEY_CURRENT_USER, winreg.KEY_SET_VALUE, winreg.REG_SZ = "HKCU", 2, 1
+    winreg.OpenKey, winreg.CreateKeyEx, winreg.QueryValueEx = opened, create, query
+    winreg.SetValueEx = lambda path, name, _reserved, _kind, value: keys[path].update({name: value})
+    winreg.DeleteValue = lambda path, name: keys[path].pop(name)
+    real, args = sys.modules.get("winreg"), autostart._launch_args
+    sys.modules["winreg"], autostart._launch_args = winreg, lambda: ["ListenToMe.exe"]
+    try:
+        with _win32():
+            assert autostart.stored_command() is None
+            autostart.disable()
+            assert not keys, keys
+            autostart.enable()
+            assert autostart.stored_command() == "ListenToMe.exe", keys
+            assert list(keys) == [autostart._WIN_RUN_KEY], keys
+            autostart.disable()
+            assert autostart.stored_command() is None
+    finally:
+        autostart._launch_args = args
+        if real is None:
+            del sys.modules["winreg"]
+        else:
+            sys.modules["winreg"] = real
 
 
 def _autostart_reporting():
@@ -7659,6 +11302,7 @@ def _auto_update_cycle():
 
     from listen_to_me import autoupdate, netutil, updater
     from listen_to_me import autoupdate_rules as rules
+    from listen_to_me.app import App
     from listen_to_me.config import Config
 
     _ensure_qapp()  # _window_open asks Qt for modal widgets and popups
@@ -7687,6 +11331,11 @@ def _auto_update_cycle():
             self._settings_window = None
             self._progress_active = False
             self._quitting = False
+            self.quits = 0
+
+        def _quit(self):
+            self.quits += 1
+            self._quitting = True
 
         def post(self, kind, payload=None):
             self.events.put((kind, payload))
@@ -7761,6 +11410,12 @@ def _auto_update_cycle():
             # --- frozen Windows build: check, download, wait for idle, swap ----
             updater.can_self_update = lambda: True
             assert autoupdate.checks_enabled(cfg)  # despite update_check_on_start off
+            # An unreadable config.json: "on" is the default, not the user's.
+            unreadable = Path(tmp) / "unreadable" / "config.json"
+            unreadable.parent.mkdir()
+            unreadable.write_text('{"auto_update": false, "langu', encoding="utf-8")
+            lost = Config(unreadable)
+            assert lost["auto_update"] is True and not autoupdate.checks_enabled(lost)
             app.state = "recording"
             tick(u)
             assert calls["fetch"] == 1 and app.drain() == [autoupdate.EVENT]
@@ -7782,7 +11437,9 @@ def _auto_update_cycle():
             u._idle_since = time.monotonic() - rules.IDLE_QUIET_S - 1
             tick(u)
             assert calls["apply"] == [], "the waiting file is hashed again first"
-            assert app.drain() == [autoupdate.EVENT, "quit"] and len(calls["apply"]) == 1
+            # …and it quits in the same step as the swap, not through the queue.
+            assert app.drain() == [autoupdate.EVENT] and len(calls["apply"]) == 1
+            assert app.quits == 1 and app._quitting
             record = rules.load_attempt(state_path)
             assert record["tag"] == "v2099.1.1" and record["restart_pending"] is True
             tick(u)  # no second check before the interval is up
@@ -7928,6 +11585,31 @@ def _auto_update_cycle():
             tick(u6)
             assert u6._failures == 1, "no retry before the backoff is up"
 
+            # --- a hotkey press behind the swap starts no take for the quit to drop
+            class _Polled(_Stub):
+                _poll = App._poll
+
+                def _handle(self, kind, payload):
+                    handled.append(kind)
+                    if kind == autoupdate.EVENT:
+                        self.auto_updater.handle(payload)
+
+                def _check_length_warning(self):
+                    handled.append("ticked on after the quit")
+
+            handled: list = []
+            app7 = _Polled(cfg)
+            app7.auto_updater = u7 = autoupdate.AutoUpdater(app7)
+            path = Path(tmp) / "ListenToMe.auto-update.exe"
+            u7._ready, u7._reverifying = (release, path), True
+            u7._idle_since = time.monotonic() - rules.IDLE_QUIET_S - 1
+            swaps = len(calls["apply"])
+            app7.post(autoupdate.EVENT, ("reverified", release, path))
+            app7.post("hotkey_press", "mic")
+            app7._poll()
+            assert len(calls["apply"]) == swaps + 1 and app7.quits == 1
+            assert handled == [autoupdate.EVENT], handled
+
             # --- the switch off: exactly today's behaviour (no checks here) ------
             cfg["auto_update"] = False
             assert not autoupdate.checks_enabled(cfg)
@@ -8007,6 +11689,140 @@ def _auto_update_switches():
             widget.deleteLater()
     finally:
         updater.can_self_update, netutil.verify = saved
+
+
+def _manual_update_waits_for_a_running_take():
+    """A finished manual download never quits the app over a take.
+
+    The download runs beside dictation and used to swap and quit the moment it
+    ended: a recording that ran then was dropped in mid-sentence. While
+    anything records or transcribes — a hotkey press still in App's queue and
+    a recording test of the window included — the file waits, the page says
+    so, and neither the swap nor the quit has started. The page also names
+    unsaved changes, which the restart drops. An open question holds the
+    install back until it is answered, even when the take has ended: "Cancel
+    the update and close?" must not be overtaken by the update. Cancel and
+    closing the window drop the file."""
+    import threading
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from listen_to_me import settings_ui, updater
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    real_apply = updater.apply_update_windows
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        done: list = []
+        updater.apply_update_windows = lambda path: done.append(("swap", stub.state, path))
+        stub._quit = lambda: done.append(("quit", stub.state))
+        window = SettingsWindow(stub)
+        new_exe = Path(tmp) / "ListenToMe.update.exe"
+
+        def downloaded():
+            done.clear()
+            new_exe.write_bytes(b"new build")
+            window._update_busy = window._update_downloading = True
+            window._update_download_label = "v2099.1.1"
+            window._update_cancel_event = threading.Event()
+            window._on_update_downloaded(str(new_exe))
+
+        def waiting(until="the recording is transcribed"):
+            return (
+                not done
+                and new_exe.exists()
+                and window._update_wait_timer.isActive()
+                and not window.update_cancel_button.isHidden()
+                and window.update_banner_title.text() == f"Update ready — installs once {until}"
+                and f"as soon as {until}." in window.update_status.text()
+            )
+
+        try:
+            window.update_cancel_button.setVisible(True)
+            # A press the poll timer has not delivered yet is a take already.
+            stub.queued_state = "recording"
+            downloaded()
+            assert waiting(), (done, window.update_banner_title.text())
+            for state in ("recording", "processing"):
+                stub.state = state
+                window._install_ready_update()
+                assert waiting(), (state, done)
+            stub.state = "idle"
+            for kind in ("tx", "mic"):  # this window's own recording tests
+                window._diag_busy, window._diag_kind = True, kind
+                window._install_ready_update()
+                assert waiting(), (kind, done)
+            # A model it downloads keeps the process, and with it the exe, in
+            # use until the files are complete.
+            window._diag_kind = "model"
+            window._install_ready_update()
+            assert waiting("the model is loaded"), (done, window.update_status.text())
+            window._diag_busy, window._diag_kind = False, None
+
+            # Edits made while it waits are named, and no longer once applied.
+            stub.state = "recording"
+            assert "Unsaved changes" not in window.update_status.text()
+            window.chk_beep.toggle()
+            window._install_ready_update()
+            assert "Unsaved changes" in window.update_status.text()
+            window.chk_beep.toggle()
+            window._install_ready_update()
+            assert "Unsaved changes" not in window.update_status.text()
+
+            # The close question is open when the take ends; answered No.
+            asked: list[str] = []
+
+            class _Box(QMessageBox):
+                @staticmethod
+                def question(parent, title, text, *_args):
+                    asked.append(text)
+                    box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=parent)
+                    box.open()
+                    try:
+                        stub.state = "idle"
+                        window._install_ready_update()  # what the timer does
+                        assert waiting("the open dialog is closed"), ("overtook it", done)
+                    finally:
+                        box.done(0)
+                        box.deleteLater()
+                    return QMessageBox.StandardButton.No
+
+            settings_ui.QMessageBox = _Box
+            try:
+                window.reject()
+            finally:
+                settings_ui.QMessageBox = QMessageBox
+            assert len(asked) == 1 and "Cancel the update" in asked[0], asked
+            assert waiting("the open dialog is closed"), "No on the question dropped the update"
+            window._install_ready_update()
+            assert done == [("swap", "idle", new_exe), ("quit", "idle")], done
+            assert not window._update_wait_timer.isActive()
+            # The quit closes the window: the file the swapper moves must stay.
+            window._cancel_diagnostics()
+            assert new_exe.exists()
+
+            # Nothing running: at once.
+            downloaded()
+            assert [step[0] for step in done] == ["swap", "quit"], done
+
+            # Cancel while it waits, then closing the window while it waits.
+            stub.state = "recording"
+            downloaded()
+            assert waiting()
+            window.update_cancel_button.click()
+            assert not done and not new_exe.exists() and not window._update_busy
+            assert "nothing was installed" in window.update_status.text()
+            window.update_cancel_button.setVisible(True)
+            downloaded()
+            assert waiting()
+            window._force_close = True  # force_close() on a window never shown
+            window.reject()
+            assert not done and not new_exe.exists(), "a closed window still installs"
+            assert not window._update_wait_timer.isActive()
+        finally:
+            updater.apply_update_windows = real_apply
+            _delete_now(app, window)
 
 
 def _updater_release_history_window():
@@ -8221,12 +12037,13 @@ def _insecure_ssl_switch():
 def _insecure_ssl_hub_httpx():
     """netutil drives huggingface_hub >= 1.0 (httpx-based) through
     set_client_factory: enabling installs the insecure client factory,
-    disabling restores the hub's own default factory. The hub is faked at the
-    module boundary — the real package is absent in the light CI env, and the
-    v0.x code path silently doing nothing on v1.x is exactly the bug this
-    guards against. The client package is whichever one the hub's own module
-    binds — httpx on 1.x, httpx2 on 2.x, httpx2 first should both be bound —
-    and enabling builds one client up front, with verification off (#312)."""
+    disabling the verifying one, which keeps the timeouts the hub's own default
+    factory lacks (#534). The hub is faked at the module boundary — the real
+    package is absent in the light CI env, and the v0.x code path silently
+    doing nothing on v1.x is exactly the bug this guards against. The client
+    package is whichever one the hub's own module binds — httpx on 1.x, httpx2
+    on 2.x, httpx2 first should both be bound —
+    and each switch builds one client up front (#312)."""
     import types
 
     from listen_to_me import netutil
@@ -8239,6 +12056,8 @@ def _insecure_ssl_hub_httpx():
         class Client:
             def __init__(self, **kwargs):
                 built.append((name, kwargs["verify"]))
+                # The only place the timeouts come from (#534).
+                assert netutil._bound_hub_request in kwargs["event_hooks"]["request"], kwargs
 
             def close(self):
                 pass
@@ -8247,7 +12066,7 @@ def _insecure_ssl_hub_httpx():
         return module
 
     def default_client_factory():
-        raise AssertionError("factory is only installed, never called here")
+        raise AssertionError("the hub's own factory has no timeouts")
 
     names = ("huggingface_hub", "huggingface_hub.utils", "huggingface_hub.utils._http")
     saved = {name: sys.modules.get(name) for name in names}
@@ -8269,11 +12088,133 @@ def _insecure_ssl_hub_httpx():
             assert netutil._hub_http_module() is getattr(hub_http, expected), bound
             netutil.apply_insecure_ssl(True)
             netutil.apply_insecure_ssl(False)
-            assert calls == [netutil._insecure_hub_client, default_client_factory], bound
-            assert built == [(expected, False)], (bound, built)
+            assert calls == [netutil._insecure_hub_client, netutil._default_hub_client], bound
+            assert built == [(expected, False), (expected, True)], (bound, built)
+            # With the switch off from the start, the first download installs it.
+            netutil._hub_bounded = False
+            netutil.bound_hub_requests()
+            netutil.bound_hub_requests()
+            assert calls[2:] == [netutil._default_hub_client], bound
     finally:
         netutil.apply_insecure_ssl(False)
         for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+def _hub_requests_time_out():
+    """A Hugging Face server that accepts the connection and never answers must
+    not hold the app in "processing" (#534): the hub's metadata request passes
+    an explicit ``timeout=None``, so the limit is filled in per request — by
+    the httpx hook, or around ``send`` on the requests-based hub — and only
+    where the hub set none itself. A larger limit the user gave the hub counts
+    for it too, and hf-xet, which moves the files on its own HTTP stack, gets
+    its limits through the environment. Every backend asks for it before the first
+    network call of a load that is not cached, and never for a cached one."""
+    from types import ModuleType, SimpleNamespace
+
+    from listen_to_me import (
+        netutil,
+        transcriber,
+        transcriber_openvino,
+        transcriber_parakeet,
+    )
+    from listen_to_me.config import DEFAULTS
+
+    saved_hub = sys.modules.get("huggingface_hub")
+    try:
+        for etag, download, expected in ((10, 10, 0), (10, 45, 45), (60, None, 60)):
+            hub = ModuleType("huggingface_hub")
+            hub.constants = SimpleNamespace(
+                HF_HUB_ETAG_TIMEOUT=etag, HF_HUB_DOWNLOAD_TIMEOUT=download
+            )
+            sys.modules["huggingface_hub"] = hub
+            assert netutil._hub_timeout() == max(netutil._HUB_TIMEOUT_S, expected), (etag, download)
+        saved_env = {name: os.environ.pop(name, None) for name in netutil._XET_ENVIRONMENT}
+        try:
+            os.environ["HF_XET_CLIENT_READ_TIMEOUT"] = "7m"  # the user's own value wins
+            netutil.bound_hub_requests()
+            seen = {name: os.environ.get(name) for name in netutil._XET_ENVIRONMENT}
+            assert seen == {
+                "HF_XET_CLIENT_READ_TIMEOUT": "7m",
+                "HF_XET_CLIENT_CONNECT_TIMEOUT": "20s",
+                "HF_XET_CLIENT_RETRY_MAX_ATTEMPTS": "2",
+            }, seen
+        finally:
+            for name, value in saved_env.items():
+                os.environ.pop(name, None)
+                if value is not None:
+                    os.environ[name] = value
+    finally:
+        if saved_hub is None:
+            sys.modules.pop("huggingface_hub", None)
+        else:
+            sys.modules["huggingface_hub"] = saved_hub
+
+    limit = netutil._hub_timeout()
+    assert 10 < limit
+    request = SimpleNamespace(
+        extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool")), "sni": "x"}
+    )
+    netutil._bound_hub_request(request)
+    # Silence is limited; waiting for a free connection of the pool is not.
+    assert request.extensions == {
+        "timeout": {"connect": limit, "read": limit, "write": limit, "pool": None},
+        "sni": "x",
+    }, request.extensions
+    own = {"connect": 3, "read": 3, "write": 3, "pool": 3}
+    request = SimpleNamespace(extensions={"timeout": own})
+    netutil._bound_hub_request(request)
+    assert request.extensions == {"timeout": own}  # the hub's own limit stays
+
+    sent: list = []
+    session = netutil._bounded_session(
+        SimpleNamespace(send=lambda request, **kwargs: sent.append(kwargs["timeout"]))
+    )
+    session.send("r", timeout=None, stream=True)
+    session.send("r", timeout=3)
+    assert sent == [limit, 3], sent
+
+    class _Reached(Exception):
+        pass
+
+    def reached():
+        raise _Reached
+
+    # The optional packages, so the loads get as far as the download.
+    fakes = {name: ModuleType(name) for name in ("openvino_genai", "onnx_asr", "faster_whisper")}
+    saved_modules = {name: sys.modules.get(name) for name in fakes}
+    saved_bound = netutil.bound_hub_requests
+    backends = (
+        (transcriber, transcriber.Transcriber),
+        (transcriber_openvino, transcriber_openvino.OpenVinoTranscriber),
+        (transcriber_parakeet, transcriber_parakeet.ParakeetTranscriber),
+    )
+    saved_probes = [module._model_is_cached for module, _cls in backends]
+    empty = tempfile.TemporaryDirectory()
+    try:
+        sys.modules.update(fakes)
+        netutil.bound_hub_requests = reached
+        for module, cls in backends:
+            for cached in (False, True):
+                module._model_is_cached = lambda *_args, answer=cached: answer
+                try:
+                    # Cached, the load goes on and dies on the empty fake package.
+                    cls(dict(DEFAULTS, model_dir=empty.name)).ensure_loaded()
+                except _Reached:
+                    assert not cached, f"{cls.__name__}: cached, no hub client needed"
+                except Exception as exc:
+                    assert cached, f"{cls.__name__} downloads without a timeout: {exc!r}"
+                else:
+                    raise AssertionError(cls.__name__)
+    finally:
+        empty.cleanup()
+        netutil.bound_hub_requests = saved_bound
+        for (module, _cls), probe in zip(backends, saved_probes, strict=True):
+            module._model_is_cached = probe
+        for name, module in saved_modules.items():
             if module is None:
                 sys.modules.pop(name, None)
             else:
@@ -8522,7 +12463,9 @@ def _compute_type_resolution():
     """"auto" for device/compute type resolves against what CTranslate2
     reports — int8 on the CPU (never the float32 that "default" widened the
     float16 presets to), float16 on a GPU that supports it — and every probe
-    failure falls back to CTranslate2's own resolution instead of raising.
+    failure falls back to CTranslate2's own resolution instead of raising. A
+    GPU-only type on the CPU counts as "auto" (#534): CTranslate2 refuses it
+    there, which failed every take under "Device = CPU" or with no GPU found.
     Uses a fake ctranslate2 module so the check needs no GPU and no real
     install."""
     import sys
@@ -8544,6 +12487,9 @@ def _compute_type_resolution():
         assert resolve_runtime("cpu", "auto") == ("cpu", "int8")
         assert resolve_runtime("cpu", "float32") == ("cpu", "float32")  # explicit wins
         assert resolve_runtime("cuda", "float16") == ("cuda", "float16")  # not probed
+        for gpu_only in ("float16", "int8_float16"):
+            assert resolve_runtime("cpu", gpu_only) == ("cpu", "int8"), gpu_only
+            assert resolve_runtime("auto", gpu_only) == ("cpu", "int8"), gpu_only  # no GPU
         # A CPU without int8 support gets float32, never a type it lacks.
         sys.modules["ctranslate2"] = fake(0, cpu=["float32", "int16"])
         assert resolve_runtime("auto", "auto") == ("cpu", "float32")
@@ -8554,6 +12500,8 @@ def _compute_type_resolution():
         )
         assert resolve_runtime("auto", "auto") == ("cuda", "float16")
         assert resolve_runtime("cpu", "auto") == ("cpu", "int8")  # forced CPU keeps int8
+        assert resolve_runtime("cpu", "float16") == ("cpu", "int8")  # a GPU not in use
+        assert resolve_runtime("auto", "int8_float16") == ("cuda", "int8_float16")
         sys.modules["ctranslate2"] = fake(1, cuda=["float32", "int8"], **cpu_only)
         assert resolve_runtime("auto", "auto") == ("cuda", "int8")
 
@@ -9179,7 +13127,15 @@ def _config_redacts_secrets_in_warnings():
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
             path.write_text(
-                json.dumps({"assistant": {"api_key": ["sk-live-SECRET-VALUE"], "timeout": "abc"}}),
+                json.dumps(
+                    {
+                        "assistant": {
+                            "api_key": ["sk-live-SECRET-VALUE"],
+                            "base_url": ["https://user:SECRET-VALUE@h/v1"],
+                            "timeout": "abc",
+                        }
+                    }
+                ),
                 encoding="utf-8",
             )
             cfg = Config(path=path)
@@ -9598,6 +13554,152 @@ def _mute_keybind_hold_mode_guard():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
+
+
+def _mute_keybind_spares_the_own_hotkeys():
+    """A mute keybind that contains one of the app's own hotkeys is not sent
+    where it would set that hotkey off, and Save refuses it there (B4). With a
+    Ctrl+Space hotkey, Slack's Ctrl+Shift+Space stopped the take it was tapped
+    for and started the next one, endlessly. Where the app's own keys never
+    reach the hotkey, the target keeps muting."""
+    import functools
+
+    from listen_to_me import integrations, settings_ui
+    from listen_to_me.hotkeys import Hotkeys
+    from listen_to_me.integrations import MuteIntegrations, own_hotkey_fired
+    from listen_to_me.settings_ui import SettingsWindow
+
+    slack, space = "<ctrl>+<shift>+<space>", "<ctrl>+<space>"
+
+    class _FakeCriticalBox:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        shown: list = []
+
+        @classmethod
+        def critical(cls, *args, **_kwargs):
+            cls.shown.append(args[-1])
+
+    real_box = settings_ui.QMessageBox
+    _ensure_qapp()
+    with _fake_pynput() as send, tempfile.TemporaryDirectory() as tmp:
+        from pynput.keyboard import Controller, HotKey
+
+        # (hotkey, its mode, keybind, its mode) → set off under X11 / Windows.
+        # A toggle combo is safe on Windows and macOS, where pynput ignores
+        # the keys the app sends; the app's own listener sees them everywhere.
+        for combo, hotkey_mode, keybind, mode, x11, elsewhere in (
+            (space, "toggle", slack, "toggle", True, False),
+            (space, "toggle", slack, "hold", True, False),
+            ("<f9>", "toggle", "<ctrl>+<f9>", "toggle", True, False),
+            ("<f9>", "toggle", "<ctrl_r>+<f9>", "toggle", True, False),
+            (space, "toggle", space, "toggle", True, False),
+            (space, "toggle", "<ctrl>+<shift>+m", "toggle", False, False),
+            (slack, "toggle", space, "toggle", False, False),
+            # X11 marks the characters the app sends, and only those.
+            ("<ctrl>+m", "toggle", "<ctrl>+<shift>+m", "toggle", False, False),
+            ("<ctrl>+m", "hold", "<ctrl>+<shift>+m", "toggle", True, True),
+            # Hold mode: the tap's release ends the take; a hold target is
+            # pressed under a hotkey that is down already.
+            ("<f9>", "hold", "<ctrl>+<f9>", "toggle", True, True),
+            ("<f9>", "hold", "<ctrl>+<f9>", "hold", False, False),
+            # Modifiers only: fires on a clean release, which a key pressed
+            # after them spoils.
+            ("<ctrl>+<shift>", "toggle", "<ctrl>+<shift>+m", "toggle", False, False),
+            ("<ctrl>+<shift>", "toggle", "m+<ctrl>+<shift>", "toggle", True, True),
+            ("", "toggle", slack, "toggle", False, False),
+            ("nonsense", "toggle", slack, "toggle", False, False),
+        ):
+            case = combo, hotkey_mode, keybind, mode
+            off = {"hotkey": "", "hotkey_mode": "toggle"}
+            own = {"hotkey": combo, "hotkey_mode": hotkey_mode}
+            for platform, expected in (("linux", x11), ("win32", elsewhere), ("darwin", elsewhere)):
+                fired = own_hotkey_fired({**own, "system_audio": off}, keybind, mode, platform)
+                assert fired == (("microphone", combo) if expected else None), (case, platform)
+            # The X11 answer is what a hotkey registered like this really does.
+            if Hotkeys.validate(combo) and mode == "toggle":
+                fires: list = []
+                hotkey = Hotkeys(lambda fires=fires: fires.append(1))
+                hotkey.register(combo, hotkey_mode)
+                keys, controller = HotKey.parse(keybind), Controller()
+                for key in keys:
+                    controller.press(key)
+                for key in reversed(keys):
+                    controller.release(key)
+                send.settle()
+                hotkey.stop()
+                assert bool(fires) == x11, (case, fires)
+        # The second source's hotkey counts the same, and a hold target too:
+        # that hotkey is not held during the microphone take that mutes.
+        cfg = {"hotkey": "<f8>", "hotkey_mode": "hold"}
+        cfg["system_audio"] = {"hotkey": "<f9>", "hotkey_mode": "hold"}
+        assert own_hotkey_fired(cfg, "<ctrl>+<f9>", "hold", "win32") == ("system audio", "<f9>")
+
+        # At run time: an older config still has the pair.
+        stub = _StubApp(Path(tmp))
+        cfg = stub.cfg
+        cfg["hotkey"] = space
+        cfg["integrations"]["mute_while_recording"] = True
+        cfg["integrations"]["targets"] = [
+            {"name": "Slack", "enabled": True, "mode": "toggle", "hotkey": slack},
+            {"name": "Discord", "enabled": True, "mode": "toggle", "hotkey": "<ctrl>+<shift>+m"},
+        ]
+        notices: list = []
+        presses: list = []
+        hotkey = Hotkeys(lambda: presses.append(1))
+        hotkey.register(space)
+
+        def take(mute):
+            """The keys one take sends: at its start, then in all."""
+            send.sent.clear()
+            mute._activate(mute._generation, mute._active_targets())
+            started = len(send.sent)
+            mute._deactivate(mute._generation)
+            return started, len(send.sent)
+
+        real_fired = own_hotkey_fired
+        try:
+            integrations.own_hotkey_fired = functools.partial(real_fired, platform="linux")
+            mute = MuteIntegrations(cfg, notify=notices.append)
+            assert take(mute) == (6, 12), send.sent  # Discord's three keys, down and up
+            assert take(mute) == (6, 12), send.sent
+            assert not presses, "the mute keybind set off the recording hotkey"
+            assert len(notices) == 1, notices
+            for part in ("Slack", "Ctrl+Shift+Space", "microphone hotkey Ctrl+Space"):
+                assert part in notices[0], notices
+            integrations.own_hotkey_fired = functools.partial(real_fired, platform="win32")
+            assert take(MuteIntegrations(cfg, notify=notices.append)) == (12, 24), send.sent
+            assert len(notices) == 1, notices
+        finally:
+            integrations.own_hotkey_fired = real_fired
+            hotkey.stop()
+
+        # Save asks the same question and names both combinations.
+        settings_ui.QMessageBox = _FakeCriticalBox
+        window = SettingsWindow(stub)
+        try:
+            settings_ui.own_hotkey_fired = functools.partial(real_fired, platform="linux")
+            assert window._validate(window._collect()) is False
+            message = _FakeCriticalBox.shown.pop()
+            assert "“Slack”" in message and slack in message and space in message, message
+            assert window.focusWidget() is window._target_rows[0].hotkey_edit
+            window._target_rows[0].chk_enabled.setChecked(False)  # off: nobody's business
+            assert window._validate(window._collect()) is True, _FakeCriticalBox.shown
+            window._target_rows[0].chk_enabled.setChecked(True)
+            settings_ui.own_hotkey_fired = functools.partial(real_fired, platform="win32")
+            assert window._validate(window._collect()) is True, _FakeCriticalBox.shown
+            # The very same combination stays refused on every platform.
+            window._target_rows[0].hotkey_edit.setText(space)
+            assert window._validate(window._collect()) is False
+            assert "same keybind" in _FakeCriticalBox.shown[-1], _FakeCriticalBox.shown
+            # With the switch off nothing is sent: neither pair is in the way.
+            settings_ui.own_hotkey_fired = functools.partial(real_fired, platform="linux")
+            window.chk_mute_enabled.setChecked(False)
+            for keybind in (space, slack):
+                window._target_rows[0].hotkey_edit.setText(keybind)
+                assert window._validate(window._collect()) is True, _FakeCriticalBox.shown[-1]
+        finally:
+            settings_ui.QMessageBox, settings_ui.own_hotkey_fired = real_box, real_fired
+            window.force_close()
 
 
 def _injector_waits_for_quiet_modifiers():
@@ -10288,7 +14390,7 @@ def _parakeet_model_registry():
     assert default.onnx_asr_model == "nemo-parakeet-tdt-0.6b-v3"
     assert default.repo == "istupakov/parakeet-tdt-0.6b-v3-onnx"
     assert default.dirname == "parakeet-tdt-0.6b-v3-onnx"
-    assert default.revision is None  # onnx-asr's own preset download, as before
+    assert default.revision is None  # the main branch, as onnx-asr fetched it before
     assert default.language is None  # multilingual, detected
     german = parakeet_model("parakeet-primeline-de")
     assert german.repo == "OpenVoiceOS/primeline-parakeet-onnx"
@@ -10335,7 +14437,7 @@ def _parakeet_model_registry():
         "encoder-model.onnx.data",
         "vocab.txt",
     ], fp32
-    # What is counted is what is fetched: the pinned download asks for these.
+    # What is counted is what is fetched: the download asks for these.
     assert sorted(model_files(german, "int8")) == int8
     assert sorted(model_files(german, None)) == fp32
     assert model_files(default, "int8") == model_files(german, "int8")
@@ -10452,6 +14554,244 @@ def _parakeet_model_registry():
         pk_module._UNKNOWN_MODELS_LOGGED.add(repr("no-such-parakeet-model"))  # keep the log quiet
         cfg["parakeet_model"] = "no-such-parakeet-model"
         assert t._current_key() == key
+
+
+def _parakeet_completes_a_partial_folder():
+    """An interrupted download, or the int8 files after a switch to fp32, is
+    not a downloaded default model (#534): onnx-asr takes any existing folder
+    for a complete copy, so the first take failed with "delete that folder"
+    while the status card said "downloaded". The status names it as missing,
+    the load fetches the files of the selected quantization — into a custom
+    folder beside what is there, into the Hugging Face cache without one — and
+    hands onnx-asr the finished folder. Fakes huggingface_hub and onnx_asr at
+    the module boundary; no network."""
+    import types
+
+    from listen_to_me.config import DEFAULTS
+    from listen_to_me.diagnostics import model_cache_status
+    from listen_to_me.parakeet_models import DEFAULT_MODEL, MODELS, model_files
+    from listen_to_me.transcriber_parakeet import ParakeetTranscriber
+
+    model = MODELS[DEFAULT_MODEL]
+    downloads: list = []
+    loads: list = []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp) / "hub-cache"
+        cache.mkdir()
+
+        def snapshot_download(repo, *, revision, allow_patterns, local_dir, local_files_only):
+            assert (repo, revision) == (model.repo, None)
+            folder = Path(local_dir or cache)
+            if not local_files_only:
+                downloads.append(sorted(allow_patterns))
+                folder.mkdir(parents=True, exist_ok=True)
+                for name in allow_patterns:
+                    if not (folder / name).exists():
+                        (folder / name).write_text("fetched")
+            return str(folder)
+
+        def load_model(name, path, *, quantization, providers):
+            assert name == model.onnx_asr_model
+            loads.append((str(path), quantization))
+            return object()
+
+        hub = types.ModuleType("huggingface_hub")
+        hub.snapshot_download = snapshot_download
+        onnx_asr = types.ModuleType("onnx_asr")
+        onnx_asr.load_model = load_model
+        fakes = {"huggingface_hub": hub, "onnx_asr": onnx_asr}
+        saved = {name: sys.modules.get(name) for name in fakes}
+        try:
+            sys.modules.update(fakes)
+            for model_dir, folder in ((tmp, Path(tmp) / model.dirname), (None, cache)):
+                folder.mkdir(exist_ok=True)
+                # Cut off after the first graph: the encoder alone is no model.
+                for name in ("config.json", "encoder-model.int8.onnx"):
+                    (folder / name).write_text("kept")
+                for quantization, onnx_asr_name in (("int8", "int8"), ("fp32", None)):
+                    cfg = dict(
+                        DEFAULTS,
+                        backend="parakeet",
+                        device="cpu",
+                        model_dir=model_dir,
+                        parakeet_quantization=quantization,
+                    )
+                    where = (model_dir, quantization)
+                    downloads.clear()
+                    loads.clear()
+                    assert not model_cache_status(cfg)["cached"], where
+                    ParakeetTranscriber(cfg).ensure_loaded()
+                    assert downloads == [sorted(model_files(model, onnx_asr_name))], where
+                    assert loads == [(str(folder), onnx_asr_name)], (where, loads)
+                    # Complete now: the next start loads it without a download.
+                    assert model_cache_status(cfg)["cached"], where
+                    ParakeetTranscriber(cfg).ensure_loaded()
+                    assert len(downloads) == 1 and len(loads) == 2, where
+                assert (folder / "encoder-model.int8.onnx").read_text() == "kept", model_dir
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+
+
+def _parakeet_progress_counts_the_missing_files():
+    """The percentage of a Parakeet download is of the files still to come
+    (#534). The other quantization in the same folder was taken off the total:
+    int8 → fp32 showed 100 % after two thirds, fp32 → int8 no percentage at
+    all, its folder being larger than the whole download. Files of the wanted
+    quantization that are already there do come off. In a custom folder and in
+    the Hugging Face cache; no network."""
+    import types
+
+    from listen_to_me import progress
+    from listen_to_me.parakeet_models import DEFAULT_MODEL, MODELS
+    from listen_to_me.transcriber_parakeet import _download_watcher
+
+    model = MODELS[DEFAULT_MODEL]
+    mb = 1024 * 1024
+    sizes = {
+        "encoder-model.int8.onnx": 6,
+        "decoder_joint-model.int8.onnx": 2,
+        "encoder-model.onnx": 4,
+        "encoder-model.onnx.data": 20,
+        "decoder_joint-model.onnx": 3,
+    }
+
+    class _FakeApi:
+        def model_info(self, repo, **_kwargs):
+            return types.SimpleNamespace(
+                siblings=[
+                    types.SimpleNamespace(rfilename=name, size=size * mb)
+                    for name, size in sizes.items()
+                ]
+            )
+
+    saved_hub, saved_cache_dir = sys.modules.get("huggingface_hub"), progress.hub_cache_dir
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp) / "hub-cache"
+        hub = types.ModuleType("huggingface_hub")
+        hub.HfApi = _FakeApi
+        hub.try_to_load_from_cache = lambda repo, name, revision=None: (
+            str(cache / name) if (cache / name).exists() else None
+        )
+        try:
+            sys.modules["huggingface_hub"] = hub
+            progress.hub_cache_dir = lambda repo, cache_dir=None: cache
+            for model_dir, folder in ((tmp, Path(tmp) / model.dirname), (None, cache)):
+                for present, quantization, expected in (
+                    ((), "int8", 8),
+                    (("encoder-model.int8.onnx", "decoder_joint-model.int8.onnx"), None, 27),
+                    (("encoder-model.onnx.data", "decoder_joint-model.onnx"), "int8", 8),
+                    (("encoder-model.onnx.data", "decoder_joint-model.int8.onnx"), None, 7),
+                ):
+                    folder.mkdir(exist_ok=True)
+                    for old in folder.iterdir():
+                        old.unlink()
+                    for name in present:
+                        with open(folder / name, "wb") as file:
+                            file.truncate(sizes[name] * mb)
+                    where = (model_dir, present, quantization)
+                    reports: list = []
+                    watcher = _download_watcher(
+                        model, quantization, model_dir, lambda *report: reports.append(report)
+                    )
+                    assert watcher._total == expected * mb, (where, watcher._total)
+                    with open(folder / "bytes.incomplete", "wb") as file:
+                        file.truncate(expected * mb // 2)
+                    watcher._report()
+                    assert reports[0][1] == 0.5, (where, reports)
+        finally:
+            progress.hub_cache_dir = saved_cache_dir
+            if saved_hub is None:
+                sys.modules.pop("huggingface_hub", None)
+            else:
+                sys.modules["huggingface_hub"] = saved_hub
+
+
+def _cut_off_download_leaves_nothing_behind():
+    """What a download that ended with its process left is deleted when the next
+    one of that model starts (BACKLOG 103), for every engine: huggingface_hub
+    never reads it again, so each Quit during a download kept up to 3 GB, and
+    the percentage was of the bytes beyond them. A partial file written to
+    since the app started stays, someone may still be writing it; so does the
+    one an older huggingface_hub continues. No network."""
+    import types
+
+    from listen_to_me import netutil, progress, transcriber, transcriber_openvino
+    from listen_to_me import transcriber_parakeet
+    from listen_to_me.parakeet_models import DEFAULT_MODEL, MODELS
+
+    etag, mb = "0123456789abcdef" * 4, 1024 * 1024
+    old, running, resumed = (f"{etag}{name}.incomplete" for name in (".0a1b2c3d", ".4e5f6a7b", ""))
+    seen: dict = {}
+
+    def snapshot_download(_repo, *, local_files_only=False, **_kwargs):
+        if local_files_only:
+            raise FileNotFoundError("not cached")
+        seen["OpenVINO"] = sorted(path.name for path in blobs.iterdir())
+        return str(folder)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / "models--org--name"
+        blobs = folder / "blobs"
+
+        def whisper():
+            seen["total"] = transcriber._download_watcher("org/name", None, report)._total
+
+        def openvino():
+            cfg = dict(model="tiny", openvino_precision="int8", openvino_device="CPU", model_dir="")
+            transcriber_openvino.OpenVinoTranscriber(cfg).ensure_loaded(progress=report)
+
+        def parakeet():
+            transcriber_parakeet._download_watcher(MODELS[DEFAULT_MODEL], "int8", tmp, report)
+
+        def report(*_args):
+            pass
+
+        hub = types.ModuleType("huggingface_hub")
+        hub.snapshot_download = snapshot_download
+        hub.try_to_load_from_cache = lambda *_args, **_kwargs: None
+        genai = types.ModuleType("openvino_genai")
+        genai.WhisperPipeline = lambda *_args, **_kwargs: object()
+        fakes = {"huggingface_hub": hub, "openvino_genai": genai}
+        saved = {name: sys.modules.get(name) for name in fakes}
+        patched = [
+            (progress, "hub_cache_dir", lambda _repo, _cache_dir=None: folder),
+            (progress, "hub_repo_size", lambda *_args, **_kwargs: 8 * mb),
+            (transcriber_parakeet, "model_path", lambda *_args: str(folder)),
+            (netutil, "bound_hub_requests", lambda: None),
+        ]
+        originals = [(owner, name, getattr(owner, name)) for owner, name, _fake in patched]
+        try:
+            sys.modules.update(fakes)
+            for owner, name, fake in patched:
+                setattr(owner, name, fake)
+            for engine in (whisper, openvino, parakeet):
+                blobs.mkdir(parents=True, exist_ok=True)
+                for name in (old, running, resumed, etag):
+                    (blobs / name).write_bytes(bytes(3 * mb if name == old else mb))
+                before = progress._LOADED_AT - 5
+                for name in (old, resumed, etag):
+                    os.utime(blobs / name, (before, before))
+                engine()
+                left = sorted(path.name for path in blobs.iterdir())
+                assert left == sorted((running, resumed, etag)), (engine.__name__, left)
+        finally:
+            for owner, name, original in originals:
+                setattr(owner, name, original)
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+    # Gone before the download and before the percentage is worked out.
+    assert old not in seen["OpenVINO"], seen
+    assert seen["total"] == 5 * mb, seen
+    progress.drop_cut_off_downloads(None)  # a model whose folder is unknown
+    progress.drop_cut_off_downloads(folder)  # one that was never downloaded
 
 
 def _cpu_threads_resolution():
@@ -11731,7 +16071,7 @@ class _StubHotkeys:
         self.running = True
         self.combo: str | None = None
 
-    def register(self, combo, mode="toggle"):
+    def register(self, combo, mode="toggle", other=""):
         self.combo, self.mode = combo, mode
         self.running = True
 
@@ -13745,6 +18085,36 @@ def _settings_window_reopens_as_it_was_left():
         assert "settings_geometry" not in stub.cfg.data
 
 
+def _minimized_settings_come_back():
+    """Every way to the settings window brings back a minimized one (W3): the
+    tray's "Settings…", "Open history…" and a second start left it minimized,
+    with the keyboard focus on a window nobody saw. As it was before — a
+    maximized window does not come back smaller."""
+    import types
+
+    from PySide6.QtWidgets import QWidget
+
+    from listen_to_me.app import App
+
+    app = _ensure_qapp()
+    for maximized in (False, True):
+        window = QWidget()
+        host = types.SimpleNamespace(_settings_window=window, _wizard=None)
+        try:
+            (window.showMaximized if maximized else window.show)()
+            app.processEvents()
+            window.showMinimized()
+            app.processEvents()
+            assert window.isMinimized()
+            App._open_settings(host)
+            app.processEvents()
+            assert host._settings_window is window and window.isVisible()
+            assert not window.isMinimized() and window.isMaximized() is maximized, maximized
+        finally:
+            window.close()
+            window.deleteLater()
+
+
 def _settings_can_be_found_by_name():
     """"Find a setting" lists the options shown on the pages by name and page,
     matches every typed word anywhere in the row, never offers a row hidden on
@@ -13843,6 +18213,66 @@ def _settings_search_takes_ctrl_f():
             window.deleteLater()
 
 
+def _page_keys_work_from_the_sidebar():
+    """Ctrl+F and F5 on History, Ctrl+F and F3 on Help work with the focus in
+    the sidebar, where switching pages leaves it (#534): bound to the page's
+    own widgets they did nothing until a click into the page. Pressed for
+    real, so two live shortcuts on one key — Qt fires neither — fail here too.
+    A dialog on top takes the keys for itself."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    ctrl, plain = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.NoModifier
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            reloads: list[bool] = []
+            window._refresh_history = lambda: reloads.append(True) or True
+            window.help_find_edit.setText("OpenVINO")
+            window.show()
+            window.activateWindow()
+            app.processEvents()
+
+            def press(title, key, modifier=plain):
+                window._show_page(title)
+                window.nav.setFocus()
+                app.processEvents()
+                reloads.clear()
+                QTest.keyClick(app.focusWidget(), key, modifier)
+                app.processEvents()
+                return window.focusWidget()
+
+            assert press("General", Qt.Key.Key_F, ctrl) is window.settings_search_edit
+            assert press("History", Qt.Key.Key_F, ctrl) is window.history_filter_edit
+            assert press("Help", Qt.Key.Key_F, ctrl) is window.help_find_edit
+            before = window._help_browser.textCursor().position()
+            press("Help", Qt.Key.Key_F3)
+            assert window._help_browser.textCursor().position() != before, "F3 did not step"
+            press("History", Qt.Key.Key_F5)
+            assert reloads, "F5 reloaded nothing"
+            press("General", Qt.Key.Key_F5)
+            assert not reloads, "F5 reached a page that is not shown"
+            dialog = QDialog(window)
+            dialog.setModal(True)
+            window._show_page("History")
+            window.nav.setFocus()
+            reloads.clear()
+            dialog.show()
+            dialog.activateWindow()
+            app.processEvents()
+            QTest.keyClick(dialog, Qt.Key.Key_F5)
+            QTest.keyClick(dialog, Qt.Key.Key_F, ctrl)
+            app.processEvents()
+            assert not reloads and window.focusWidget() is window.nav, "a dialog let them through"
+        finally:
+            window.force_close()
+            _delete_now(app, window)
+
+
 def _settings_pages_step_with_ctrl_tab():
     """Ctrl+Tab / Ctrl+PgDown and back step through the sidebar's pages like a
     tabbed dialog's tabs: section headers are skipped and both ends wrap.
@@ -13887,18 +18317,54 @@ def _hotkey_pause_is_visible_and_temporary():
     finished hotkey test). It is refused while a take is running — a hold-mode
     release would never arrive — and it is never written to the config."""
     from listen_to_me.app import STATE_IDLE, STATE_RECORDING, App
-    from listen_to_me.tray import _PAUSED_LABEL, _STATE_LABELS, state_label
+    from listen_to_me.config import Config
+    from listen_to_me.overlay import Overlay, _recording_label
+    from listen_to_me.theme import apply_theme
+    from listen_to_me.tray import _PAUSED_LABEL, _STATE_LABELS, state_label, system_stop_label
 
+    apply_theme(_ensure_qapp())
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
-        # Only the idle status changes: "press Ctrl+Alt+Space to record" would
-        # be a lie, while a running take is still a running take.
+        # The idle status names the pause: "press Ctrl+Alt+Space to record"
+        # would be a lie. A running take is still a running take, but the key
+        # that stops it is just as dead, so both icons name the click (B25).
         assert state_label("idle", stub.cfg, paused=True) == _PAUSED_LABEL
         assert state_label("idle", stub.cfg, paused=False) != _PAUSED_LABEL
         assert state_label("recording", stub.cfg, paused=True) == (
-            "Recording… press Ctrl+Alt+Space to stop"
+            "Recording… click “Stop recording” in this menu"
         )
         assert state_label("processing", stub.cfg, paused=True) == _STATE_LABELS["processing"]
+        stub.cfg["system_audio"].update(hotkey="<f9>", hotkey_mode="hold")
+        assert state_label("recording", stub.cfg, elapsed=2, paused=True, source="system") == (
+            "Recording system audio 0:02… click “Stop recording” in this menu"
+        )
+        # The words of the menu's own entry, whichever source is running.
+        assert system_stop_label(stub.cfg).startswith("Stop recording")
+        assert _recording_label(2, "system", stub.cfg) == (
+            "Recording system audio 0:02… release F9 or click to stop"
+        )
+        assert _recording_label(2, "system", stub.cfg, paused=True) == (
+            "Recording system audio 0:02… click again to stop"
+        )
+        # The microphone's section is the Config itself, which is no dict: a
+        # hold-mode take names its key as well.
+        stub.cfg["hotkey"], stub.cfg["hotkey_mode"] = "<f8>", "hold"
+        assert isinstance(stub.cfg, Config), type(stub.cfg)
+        assert _recording_label(2, "mic", stub.cfg) == (
+            "Recording 0:02… release F8 or click to stop"
+        )
+        stub.cfg["hotkey"], stub.cfg["hotkey_mode"] = "<ctrl>+<alt>+<space>", "toggle"
+        assert _recording_label(2, "mic", stub.cfg) == "Recording 0:02… click again to stop"
+        # …and the icon's tooltip asks the app whether the hotkey is paused.
+        overlay = Overlay(stub)
+        try:
+            stub.state, stub.recording_source, stub.hotkey_paused = "recording", "system", True
+            overlay.set_state("recording")
+            tip = overlay.win.toolTip()
+            assert tip.startswith("Recording system audio… click again to stop"), tip
+        finally:
+            overlay.destroy()
+            stub.state, stub.recording_source, stub.hotkey_paused = "idle", "mic", False
 
         class _Surface:
             """Records the re-renders a pause toggle hands the floating icon
@@ -14308,6 +18774,23 @@ def _tray_switches_the_dictation_language():
         assert any("German" in note for note in fake.notes), fake.notes
         App._set_language(fake, "de")  # already live — nothing to save, nothing to sync
         assert fake._settings_window.synced == 1
+
+        # The real window: the box follows and nothing is left "unsaved", while
+        # an edit made in it afterwards still is (#534).
+        from listen_to_me.settings_ui import SettingsWindow
+
+        window = SettingsWindow(stub)
+        try:
+            for code in ("en", "auto"):
+                stub.cfg["language"] = code
+                window.sync_language()
+                assert window._selected_language() == code
+                assert not window._is_dirty(), "a tray switch left it unsaved"
+            window._select_combo(window.language_combo, language_label("fr"))
+            assert window._is_dirty(), "an edit of the language is not asked about"
+        finally:
+            window.deleteLater()
+            _ensure_qapp().processEvents()
 
 
 def _tray_switches_the_assistant():
@@ -14932,8 +19415,36 @@ def _source_aware_controls_stop_their_take():
             stub.state = "recording"
             stub.recording_source = SOURCE_SYSTEM
             window.set_app_state("recording")
-            assert window.home.record_button.text() == "Stop && insert (system audio)"
+            assert window.home.record_button.text() == "Stop && transcribe (system audio)"
             assert "system audio" in window.home.record_button.toolTip()
+            # The click puts this window in front, so nothing on the button
+            # promises an insertion (#534) — nor for a clipboard-only take.
+            assert "if that is still this window" in window.home.record_button.toolTip()
+            stub.cfg["system_audio"]["insert_at_cursor"] = False
+            window.set_app_state("recording")
+            assert "insert" not in window.home.record_button.toolTip()
+            assert "clipboard" in window.home.record_button.toolTip()
+            # The line under the headline makes the same difference, and so
+            # does the one while the take is transcribed.
+            for state in ("recording", "processing"):
+                stub.cfg["system_audio"]["insert_at_cursor"] = False
+                window.set_app_state(state)
+                hint = window.home.hint_label.text()
+                assert "insert" not in hint and "clipboard" in hint, hint
+                stub.cfg["system_audio"]["insert_at_cursor"] = True
+                window.set_app_state(state)
+                hint = window.home.hint_label.text()
+                assert "inserted" in hint and "unless that is this one" in hint, hint
+            # And the idle line, which names what the second hotkey ends in.
+            modes = stub.cfg["hotkey_mode"], stub.cfg["system_audio"]["hotkey_mode"]
+            stub.cfg["hotkey_mode"], stub.cfg["system_audio"]["hotkey_mode"] = "hold", "toggle"
+            for inserts, end in ((False, "again to copy the text."), (True, "again to insert.")):
+                stub.cfg["system_audio"]["insert_at_cursor"] = inserts
+                window.set_app_state("idle")
+                hint = window.home.hint_label.text()
+                assert hint.endswith(end), hint
+            stub.cfg["hotkey_mode"], stub.cfg["system_audio"]["hotkey_mode"] = modes
+            window.set_app_state("recording")
             # "speak now" drops with the source: this take records what the
             # computer plays, so asking for speech would ask for the one thing
             # that is not being recorded.
@@ -14947,7 +19458,7 @@ def _source_aware_controls_stop_their_take():
 
             stub.recording_source = SOURCE_MIC
             window.set_app_state("recording")
-            assert window.home.record_button.text() == "Stop && insert"
+            assert window.home.record_button.text() == "Stop && transcribe"
             assert window.home.state_label.text() == "Recording — speak now"
             stub.posts.clear()
             window.home._last_toggle = 0.0
@@ -15108,7 +19619,7 @@ def _help_page_find():
             bound = [
                 shortcut.key()
                 for shortcut in help_page.findChildren(QShortcut)
-                if shortcut.context() == _QtStep.ShortcutContext.WidgetWithChildrenShortcut
+                if shortcut.context() == _QtStep.ShortcutContext.WindowShortcut
             ]
             for standard in (
                 QKeySequence.StandardKey.Find,
@@ -15565,6 +20076,7 @@ def _history_page_joins_recordings_to_transcripts():
     app = _ensure_qapp()
     apply_theme(app)
 
+    from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QGroupBox, QLabel, QMessageBox, QPushButton
 
     class _YesBox:
@@ -15627,6 +20139,17 @@ def _history_page_joins_recordings_to_transcripts():
             assert again.isEnabled() and again.accessibleName().startswith(
                 "Transcribe the recording of the transcript"
             ), again.accessibleName()
+            # The tooltip says where the new transcript goes: with the history
+            # off nothing in it is replaced, and the recording stays (#534).
+            assert "replaces the one in the history" in again.toolTip(), again.toolTip()
+            stub.cfg["history_enabled"] = False
+            window.set_app_state("idle")
+            for button in (again, row("boom")[1][_RETRY_LABEL]):
+                tip = button.toolTip()
+                assert "clipboard" in tip and "recording stays" in tip, tip
+                assert "in the history" not in tip and "to the history" not in tip, tip
+            stub.cfg["history_enabled"] = True
+            window.set_app_state("idle")
             assert "kept until" in with_recording["Play"].toolTip()
             # Every recording without a transcript, its status in words.
             labels, named = row("boom")
@@ -15654,6 +20177,18 @@ def _history_page_joins_recordings_to_transcripts():
             labels, _named = row("Transcribing…")
             assert labels[1] == "Transcribing…", labels
             assert page_text().count("Transcription failed") == 1
+            # Its text is on the way: no Delete… until it is there (#534).
+            deletes = _named["Delete…"], row("boom")[1]["Delete…"]
+            assert [button.isEnabled() for button in deletes] == [False, True]
+            stub.state = "idle"
+            window.set_app_state("idle")
+            assert deletes[0].isEnabled()
+            stub.state = "processing"
+            window._refresh_history()
+            # Not counted as one without a transcript while that is on its way.
+            assert window.history_count_label.text() == (
+                "2 transcripts · 3 recordings without a transcript"
+            ), window.history_count_label.text()
             stub.state = "idle"
             window._refresh_history()
 
@@ -15731,6 +20266,132 @@ def _history_page_joins_recordings_to_transcripts():
             stub.history.remove("Newest transcript.", newest)
             window.history_changed()
             assert window.focusWidget() is window.history_filter_edit, window.focusWidget()
+            # …and, in a scrolled list, what is on screen and a selected text
+            # (#534): the new take's row goes above both.
+            for index in range(12):
+                stub.history.add(f"Older transcript {index}.", timestamp=now - 200 + index)
+            window._refresh_history()
+            for _ in range(5):  # shown, then laid out: more than one round
+                app.processEvents()
+            body = next(
+                label for label in window._history_inner.findChildren(QLabel)
+                if label.text() == "Older transcript 4."
+            )
+            body.setFocus()
+            body.setSelection(6, 10)
+            bar = window._history_scroll.verticalScrollBar()
+            bar.setValue(bar.maximum() // 2)
+            view, before = window._history_view(), bar.value()
+            assert view[1] is not None and before > 0, (view, before)
+            stub.history.add("Newest transcript.", timestamp=newest)
+            window.history_changed()
+            assert window._history_view()[1:] == view[1:] and bar.value() > before, (
+                view, window._history_view(),
+            )
+            focused = window.focusWidget()
+            assert focused is body, focused
+            assert focused.selectedText() == "transcript", focused.selectedText()
+            # The note above a capped list is as new as the row, and Qt lays it
+            # out only once it is shown: the list moved by its height with
+            # every take.
+            real_limit = _settings_module._HISTORY_RENDER_LIMIT
+            _settings_module._HISTORY_RENDER_LIMIT = 12  # of 15 it counts
+            try:
+                window.history_changed()
+                assert "most recent of" in page_text(), page_text()
+                view = window._history_view()
+                assert view[1] is not None and bar.value() > 0, (view, bar.value())
+                stub.history.add("One above the cap.", timestamp=newest + 1)
+                window.history_changed()
+                for _ in range(5):
+                    app.processEvents()
+                assert window._history_view()[1:] == view[1:], (view, window._history_view())
+            finally:
+                _settings_module._HISTORY_RENDER_LIMIT = real_limit
+            stub.history.remove("One above the cap.", newest + 1)
+            window.history_changed()
+            # A take builds its own row, at both ends of its transcription, and
+            # no other: 300 of them blocked the main thread for a second each
+            # time (#534). An expanded one therefore stays expanded, and Tab
+            # still walks the rows from top to bottom.
+            long_text = " ".join(f"word{index}" for index in range(200))
+            stub.history.add(long_text, timestamp=now - 100)
+            window.history_changed()
+            [more] = [
+                b for b in window._history_inner.findChildren(QPushButton)
+                if b.text() == _settings_module._HISTORY_MORE_LABEL
+            ]
+            more.click()
+            built: list[str] = []
+            for name in ("_history_row", "_recording_row"):
+                def _build(entry, _real=getattr(window, name), _name=name):
+                    built.append(_name)
+                    return _real(entry)
+
+                setattr(window, name, _build)
+
+            def tab_walks_the_rows() -> bool:
+                controls = [
+                    control for shown_row in window._history_rows()
+                    for control in _settings_module._tab_controls(shown_row)
+                ]
+                walked, widget = [], window._history_scroll
+                while len(walked) < len(controls):
+                    widget = widget.nextInFocusChain()
+                    if widget is window._history_scroll:
+                        break
+                    if widget in controls:
+                        walked.append(widget)
+                return walked == controls
+
+            assert tab_walks_the_rows()
+            fresh = store.keep(audio, SOURCE_MIC, status="pending")
+            stub.state = "processing"
+            window.set_app_state("processing")
+            window.history_changed()
+            assert built == ["_recording_row"], built
+            row("Transcribing…")
+            assert tab_walks_the_rows()
+            store.set_status(fresh["id"], "ok", "")
+            stub.history.add("The words of it.", timestamp=fresh["time"])
+            stub.state = "idle"
+            window.set_app_state("idle")
+            assert built == ["_recording_row", "_history_row"], built
+            assert "Play" in row("The words of it.")[1] and "Transcribing…" not in page_text()
+            assert tab_walks_the_rows()
+            assert window._history_rows()[0].property("historyKey") == f"take:{fresh['id']}"
+            assert more.text() == _settings_module._HISTORY_LESS_LABEL and long_text in page_text()
+            assert len(window._retry_buttons) == len(store.entries()), window._retry_buttons
+            del window._history_row, window._recording_row
+            store.remove(fresh["id"])
+            for text in ("The words of it.", long_text):
+                stub.history.remove(text)
+            window.history_changed()
+            assert long_text not in page_text() and "The words of it." not in page_text()
+            # A Delete… further down leaves the list where it is, too, with the
+            # focus on the row that moved up — it used to jump near the top.
+            view = window._history_view()
+            rows = window._history_rows()
+            place = 1 + [r.property("historyKey") for r in rows].index(view[1])
+            moving_up = rows[place + 1].property("historyKey")
+            _settings_module.QMessageBox = _YesBox
+            next(b for b in rows[place].findChildren(QPushButton) if b.text() == "Delete…").click()
+            _settings_module.QMessageBox = real_box
+            assert window._history_view() == view, (view, window._history_view())
+            target = window._history_rows()[place]
+            assert target.property("historyKey") == moving_up
+            focused = window.focusWidget()
+            assert target.isAncestorOf(focused), focused
+            top = focused.mapTo(window._history_scroll.viewport(), QPoint(0, 0)).y()
+            assert 0 <= top < window._history_scroll.viewport().height(), top
+            # At the very top the new row comes into view instead.
+            bar.setValue(0)
+            stub.history.remove("Newest transcript.", newest)
+            window.history_changed()
+            assert bar.value() == 0, bar.value()
+            for index in range(12):
+                stub.history.remove(f"Older transcript {index}.")
+            window._refresh_history()
             if not shown:
                 window.hide()
             # A retry that gives a recording its transcript keeps the row's key.
@@ -15774,6 +20435,131 @@ def _history_page_joins_recordings_to_transcripts():
         finally:
             again.force_close()
             again.deleteLater()
+
+
+def _history_delete_takes_the_recording_only_with_the_transcript():
+    """Delete… and "Clear history…" delete a take's recording only once its
+    transcript is off the disk (#534). A history that cannot be read, or not
+    be written, keeps both, and the message says that nothing was deleted —
+    the recording used to be gone by then. A row that is only a recording can
+    be deleted while the history is unreadable. Both go in one step under the
+    history's lock, so a retry finishing in between cannot store a transcript
+    for a recording that is being deleted."""
+    import time
+
+    from listen_to_me import history as history_module
+    from listen_to_me import settings_ui as _settings_module
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.failed_takes import FailedTakes
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+
+    from PySide6.QtWidgets import QMessageBox
+
+    class _YesBox:
+        StandardButton = QMessageBox.StandardButton
+        warned: list[str] = []
+        meanwhile = staticmethod(lambda: None)  # what happens while it is open
+
+        @classmethod
+        def question(cls, *_args, **_kwargs):
+            cls.meanwhile()
+            return QMessageBox.StandardButton.Yes
+
+        @classmethod
+        def warning(cls, _parent, _title, text, *_args, **_kwargs):
+            cls.warned.append(text)
+
+    def _full_disk(path, data):
+        raise OSError(28, "No space left on device")
+
+    audio = [0.1] * 16000
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.history.clear()
+        stub.failed_takes = store = FailedTakes(Path(tmp) / "failed-takes")
+        stub.retrying_take = None
+        stub.player = _FakePlayer()
+        now = time.time()
+        take = store.keep(audio, SOURCE_MIC, timestamp=now - 10, status="ok")
+        stub.history.add("Both or neither.", timestamp=take["time"])
+        alone = store.keep(audio, SOURCE_MIC, "boom", timestamp=now - 20)
+        entry = {"time": take["time"], "text": "Both or neither.", "recording": take}
+        path = stub.history.path
+        stored = path.read_text(encoding="utf-8")
+        window = SettingsWindow(stub)
+        real_box, real_write = _settings_module.QMessageBox, history_module.atomic_write_json
+        _settings_module.QMessageBox = _YesBox
+        try:
+            window._show_page("History")
+            path.write_text("{ truncated", encoding="utf-8")
+            window._delete_history_entry(entry)
+            assert len(_YesBox.warned) == 1, _YesBox.warned
+            assert "nothing was deleted" in _YesBox.warned[-1], _YesBox.warned
+            assert store.exists(take["id"]), "the recording went although nothing was deleted"
+            # …while a recording without a transcript needs no history.
+            window._delete_recording(dict(alone, recording_only=True))
+            assert not store.exists(alone["id"]) and len(_YesBox.warned) == 1, _YesBox.warned
+
+            path.write_text(stored, encoding="utf-8")
+            history_module.atomic_write_json = _full_disk
+            for delete in (lambda: window._delete_history_entry(entry), window._clear_history):
+                delete()
+                assert "nothing was deleted" in _YesBox.warned[-1], _YesBox.warned
+                assert store.exists(take["id"]) and path.read_text(encoding="utf-8") == stored
+            history_module.atomic_write_json = real_write
+            assert len(_YesBox.warned) == 3, _YesBox.warned
+
+            # It can be written again: both go, the recording inside the
+            # history's lock and after the transcript.
+            seen: list[tuple[bool, bool]] = []
+            for name in ("remove", "clear"):
+                def _seen(*args, _real=getattr(store, name)):
+                    on_disk = "Both or neither." in path.read_text(encoding="utf-8")
+                    seen.append((stub.history._lock.locked(), on_disk))
+                    return _real(*args)
+
+                setattr(store, name, _seen)
+            window._delete_history_entry(entry)
+            assert store.entries() == [] and stub.history.entries() == []
+            again = store.keep(audio, SOURCE_MIC, status="ok")
+            stub.history.add("Both or neither.", timestamp=again["time"])
+            window._clear_history()
+            assert store.entries() == [] and stub.history.entries() == []
+            assert seen == [(True, False)] * 2, seen
+            assert len(_YesBox.warned) == 3, _YesBox.warned
+            # With only a recording stored, a take that finishes while the
+            # question is open is cleared as a whole, not left without audio.
+            store.keep(audio, SOURCE_MIC, "boom")
+
+            def _take_finishes():
+                fresh = store.keep(audio, SOURCE_MIC, status="ok")
+                stub.history.add("Said meanwhile.", timestamp=fresh["time"])
+
+            _YesBox.meanwhile = _take_finishes
+            window._clear_history()
+            _YesBox.meanwhile = lambda: None
+            assert store.entries() == [] and stub.history.entries() == [], stub.history.entries()
+            # No transcript stored, so none keeps a recording from going when
+            # the history cannot be written: a full disk needs the room.
+            store.keep(audio, SOURCE_MIC, "boom")
+            history_module.atomic_write_json = _full_disk
+            window._clear_history()
+            history_module.atomic_write_json = real_write
+            assert store.entries() == [] and len(_YesBox.warned) == 3, _YesBox.warned
+            # A transcript already gone (trimmed meanwhile): its recording
+            # goes as announced, and the message says so.
+            again = store.keep(audio, SOURCE_MIC, status="ok")
+            window._delete_history_entry(
+                {"time": again["time"], "text": "Trimmed.", "recording": again}
+            )
+            assert store.entries() == [] and "its recording is deleted" in _YesBox.warned[-1]
+        finally:
+            history_module.atomic_write_json = real_write
+            _settings_module.QMessageBox = real_box
+            window.force_close()
+            window.deleteLater()
 
 
 def _playback_plays_a_kept_recording():
@@ -17193,6 +21979,56 @@ def _wizard_hotkey_error_follows_the_field():
             _delete_now(app, wizard)
 
 
+def _wizard_refresh_keeps_the_picked_microphone():
+    """Refresh on the setup wizard's Microphone page keeps the microphone
+    picked there, and Finish stores it. The list used to be refilled from the
+    config — still "System default" on a first launch — so pressing Refresh
+    after a pick silently undid it."""
+    from listen_to_me import device_picks, device_scan, onboarding
+    from listen_to_me.choices import SYSTEM_DEFAULT_DEVICE
+
+    app = _ensure_qapp()
+    listed = ["1: Laptop Microphone", "4: USB Headset"]
+
+    def _inputs():
+        return [device_scan.InputDevice(int(label[0]), label[3:], "ALSA") for label in listed]
+
+    before = _inputs()
+
+    def _choices(current=None):
+        selected = [label for label in listed if label.startswith(f"{current}: ")]
+        return [SYSTEM_DEFAULT_DEVICE, *listed], (selected or [SYSTEM_DEFAULT_DEVICE])[0]
+
+    real = onboarding.input_device_choices, device_picks.rescan
+    onboarding.input_device_choices = _choices
+    device_picks.rescan = lambda _cfg: device_scan.Scan(before, _inputs())
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["input_device"] = 1
+        wizard = onboarding.OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        try:
+            wizard.engine_page._probe_thread.join(5)
+            assert wizard.input_combo.currentText() == "1: Laptop Microphone"  # the stored one
+            wizard.input_combo.setCurrentText("4: USB Headset")
+            wizard._devices_refresh_button.click()
+            assert wizard.input_combo.currentText() == "4: USB Headset"
+            wizard._apply()
+            assert stub.cfg["input_device"] == 4, stub.cfg["input_device"]
+            # "System default" is a pick too, and a microphone that is gone
+            # from the new list stays the pick (`missing microphone stays picked`).
+            wizard.input_combo.setCurrentText(SYSTEM_DEFAULT_DEVICE)
+            wizard._devices_refresh_button.click()
+            assert wizard.input_combo.currentText() == SYSTEM_DEFAULT_DEVICE
+            wizard.input_combo.setCurrentText("4: USB Headset")
+            listed.pop()
+            wizard._devices_refresh_button.click()
+            assert wizard.input_combo.currentText() == "4: USB Headset (not available right now)"
+        finally:
+            onboarding.input_device_choices, device_picks.rescan = real
+            wizard.mic_test.cancel()
+            _delete_now(app, wizard)
+
+
 def _wizard_asks_before_dropping_choices():
     """Cancel / Esc in the setup wizard asks first once something would be
     lost — past the first page, or with the hotkey changed on it — and
@@ -17260,6 +22096,222 @@ def _wizard_asks_before_dropping_choices():
             onboarding.Hotkeys = real
             wizard.mic_test.cancel()
             _delete_now(app, wizard)
+
+
+def _quit_ends_an_open_setup_wizard():
+    """Quit from the tray ends the app while the setup wizard is open.
+
+    qapp.quit() closes every window first, and the wizard's "Leave the setup?"
+    vetoed that: tray and hotkeys were gone, the process stayed, and every
+    later start said "already running". App._quit therefore closes the wizard
+    itself, with a question or the key picker open on top of it — each runs an
+    event loop inside the wizard's. Afterwards nothing the wizard held is
+    saved or applied, no Settings window opens, and the key picker does not
+    start the hotkey listener again. Driven through the real wizard; only
+    qapp.quit() is stood in for, as it would end this run's application.
+
+    The wizard after a factory reset must also not run inside the poll timer's
+    slot: Qt does not fire that timer again before the slot returns, so the
+    Quit would sit in the queue until the wizard was closed."""
+    import types
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QDialog
+
+    from listen_to_me import onboarding
+    from listen_to_me.app import App
+
+    qt = _ensure_qapp()
+
+    class _FakeHotkeys:
+        @staticmethod
+        def validate(_combo):
+            return True
+
+    class _App:
+        _run_onboarding = App._run_onboarding
+        _quit = App._quit
+        _register_hotkey = App._register_hotkey
+        _factory_reset = App._factory_reset
+        _onboard_after_reset = App._onboard_after_reset
+
+        def __init__(self, tmp):
+            stub = _StubApp(tmp)
+            self.cfg, self.hotkeys = stub.cfg, stub.hotkeys
+            self.calls: list[str] = []
+            self.hotkey_paused = self._quitting = self._resetting = False
+            self._wizard = self._settings_window = self._poll_timer = None
+            self._live_typer = self.overlay = None
+            self.recorder = types.SimpleNamespace(active=False)
+            self.integrations = types.SimpleNamespace(reset=lambda: None)
+            self.engine_fallback = types.SimpleNamespace(stop=lambda: None)
+            self.tray = types.SimpleNamespace(stop=lambda: None)
+            self.qapp = types.SimpleNamespace(quit=lambda: self.calls.append("quit"))
+
+        def apply_settings(self):
+            self.calls.append("apply")
+
+        def _open_settings(self):
+            self.calls.append("settings")
+
+        def notify(self, *_args, **_kwargs):
+            self.calls.append("notify")
+
+    def dialogs():
+        return [
+            w for w in QApplication.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible()
+        ]
+
+    real_hotkeys, onboarding.Hotkeys = onboarding.Hotkeys, _FakeHotkeys
+    real_wizard = onboarding.OnboardingWizard
+    onboarding.OnboardingWizard = lambda cfg, app=None: real_wizard(
+        cfg, app=app, probe=lambda _snapshot: {}
+    )
+    try:
+        for on_top in (None, "reject", "_pick_hotkey"):
+            with tempfile.TemporaryDirectory() as tmp:
+                fake, left = _App(Path(tmp)), []
+                stored = fake.cfg.path.read_text(encoding="utf-8")
+
+                def open_on_top(fake=fake, on_top=on_top):
+                    wizard = next(w for w in dialogs() if isinstance(w, real_wizard))
+                    wizard.engine_page._probe_thread.join(5)
+                    wizard.next()
+                    wizard.chk_autostart.setChecked(True)
+                    QTimer.singleShot(0, fake._quit)
+                    if on_top is not None:
+                        getattr(wizard, on_top)()  # blocks in its own event loop
+
+                def watchdog(left=left):
+                    # Without this a wizard that ignores the quit hangs the run.
+                    left.extend(type(w).__name__ for w in dialogs())
+                    for widget in reversed(dialogs()):
+                        widget.done(0)
+
+                guard = QTimer()
+                guard.setSingleShot(True)
+                guard.timeout.connect(watchdog)
+                guard.start(4000)
+                QTimer.singleShot(0, open_on_top)
+                fake._run_onboarding()
+                guard.stop()
+                assert not left, f"{on_top}: still open after the quit: {left}"
+                assert fake.calls == ["quit"], (on_top, fake.calls)
+                assert not fake.hotkeys.running, f"{on_top}: the listener came back"
+                assert fake._wizard is None and not fake.cfg["autostart"]
+                saved = fake.cfg.path.read_text(encoding="utf-8")
+                assert saved == stored, f"{on_top}: a wizard choice was saved"
+                _delete_now(qt)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _App(Path(tmp))
+            fake._run_onboarding = lambda: fake.calls.append("wizard")
+            fake._factory_reset()
+            assert fake.calls == ["apply"] and fake._resetting, fake.calls
+            qt.processEvents()
+            assert fake.calls == ["apply", "wizard"] and not fake._resetting, fake.calls
+    finally:
+        onboarding.OnboardingWizard = real_wizard
+        onboarding.Hotkeys = real_hotkeys
+
+
+def _settings_stay_closed_behind_the_setup_wizard():
+    """While the setup wizard is open, every way into the settings window — a
+    second launch, the menus' Settings, Help, History and Updates, a click on
+    a notification — brings the wizard to the front instead.
+
+    A window built behind it held the values from before the wizard. Closing
+    it after Finish then asked about "unsaved changes", and Save, the default
+    button, put the old hotkey, language and model back. For the same reason a
+    settings window already open when the wizard starts is closed first."""
+    from listen_to_me import onboarding, settings_ui
+    from listen_to_me.app import App
+
+    _ensure_qapp()
+    log: list[str] = []
+    before_exec: list[str] = []
+
+    class _Window:
+        """Stands in for the settings window and, below, for the wizard."""
+
+        def __init__(self, *_args, **_kwargs):
+            self.name = type(self).__name__
+            log.append(f"{self.name} built")
+
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return lambda *_args: log.append(f"{self.name}.{name}")
+
+    class _Settings(_Window):
+        pass
+
+    class _Wizard(_Window):
+        minimized = False
+
+        def isMinimized(self):  # noqa: N802 (Qt naming)
+            return self.minimized
+
+        def exec(self):
+            before_exec.extend(log)
+            for self.minimized, enter in (
+                (False, fake._activate_from_second_launch),
+                (True, fake._open_settings),
+                (False, fake._open_help),
+                (False, fake._open_history),
+                (False, fake._open_updates),
+                (False, lambda: fake._follow_notification("It is in Settings → History.")),
+            ):
+                log.clear()
+                enter()
+                expected = ["_Wizard.showNormal"] if self.minimized else []
+                expected += ["_Wizard.raise_", "_Wizard.activateWindow"]
+                assert log == expected, log
+                assert fake._settings_window is None
+            log.clear()
+            return True
+
+    class _App:
+        _run_onboarding = App._run_onboarding
+        _open_settings = App._open_settings
+        _open_help = App._open_help
+        _open_history = App._open_history
+        _open_updates = App._open_updates
+        _follow_notification = App._follow_notification
+        _activate_from_second_launch = App._activate_from_second_launch
+
+        def __init__(self, tmp):
+            self.cfg = _StubApp(tmp).cfg
+            self.overlay = self._wizard = None
+            self._quitting = False
+            self._settings_window = _Settings()
+
+        def _extend_take(self, _message):
+            return False
+
+        def apply_settings(self):
+            log.append("apply")
+
+        def notify(self, *_args, **_kwargs):
+            pass
+
+    saved = onboarding.OnboardingWizard, settings_ui.SettingsWindow
+    onboarding.OnboardingWizard, settings_ui.SettingsWindow = _Wizard, _Settings
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _App(Path(tmp))
+            fake._run_onboarding()
+            assert before_exec == [
+                "_Settings built", "_Settings.force_close", "_Settings.deleteLater",
+                "_Wizard built",
+            ], before_exec
+            assert log == ["_Wizard.deleteLater", "apply"], log
+            # The wizard is done: the same entry opens the window again.
+            log.clear()
+            fake._open_settings()
+            assert log[0] == "_Settings built" and fake._settings_window is not None, log
+    finally:
+        onboarding.OnboardingWizard, settings_ui.SettingsWindow = saved
 
 
 def _app_disposes_the_setup_wizard():
@@ -17444,6 +22496,7 @@ def _settings_window_edits_the_new_options():
             "hotkey": "<ctrl>+<alt>+<shift>+<space>",
             "hotkey_mode": "hold",
             "device": None,
+            "device_name": "",
             "max_seconds": 1200,
             "insert_at_cursor": False,
         }, values["system_audio"]
@@ -17497,14 +22550,14 @@ def _settings_window_edits_the_new_options():
         # opened the *config* has to answer for the dropdown.
         assert window._sys_devices_loaded is False
         window.cfg["system_audio"]["device"] = 7
-        assert window._selected_system_device() == 7
+        assert window._selected_system_pick().index == 7
         assert window._collect()["system_audio"]["device"] == 7
         # A stored value that is not an index reads as "Automatic": the null
         # default carries no type, so config.py hands a hand-edit back
         # untouched (bool is an int subclass and is not a device).
         for junk in ("Stereo Mix", True, None, 1.5):
             window.cfg["system_audio"]["device"] = junk
-            assert window._selected_system_device() is None, repr(junk)
+            assert window._selected_system_pick().index is None, repr(junk)
         # …and it survives the visit that fills the dropdown, even when the
         # device is not there right now: PortAudio indices are positional, so
         # falling back to "Automatic" would drop the choice on the next Save.
@@ -17512,7 +22565,7 @@ def _settings_window_edits_the_new_options():
         window._show_page("Audio")
         app.processEvents()
         assert window._sys_devices_loaded is True
-        assert window._selected_system_device() == 7
+        assert window._selected_system_pick().index == 7
         assert window._collect()["system_audio"]["device"] == 7
         # With no loopback device found the card says so — every take would be
         # refused with nothing captured, and nothing else on the page would
@@ -17862,7 +22915,7 @@ def _system_audio_picker_reads_as_an_output_picker():
             # deliberately: it is the row the Linux shape below has no index
             # for, which is what the absent-device rule is about.
             window.sys_device_combo.setCurrentText(loopbacks[2])
-            assert window._selected_system_device() == 3
+            assert window._selected_system_pick().index == 3
             rows = rows_after(
                 window,
                 [
@@ -17874,7 +22927,7 @@ def _system_audio_picker_reads_as_an_output_picker():
                 ["Speakers (Realtek(R) Audio)", "Jabra SPEAK 410 USB"],
                 "win32",
             )
-            assert window._selected_system_device() == 3
+            assert window._selected_system_pick().index == 3
             assert window._collect()["system_audio"]["device"] == 3
 
             # --- shape 3: Linux, PulseAudio/PipeWire monitor sources --------
@@ -17904,7 +22957,7 @@ def _system_audio_picker_reads_as_an_output_picker():
             # parseable row of its own under its own heading, because PortAudio
             # indices are positional and falling back to "Automatic" would drop
             # the choice on the next Save.
-            assert window._selected_system_device() == 3, texts(rows)
+            assert window._selected_system_pick().index == 3, texts(rows)
             assert "3: (not available right now)" in texts(rows), texts(rows)
             absent = texts(rows).index(_SYS_GROUP_ABSENT)
             assert texts(rows)[absent + 1] == "3: (not available right now)"
@@ -17931,6 +22984,111 @@ def _system_audio_picker_reads_as_an_output_picker():
         finally:
             window.deleteLater()
             app.processEvents()
+
+
+def _picked_system_device_is_honoured_by_name():
+    """A device picked by hand for system audio is recorded from whatever it is
+    called (B27) — and an index alone still never is unless it looks like a
+    loopback device.
+
+    A device under "Other input devices" could be picked but never recorded
+    from: only its index was stored, and an index without a loopback name reads
+    exactly like a microphone that slid onto it. The name is stored with it
+    now, so the pick is recognized, followed to another index, and refused with
+    a true sentence once it is gone — while a config without a name behaves as
+    before, on screen too: opening the page and saving must not confirm a
+    device nobody picked."""
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.system_audio import resolve_loopback_device
+    from listen_to_me.theme import apply_theme
+
+    mixer, mic, monitor = "Mixer Bus 3 (USB)", "Built-in Microphone", "Monitor of Speakers"
+
+    def resolved(device, name, listed):
+        return resolve_loopback_device(device, _system_audio_profiles(listed), name)
+
+    # At its index, moved to another one, and next to a loopback device: the
+    # pick itself, with nothing to report.
+    assert resolved(1, mixer, [mic, mixer]) == (1, None, False)
+    assert resolved(1, mixer, [mixer, mic]) == (0, None, False)
+    assert resolved(1, mixer, [mic, mixer, monitor]) == (1, None, False)
+    # Gone, with a microphone on its index: never that one. The note names the
+    # device that is missing instead of an index that means nothing.
+    refused = resolved(1, mixer, [monitor.replace("Monitor of ", ""), mic])
+    assert refused.refuse and f"“{mixer}”" in refused.note, refused.note
+    assert "no longer available" in refused.note and "nothing was recorded" in refused.note
+    instead = resolved(1, mixer, [mic, "Webcam", monitor])
+    assert instead.index == 2 and mixer in instead.note and monitor in instead.note, instead
+    # The same for a loopback device: another output's twin is not the pick.
+    other = resolved(0, monitor, ["Monitor of HDMI", mic])
+    assert other.index == 0 and monitor in other.note and "Monitor of HDMI" in other.note, other
+    # No name stored: the loopback name decides, and the refusal says that
+    # picking the device again is what makes it count.
+    assert resolved(1, "", [mic, monitor]) == (1, None, False)
+    unnamed = resolved(1, "", [mic, mixer])
+    assert unnamed.refuse and mixer in unnamed.note, unnamed.note
+    assert "pick it again under Settings → Audio" in unnamed.note, unnamed.note
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        window = SettingsWindow(stub)
+
+        def load(listed):
+            _load_faked_system_devices(window, listed, ["Speakers"], "win32")
+            return window._collect()["system_audio"]
+
+        def pick(text):
+            combo = window.sys_device_combo
+            combo.setCurrentText(text)
+            assert combo.currentText() == text, (text, _system_audio_rows(window))
+            combo.activated.emit(combo.currentIndex())
+
+        try:
+            # Save stores the name beside the index, and what it stores is what
+            # a take accepts. The card stops saying the take would be refused.
+            load([mic, mixer])
+            assert "would be refused" in window._sys_audio_hint.text()
+            pick(f"1: {mixer}")
+            assert "would be refused" not in window._sys_audio_hint.text()
+            saved = window._collect()["system_audio"]
+            assert (saved["device"], saved["device_name"]) == (1, mixer), saved
+            assert not resolved(saved["device"], saved["device_name"], [mic, mixer]).refuse
+            # Another list: the pick is followed to its new index, and kept as
+            # a row of its own while it is gone.
+            moved = load(["Webcam", mic, mixer])
+            assert (moved["device"], moved["device_name"]) == (2, mixer), moved
+            gone = load([mic, "Webcam", "Headset"])
+            assert (gone["device"], gone["device_name"]) == (2, mixer), gone
+            assert window.sys_device_combo.currentText() == "2: (not available right now)"
+            assert "would be refused" in window._sys_audio_hint.text()
+            back = load([mixer, mic])
+            assert (back["device"], back["device_name"]) == (0, mixer), back
+            # A loopback device is stored with its own name, not its label.
+            load([mic, monitor])
+            pick("1: Speakers  — records this output, matched “monitor of”")
+            assert window._collect()["system_audio"]["device_name"] == monitor
+            pick(window.sys_device_combo.itemText(0))  # "Automatic"
+            auto = window._collect()["system_audio"]
+            assert (auto["device"], auto["device_name"]) == (None, ""), auto
+        finally:
+            _delete_now(app, window)
+
+        # An index from before names were stored, now on a microphone: neither
+        # opening the page nor a Save turns it into a pick — only picking does.
+        stub.cfg["system_audio"]["device"] = 1
+        window = SettingsWindow(stub)
+        try:
+            old = load([mic, "Webcam"])
+            assert (old["device"], old["device_name"]) == (1, ""), old
+            # It is listed, so "not available" would send the user nowhere.
+            assert "pick it again" in window.sys_device_combo.currentText()
+            assert resolved(old["device"], old["device_name"], [mic, "Webcam"]).refuse
+            pick("1: Webcam")
+            assert window._collect()["system_audio"]["device_name"] == "Webcam"
+        finally:
+            _delete_now(app, window)
 
 
 def _system_audio_hint_names_the_outputs_it_cannot_record():
@@ -18875,8 +24033,9 @@ def _gui_construction():
 
         # Ctrl+F reaches the search field from anywhere on this page — the key
         # everyone presses to find something, and the one the Help page's own
-        # find field already assumes this page owns. Scoped to the page, so the
-        # two searches never compete for it, and it selects what is already in
+        # find field already assumes this page owns. Live only while the page is
+        # shown, so the two searches never compete for it (pressed for real in
+        # `_page_keys_work_from_the_sidebar`), and it selects what is already in
         # the field so pressing it twice replaces the term instead of appending.
         from PySide6.QtCore import Qt as _QtFind
         from PySide6.QtGui import QKeySequence, QShortcut
@@ -18890,7 +24049,7 @@ def _gui_construction():
         assert len(find_shortcuts) == 1, find_shortcuts
         assert (
             find_shortcuts[0].context()
-            == _QtFind.ShortcutContext.WidgetWithChildrenShortcut
+            == _QtFind.ShortcutContext.WindowShortcut
         )
         window.history_filter_edit.setText("corrupt")
         window._focus_history_filter()
@@ -18911,8 +24070,8 @@ def _gui_construction():
         window._refresh_history()
 
         # F5 presses Refresh from anywhere on the page — the list does not
-        # follow the file while the window is open. Page-scoped like Ctrl+F,
-        # named on the button, and it reloads through the button's own path,
+        # follow the file while the window is open. Owned by the page like
+        # Ctrl+F, named on the button, and it reloads through the button's own path,
         # so the key confirms itself the same way a click does.
         refresh_shortcuts = [
             shortcut
@@ -18922,7 +24081,7 @@ def _gui_construction():
         assert refresh_shortcuts == [window.history_refresh_shortcut], refresh_shortcuts
         assert (
             refresh_shortcuts[0].context()
-            == _QtFind.ShortcutContext.WidgetWithChildrenShortcut
+            == _QtFind.ShortcutContext.WindowShortcut
         )
         refresh_keys = refresh_shortcuts[0].key().toString(
             QKeySequence.SequenceFormat.NativeText
@@ -20948,6 +26107,12 @@ def _save_refuses_an_assistant_profile_with_no_prompt():
                 window.a_url_edit,
             )
             _refused(
+                {**good, "api_key": "sk-du\nmmy"},
+                "Microphone dictation",
+                "the API key contains a character that cannot be sent",
+                window.a_key_edit,
+            )
+            _refused(
                 {**good, "model": ""},
                 "Microphone dictation",
                 "no model name is set",
@@ -21016,6 +26181,74 @@ def _elastic_hint_in_a_form_is_as_tall_as_its_text():
             app.processEvents()
         need = note.heightForWidth(note.width())
         assert note.height() == need, (note.height(), need)
+    finally:
+        top.close()
+        top.deleteLater()
+
+
+def _selectable_hint_in_a_form_comes_to_rest():
+    """A selectable hint in a form is painted when something changed, not over
+    and over: measuring its height asks Qt for the next paint, so doing that in
+    every paint kept a core busy for as long as Settings → Engine or Assistant
+    was open (#534). The row still follows every change of the height."""
+    from PySide6.QtCore import QEvent, QObject, Qt
+    from PySide6.QtWidgets import QFormLayout, QLabel, QWidget
+
+    from listen_to_me.qtutil import elastic_label
+
+    app = _ensure_qapp()
+
+    class _Paints(QObject):
+        count = 0
+
+        def eventFilter(self, obj, event):  # noqa: N802 (Qt naming)
+            self.count += event.type() == QEvent.Type.Paint
+            return False
+
+    top, text = QWidget(), "Loaded from cache: tiny / cpu / int8, on 4 CPU threads. "
+    form = QFormLayout(top)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+    note = QLabel(text * 3)
+    note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    elastic_label(note)
+    form.addRow("Model:", note)
+    paints = _Paints()
+    note.installEventFilter(paints)
+
+    def larger_font():
+        font = note.font()
+        font.setPointSize(font.pointSize() * 2)
+        note.setFont(font)
+
+    changes = {
+        "first shown": top.show,
+        # Not much longer: Windows cuts a window to the height of the screen, and
+        # the largest of these has to fit into 768 pixels.
+        "longer text": lambda: note.setText(text * 4),
+        "narrower": lambda: top.resize(320, 3000),
+        "larger font": larger_font,
+        "style": lambda: note.setStyleSheet("padding: 9px;"),
+        "minimum height": lambda: note.setMinimumHeight(note.height() + 40),
+        "no word wrap": lambda: (note.setMinimumHeight(0), note.setWordWrap(False)),
+        "word wrap": lambda: note.setWordWrap(True),
+        "shorter text": lambda: note.setText("Ready."),
+        "hidden meanwhile": lambda: (top.hide(), note.setText(text * 5), top.show()),
+    }
+    top.resize(640, 3000)
+    try:
+        for change, make in changes.items():
+            before = note.maximumHeight()
+            make()
+            for _ in range(20):
+                app.processEvents()
+            need = max(note.heightForWidth(note.width()), note.minimumHeight())
+            assert note.maximumHeight() == need != before, (change, before, need)
+            assert note.height() == need, (change, note.height(), need)
+            app.processEvents()  # the repaint this very measurement asked for
+            paints.count = 0
+            for _ in range(20):
+                app.processEvents()
+            assert paints.count == 0, (change, f"{paints.count} paints at rest")
     finally:
         top.close()
         top.deleteLater()
@@ -21579,6 +26812,283 @@ def _info_button_and_hotkey_dialog():
         _delete_now(app, dlg)
 
 
+def _own_hotkey_operates_no_control():
+    """A recording hotkey does nothing to the control that has the focus in one
+    of the app's own windows (#534): Qt's buttons take a Space whatever
+    modifiers are held, so the default Ctrl+Alt+Space that ended a dictation
+    also pressed "Don't insert", and the text was gone. Space alone still
+    presses, fields still take what is typed, AltGr included, and the hotkey
+    dialog still gets the combination it is there to capture."""
+    from itertools import product
+
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import (
+        QApplication,
+        QLineEdit,
+        QPlainTextEdit,
+        QPushButton,
+        QSpinBox,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    from listen_to_me.hotkey_guard import HotkeyGuard
+    from listen_to_me.keymap import combo_tokens
+    from listen_to_me.widgets import HotkeyCaptureDialog
+
+    for combo, expected in {
+        "<ctrl>+<alt>+<space>": ({"<ctrl>", "<alt>"}, {"<space>"}),
+        "<ctrl_l>+<Alt_Gr>+<page_up>": ({"<ctrl>", "<alt>"}, {"<page_up>"}),
+        "<cmd>++": ({"<cmd>"}, {"+"}),
+        "<ctrl>+<alt>": ({"<ctrl>", "<alt>"}, set()),
+        "": (set(), set()),
+    }.items():
+        assert combo_tokens(combo) == expected, (combo, combo_tokens(combo))
+
+    app = _ensure_qapp()
+    combos = ["<ctrl>+<alt>+<space>", ""]
+    guard = HotkeyGuard(app, lambda: combos)
+    plain, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
+    ctrl_alt = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+    space, clock, tick = (Qt.Key.Key_Space, " "), [1000], 5
+
+    def send(window, kind, key, modifiers, repeat=False):
+        """The way the platform delivers it: to the window, which looks for
+        the control. False = the guard let it through."""
+        code, text = key
+        event = QKeyEvent(kind, code, modifiers, int(code), 0, 0, text, repeat)
+        event.setTimestamp(clock[0])
+        event.ignore()
+        return QApplication.sendEvent(window.windowHandle(), event) and event.isAccepted()
+
+    def press(window, key, modifiers=plain, **kwargs):
+        clock[0] += tick
+        shortcut = send(window, QEvent.Type.ShortcutOverride, key, modifiers, **kwargs)
+        send(window, QEvent.Type.KeyPress, key, modifiers, **kwargs)
+        return shortcut
+
+    def release(window, key, modifiers=plain, **kwargs):
+        clock[0] += tick
+        send(window, QEvent.Type.KeyRelease, key, modifiers, **kwargs)
+
+    def tap(window, key, modifiers=plain):
+        shortcut = press(window, key, modifiers)
+        release(window, key, modifiers)
+        return shortcut
+
+    top, clicks = QWidget(), []
+    button, line, plain_text, number = QPushButton("Cancel"), QLineEdit(), QPlainTextEdit(), QSpinBox()
+    button.clicked.connect(lambda: clicks.append(1))
+    layout = QVBoxLayout(top)
+    for widget in (button, line, plain_text, number):
+        layout.addWidget(widget)
+    dialog = HotkeyCaptureDialog()
+
+    def show(window, focus):
+        window.show()
+        window.activateWindow()
+        focus.setFocus()
+        for _ in range(5):
+            app.processEvents()
+        assert QApplication.focusWidget() is focus, (focus, QApplication.focusWidget())
+
+    try:
+        show(top, button)
+        assert tap(top, space, ctrl_alt), "the hotkey would still set off a shortcut"
+        tap(top, space, ctrl_alt | shift)  # completes the combination as well
+        assert clicks == [], "the hotkey pressed the focused button"
+        assert not tap(top, space) and clicks == [1], "Space alone no longer presses"
+        # The modifiers come up first: the repeats of Space are still the
+        # hotkey's, also the X11 pair that Qt does not mark as one.
+        press(top, space, ctrl_alt)
+        press(top, space, repeat=True)
+        release(top, space)
+        clock[0] -= tick
+        press(top, space)
+        release(top, space)
+        assert clicks == [1], "a repeat of the hotkey pressed the focused button"
+        tap(top, space)
+        assert clicks == [1, 1], "the next Space alone was swallowed"
+        # Windows forgets the held key when a modifier comes up, and its next
+        # repeat arrives as a new press with no release before it.
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        for first_up, focus in product((ctrl, plain), (button, line, plain_text)):
+            show(top, focus)
+            press(top, space, ctrl_alt)
+            press(top, space, ctrl_alt, repeat=True)
+            for modifiers in dict.fromkeys((first_up, plain)):
+                press(top, space, modifiers)
+                press(top, space, modifiers, repeat=True)
+            release(top, space)
+            assert clicks == [1, 1], (first_up, "a repeat pressed the focused button")
+            assert line.text() == plain_text.toPlainText() == "", (first_up, "blanks typed")
+        show(top, button)
+        # The release went to another program. The key counts as up after a
+        # while, and at once when a release was seen.
+        press(top, space, ctrl_alt)
+        clock[0] += 3000
+        tap(top, space)
+        assert clicks == [1] * 3, "a lost release swallowed the next Space alone"
+        # Events without a time, as a program that sends them may leave it.
+        tick = clock[0] = 0
+        show(top, line)
+        press(top, space, ctrl_alt)
+        release(top, space, repeat=True)
+        press(top, space, repeat=True)
+        release(top, space)
+        assert line.text() == "", "a repeat without a time typed a blank"
+        show(top, button)
+        tap(top, space)
+        assert clicks == [1] * 4, "without a time the next Space alone was swallowed"
+        clicks[:], clock[0], tick = [1, 1], 9000, 5
+        # A button pressed by Space alone must not stay down.
+        press(top, space)
+        release(top, space, ctrl_alt)
+        assert clicks == [1, 1, 1] and not button.isDown(), clicks
+
+        # Asked on every press: the settings change the combination.
+        combos[:] = "<f9>", "<ctrl>+<shift>+<space>"
+        tap(top, space, ctrl_alt)
+        assert clicks == [1] * 4, "a former hotkey is still swallowed"
+        tap(top, space, Qt.KeyboardModifier.ControlModifier | shift)
+        assert clicks == [1] * 4, "the system-audio hotkey pressed the focused button"
+        assert tap(top, (Qt.Key.Key_F9, "")) and not tap(top, (Qt.Key.Key_F8, ""))
+
+        # What is typed arrives, also where it is a hotkey: AltGr is Ctrl+Alt.
+        combos[:] = "<ctrl>+<alt>+<space>", "<ctrl>+<alt>+e"
+        letter, euro = (Qt.Key.Key_A, "a"), (Qt.Key.Key_E, "€")
+        for field in (line, plain_text):
+            show(top, field)
+            read = field.text if field is line else field.toPlainText
+            for key, modifiers in ((letter, plain), (space, plain), (euro, ctrl_alt)):
+                tap(top, key, modifiers)
+            assert read() == "a €", (type(field).__name__, read())
+            field.selectAll()
+            tap(top, space, ctrl_alt)
+            assert read() == "a €", (type(field).__name__, "the hotkey typed a blank", read())
+        for combo, key, modifiers in (
+            ("a", letter, plain),
+            ("<shift>+a", (Qt.Key.Key_A, "A"), shift),
+            ("<space>", space, plain),
+        ):
+            combos[:] = (combo,)
+            show(top, line)
+            line.clear()
+            tap(top, key, modifiers)
+            assert line.text() == key[1], (combo, line.text())
+        combos[:] = ("5",)
+        show(top, number)
+        number.selectAll()
+        tap(top, (Qt.Key.Key_5, "5"))
+        assert number.value() == 5, number.value()
+        # A read-only field takes no typing, so there it is only the hotkey.
+        combos[:] = ("a",)
+        line.setReadOnly(True)
+        show(top, line)
+        assert tap(top, letter), "the hotkey reached a read-only field"
+
+        combos[:] = ("<ctrl>+<alt>+<space>",)
+        with _fake_pynput():
+            show(dialog, dialog)
+            for key, modifiers in (
+                (Qt.Key.Key_Control, plain), (Qt.Key.Key_Alt, Qt.KeyboardModifier.ControlModifier)
+            ):
+                press(dialog, (key, ""), modifiers)
+            press(dialog, space, ctrl_alt)
+        assert dialog.result_combo == "<ctrl>+<alt>+<space>", dialog.result_combo
+    finally:
+        _delete_now(app, dialog)
+        _delete_now(app, top)
+        _delete_now(app, guard)
+
+
+def _tested_hotkey_operates_no_control():
+    """"Test hotkey" listens for the combination in the field, saved or not,
+    and its keys do nothing else (#534): the Space of an unsaved
+    Ctrl+Shift+Space chose the option Qt had moved the focus to, or, when the
+    listener reported it first, pressed "Test hotkey" once more and the result
+    was gone."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+
+    from listen_to_me import settings_ui
+    from listen_to_me.app import _guarded_hotkeys
+    from listen_to_me.hotkey_guard import HotkeyGuard
+    from listen_to_me.theme import apply_theme
+
+    class _SilentHotkeys(settings_ui.Hotkeys):
+        # No pynput in the smoke job: validate and the listener are stubs.
+        validate = staticmethod(lambda combo: True)
+
+        def register(self, combo, mode="toggle"):
+            pass
+
+        def stop(self):
+            pass
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    chord = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+
+    def space(kind, modifiers=chord):
+        event = QKeyEvent(kind, Qt.Key.Key_Space, modifiers, 0, 0, 0, " ")
+        QApplication.sendEvent(window.windowHandle(), event)
+
+    def settle():
+        for _ in range(5):
+            app.processEvents()
+
+    real = settings_ui.Hotkeys, settings_ui._HOTKEY_TEST_LINGER_MS
+    settings_ui.Hotkeys = _SilentHotkeys
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub._settings_window = None
+        assert _guarded_hotkeys(stub) == ("<ctrl>+<alt>+<space>", "", "")
+        window = stub._settings_window = settings_ui.SettingsWindow(stub)
+        guard = HotkeyGuard(app, lambda: _guarded_hotkeys(stub))
+        try:
+            window._show_page("General")
+            window.hotkey_edit.setText("<ctrl>+<shift>+<space>")
+            window.rb_type.setChecked(True)
+            window.show()
+            window.activateWindow()
+            window.hotkey_test_button.setFocus()
+            settle()
+            space(QEvent.Type.KeyPress, Qt.KeyboardModifier.NoModifier)
+            space(QEvent.Type.KeyRelease, Qt.KeyboardModifier.NoModifier)
+            assert window._hotkey_test is not None, "Space alone does not start the test"
+
+            # The key arrives while the test runs, the focus on an option.
+            window.rb_paste.setFocus()
+            space(QEvent.Type.KeyPress)
+            space(QEvent.Type.KeyRelease)
+            assert window.rb_type.isChecked(), "the tested hotkey changed a setting"
+
+            # The listener was faster: the test is over, its button focused.
+            window._on_hotkey_detected()
+            window.hotkey_test_button.setFocus()
+            space(QEvent.Type.KeyPress)
+            space(QEvent.Type.KeyRelease)
+            assert window._hotkey_test is None, "the tested hotkey started the test again"
+            assert "works" in window.hotkey_test_status.text(), window.hotkey_test_status.text()
+
+            # Not for longer than that, unless another test has begun.
+            settings_ui._HOTKEY_TEST_LINGER_MS = 0
+            window._finish_hotkey_test("")
+            window._test_hotkey()
+            settle()
+            assert _guarded_hotkeys(stub)[2] == "<ctrl>+<shift>+<space>", "the new test's is gone"
+            window._finish_hotkey_test("")
+            settle()
+            assert _guarded_hotkeys(stub)[2] == "", "a former test still swallows its keys"
+        finally:
+            settings_ui.Hotkeys, settings_ui._HOTKEY_TEST_LINGER_MS = real
+            _delete_now(app, guard)
+            _delete_now(app, window)
+
+
 def _settings_search_popup_and_disambiguation():
     """SettingsSearch widens its completer popup to >= 400 px and disambiguates
     duplicate labels on the same page so neither Audio max-length setting is
@@ -21715,6 +27225,18 @@ def _home_whats_new_and_persistent_update_state():
             assert voiced.endswith(home._alert_action.toolTip()), voiced
             assert window._updates_auto_checked is True, "Updates page would re-query network"
             assert future_tag in window.update_banner_title.text(), window.update_banner_title.text()
+
+            # A check from the page itself read only the latest releases: the
+            # next window, filled from App's copy, must not call them all (#534).
+            for complete, hint in (
+                (False, "Showing the latest 1 release."), (True, "Showing 1 release."),
+            ):
+                window._on_update_check_done([release], complete)
+                again = SettingsWindow(stub)
+                try:
+                    assert again.update_more_hint.text() == hint, again.update_more_hint.text()
+                finally:
+                    _delete_now(app, again)
         finally:
             _delete_now(app, window)
             tray.stop()
@@ -21989,6 +27511,7 @@ def _engine_fallback_swaps_the_transcriber():
         app.warmed += 1
 
     app._warm_up_model = warm
+    app.unload_test_copy = lambda: False  # no settings window, no test copy
     real_create = engine_fallback.create_transcriber
     engine_fallback.create_transcriber = _Engine
     try:
@@ -22112,10 +27635,11 @@ def _engine_fallback_swaps_the_transcriber():
         fallback.take_failed(RuntimeError("decoding failed"))
         assert not app.posted and not app.notes, "a loaded model failing one take is not broken"
         broken.loaded = False
-        fallback.take_failed(RuntimeError("no NPU was found"))
+        fallback.take_failed(RuntimeError("no NPU was found at http://user:dummy@mirror/x"))
         fallback.take_failed(RuntimeError("no NPU was found"))
         assert app.posted == [(EVENT, False)] and len(app.notes) == 1, (app.posted, app.notes)
         assert "no NPU was found" in app.notes[0] and "main engine" in app.notes[0]
+        assert "dummy" not in app.notes[0], app.notes
         fallback.apply(False)
         assert app.transcriber is fallback.primary and len(app.notes) == 1
         fallback.tick()
@@ -22135,6 +27659,366 @@ def _engine_fallback_swaps_the_transcriber():
         fallback.sync()
     finally:
         engine_fallback.create_transcriber = real_create
+
+
+def _fallback_app(tmp: Path, **fallback):
+    """A `_StubApp` whose main engine is faster-whisper large-v3 on CUDA and
+    whose real `EngineFallback` runs without its thread: `usage["percent"]` is
+    the card's usage, `check()` one reading plus the switch it asks for."""
+    import types
+
+    from listen_to_me import vram
+    from listen_to_me.app import App
+    from listen_to_me.engine_fallback import EngineFallback
+    from listen_to_me.transcriber import create_transcriber
+
+    stub = _StubApp(tmp)
+    stub.cfg.data.update(backend="faster-whisper", model="large-v3", device="cuda")
+    stub.cfg["vram_fallback"].update(enabled=True, **fallback)
+    stub.transcriber = create_transcriber(stub.cfg)
+    stub.notes = []
+    stub.notify = lambda message, force=False: stub.notes.append(str(message))
+    stub._settings_window = None
+    stub._show_running_engine = types.MethodType(App._show_running_engine, stub)
+    stub.unload_test_copy = types.MethodType(App.unload_test_copy, stub)
+    stub.usage = {"percent": 90.0}
+    stub.engine_fallback = EngineFallback(
+        stub, read=lambda: vram.Reading(used=int(stub.usage["percent"] * 100), total=10000)
+    )
+    stub.engine_fallback._start_thread = lambda: None
+    stub.engine_fallback.sync()
+
+    def check():
+        stub.posts.clear()
+        stub.engine_fallback.tick()
+        for event in list(stub.posts):
+            App._handle(stub, *event)
+
+    stub.check = check
+    return stub
+
+
+def _running_engine_is_named():
+    """Home, the Engine page's "Running on" line and the tray's language entry
+    name the engine that transcribes, not the configured main one (#534): while
+    the VRAM fallback ran, Home read "large-v3 … NPU". A window that is open
+    during the switch follows it, both ways."""
+    from listen_to_me import tray as tray_module
+    from listen_to_me.choices import language_label
+    from listen_to_me.engine_fallback import RETURN_READINGS
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _fallback_app(
+            Path(tmp), backend="openvino", model="small", openvino_device="npu"
+        )
+        stub.cfg["language"] = "de"
+        window = stub._settings_window = SettingsWindow(stub)
+        # Not before: building the Engine page with it on asks pynput, which
+        # the light gate has not installed.
+        stub.cfg["live_typing"] = True
+        window.home.refresh()
+        tray = tray_module.Tray(stub)
+        tray.start()
+        try:
+            home = window.home
+
+            def shown():
+                return (
+                    home.card_model.value.text(),
+                    home.card_model.detail.text(),
+                    home.card_language.value.text(),
+                    "Live typing" in home._active_features_label.text(),
+                )
+
+            main = ("large-v3", "faster-whisper · CUDA", language_label("de"), True)
+            assert shown() == main, shown()
+            stub.check()
+            engine = stub.transcriber
+            assert engine.backend == "openvino" and stub.engine_fallback.active
+            assert shown()[0] == "small" and "NPU (int8)" in shown()[1], shown()
+            assert shown()[3] is False, "OpenVINO has no live typing"
+            running = window.hw_runtime_label.text()
+            assert running.startswith("fallback engine (openvino · small · npu)"), running
+            engine._pipe, engine._key, engine._device = object(), engine._current_key(), "NPU"
+            window._refresh_runtime_status()
+            running = window.hw_runtime_label.text()
+            assert running == "fallback engine (openvino · small · npu) — NPU · int8", running
+            assert window._collect()["model"] == "large-v3", "the form is the main engine"
+
+            # Back on the main engine.
+            stub.usage["percent"] = 10.0
+            for _ in range(RETURN_READINGS):
+                stub.check()
+            assert not stub.engine_fallback.active and shown() == main, shown()
+            assert "nothing loaded yet" in window.hw_runtime_label.text()
+
+            # A Parakeet fallback detects the language: so say Home and tray.
+            stub.cfg["vram_fallback"].update(backend="parakeet", device="cpu")
+            stub.engine_fallback.sync()
+            stub.usage["percent"] = 90.0
+            stub.check()
+            assert "Parakeet" in shown()[0] and shown()[2] == "Auto-detect", shown()
+            tray._menu.aboutToShow.emit()
+            assert tray._language_menu.title() == "Dictation language: Auto-detect"
+            tray._fill_language_menu()
+            (note,) = tray._language_menu.actions()
+            assert note.text() == tray_module._LANGUAGE_PARAKEET_NOTE
+            assert "fallback engine" in note.toolTip(), note.toolTip()
+        finally:
+            tray.stop()
+            window.force_close()
+
+
+def _cpu_notices_name_the_fallbacks_own_field():
+    """Every backend's notice that its device failed names "Fallback device"
+    and the fallback engine when it is the fallback that moved to the CPU, and
+    the main engine's own field otherwise (#534). The card offers no GPU to
+    faster-whisper and Parakeet, but a hand-written `cuda` or `auto` gets
+    there. Parakeet has three such notices: no CUDA provider in the installed
+    onnxruntime, a session that cannot be created, and a failing inference."""
+    import types
+
+    from listen_to_me import transcriber_parakeet as pk
+    from listen_to_me.config import Config
+    from listen_to_me.engine_fallback import FallbackConfig
+    from listen_to_me.transcriber import create_transcriber
+
+    said: list[str] = []
+
+    def notify(message, force=False):
+        if force:
+            said.append(message)
+
+    def load_model(name, path, quantization=None, providers=()):
+        if len(providers) > 1:
+            raise RuntimeError("the session cannot be created")
+        return object()
+
+    def parakeet_notices(cfg):
+        gpu, cpu = "CUDAExecutionProvider", "CPUExecutionProvider"
+        for offered in ([cpu], [gpu, cpu]):
+            pk._resolve_providers = lambda device, offered=offered: offered
+            create_transcriber(cfg).ensure_loaded(notify=notify)
+        engine = create_transcriber(cfg)
+        engine._providers = [gpu, cpu]
+        assert engine._recover_on_cpu(RuntimeError("device lost"), notify)
+
+    def whisper_notices(cfg):
+        failed = RuntimeError("cublas64_12.dll is not found")
+        assert create_transcriber(cfg)._maybe_force_cpu("cuda", failed, notify)
+
+    fakes = {
+        "_model_is_cached": lambda *a: True,
+        "fetch_files": lambda *a, **kw: "folder",
+        "_preload_cuda_dlls": lambda: None,
+        "_resolve_providers": None,
+    }
+    real = {name: getattr(pk, name) for name in fakes}
+    real_module = sys.modules.get("onnx_asr")
+    sys.modules["onnx_asr"] = types.SimpleNamespace(load_model=load_model)
+    try:
+        for name, fake in fakes.items():
+            setattr(pk, name, fake)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(path=Path(tmp) / "config.json")
+            for backend, notices, count in (
+                ("faster-whisper", whisper_notices, 1),
+                ("parakeet", parakeet_notices, 3),
+            ):
+                cfg.data.update(backend=backend, device="cuda")
+                cfg["vram_fallback"].update(backend=backend, device="cuda")
+                for view, field in ((cfg, "Device"), (FallbackConfig(cfg), "Fallback device")):
+                    del said[:]
+                    notices(view)
+                    assert len(said) == count, (backend, said)
+                    for text in said:
+                        assert f"set {field} = CPU in Settings → Engine" in text, text
+                    now = "the fallback engine runs on the CPU"
+                    if view is cfg:
+                        now = "switched to CPU"
+                    assert f" — {now} for this session." in said[-1], said
+    finally:
+        for name, original in real.items():
+            setattr(pk, name, original)
+        if real_module is None:
+            sys.modules.pop("onnx_asr", None)
+        else:
+            sys.modules["onnx_asr"] = real_module
+
+
+def _home_names_no_precision_the_cpu_cannot_run():
+    """Home leaves a GPU-only precision out while the engine is on the CPU,
+    by setting or after a CUDA failure (#534): the CPU runs its automatic
+    choice instead (`resolve_runtime`), so "CPU (float16)" was never true."""
+    from listen_to_me.settings_ui import SettingsWindow
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _fallback_app(Path(tmp))
+        window = SettingsWindow(stub)
+        try:
+
+            def shown(device, compute_type):
+                stub.cfg.data.update(device=device, compute_type=compute_type)
+                window.home.refresh_engine()
+                return window.home.card_model.detail.text()
+
+            for gpu_only in ("float16", "int8_float16"):
+                assert shown("cpu", gpu_only) == "faster-whisper · CPU", gpu_only
+            assert shown("cpu", "int8") == "faster-whisper · CPU (int8)"
+            assert shown("cuda", "float16") == "faster-whisper · CUDA (float16)"
+            failed = RuntimeError("cublas64_12.dll is not found")
+            assert stub.transcriber._maybe_force_cpu("cuda", failed, None)
+            assert shown("cuda", "float16") == "faster-whisper · CPU"
+        finally:
+            window.force_close()
+
+
+def _fallback_device_that_fails_runs_on_the_cpu():
+    """A fallback engine set to an NPU this PC does not have runs on the CPU,
+    as the last resort that keeps dictation going while the graphics memory is
+    full (#534) — it is not handed back to the main engine. The notice names
+    the fallback's own field (it named "Intel device", the main engine's), and
+    every later line that names the engine says that it is on the CPU."""
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.transcriber_openvino import OpenVinoTranscriber
+
+    def notice(transcriber):
+        said: list[str] = []
+        failed = RuntimeError("no NPU device")
+        assert transcriber._maybe_force_cpu("NPU", failed, lambda text, force: said.append(text))
+        return said[0]
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _fallback_app(
+            Path(tmp), backend="openvino", model="small", openvino_device="npu"
+        )
+        window = stub._settings_window = SettingsWindow(stub)
+        try:
+            stub.check()
+            assert "(openvino · small · npu) until" in stub.notes[-1], stub.notes
+            engine = stub.transcriber
+            said = notice(engine)
+            assert "the fallback engine runs on the CPU for this session" in said, said
+            assert "Fallback device = CPU in Settings → Engine" in said, said
+            assert "Intel device" not in said, said
+            main = notice(OpenVinoTranscriber(stub.cfg))
+            assert "switched to CPU" in main and "Intel device = CPU" in main, main
+
+            # On the CPU now, still the fallback engine, and said so.
+            engine._pipe, engine._key, engine._device = object(), engine._current_key(), "CPU"
+            stub.check()
+            assert stub.transcriber is engine and stub.engine_fallback.active
+            window.fallback_card.refresh_status()
+            on_cpu = "openvino · small · npu failed, running on the CPU"
+            status = window.fallback_card.status.text()
+            assert f"Fallback: {on_cpu}." in status, status
+            window._refresh_runtime_status()
+            running = window.hw_runtime_label.text()
+            assert running == f"fallback engine ({on_cpu}) — CPU · int8", running
+            assert "NPU" in window.home.card_model.detail.text()  # as the switch showed it
+            window.set_app_state("idle")  # the take that found out is over
+            assert "CPU (int8)" in window.home.card_model.detail.text()
+
+            # The next switch of the session knows it from the start.
+            stub.engine_fallback.apply(False)
+            stub.check()
+            assert stub.engine_fallback.active and f"({on_cpu}) until" in stub.notes[-1], stub.notes
+            assert not engine.loaded and "CPU (int8)" in window.home.card_model.detail.text()
+        finally:
+            window.force_close()
+
+
+def _fallback_switch_frees_the_test_copy():
+    """The switch to the fallback engine frees the main model that a test on
+    the Engine page loaded, too (#534): the copy is as large and stayed in the
+    memory the switch is there to free. Not under a running test, which gives
+    it up when it ends — as does one started while the fallback runs. On the
+    main engine a finished test keeps its copy for the next one. The usage
+    both copies release together is not taken for the main model's own, also
+    when a running test gives its copy up before the next reading; a copy that
+    never was on the card changes nothing about that measurement."""
+    from listen_to_me.engine_fallback import RETURN_READINGS
+    from listen_to_me.settings_ui import SettingsWindow
+
+    def load(transcriber, device="cuda"):
+        transcriber._model, transcriber._key = object(), transcriber._current_key()
+        transcriber._runtime = (device, "int8")
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _fallback_app(Path(tmp), backend="faster-whisper", model="small", device="cpu")
+        window = stub._settings_window = SettingsWindow(stub)
+        try:
+            copy = window._diag._transcriber_for(window._diag_snapshot())
+
+            def finish_test(device="cuda"):
+                gen, _cancel = window._begin_diag("tx")
+                load(copy, device)
+                return lambda: window._on_tx_done(gen, "Hallo.")
+
+            finish_test()()
+            assert copy.loaded, "on the main engine the test's model stays for the next test"
+            main = stub.transcriber
+            load(main)
+            stub.check()
+            assert stub.engine_fallback.active and not main.loaded
+            assert not copy.loaded, "the test's copy stayed on the card"
+            stub.usage["percent"] = 50.0
+            for _ in range(RETURN_READINGS):
+                stub.check()
+            assert not stub.engine_fallback.active, "40 points were two models, not the main one"
+
+            # A test running at the switch keeps its model until it is over.
+            done = finish_test()
+            stub.usage["percent"] = 90.0
+            stub.check()
+            assert stub.engine_fallback.active and copy.loaded
+            done()
+            assert not copy.loaded, "the finished test kept its model"
+            finish_test()()
+            assert not copy.loaded, "a test while the fallback runs kept its model"
+
+            def back_on_main():
+                stub.usage["percent"] = 10.0
+                while stub.engine_fallback.active:
+                    stub.check()
+
+            # The running test ends before the next reading: 90 -> 50 % is
+            # both models, and the way back must not wait for room for two.
+            back_on_main()
+            learned = stub.engine_fallback._switch.released
+            load(main)
+            done = finish_test()
+            stub.usage["percent"] = 90.0
+            stub.check()
+            done()
+            stub.usage["percent"] = 50.0
+            stub.check()
+            assert stub.engine_fallback._switch.released == learned, "both models were booked"
+
+            # A copy on the CPU gave nothing back: the 30 points are the main
+            # model's, and 45 % + 30 is no room for it below 70.
+            back_on_main()
+            for running in (False, True):
+                load(main)
+                done = finish_test("cpu")
+                if not running:
+                    done()
+                assert copy.loaded
+                stub.usage["percent"] = 75.0
+                stub.check()
+                stub.usage["percent"] = 45.0
+                stub.check()
+                assert stub.engine_fallback._switch.released == 30.0, running
+                if running:
+                    done()
+                back_on_main()
+        finally:
+            window.force_close()
 
 
 def _engine_fallback_card():
@@ -22234,12 +28118,23 @@ def _engine_fallback_card():
         card.box.deleteLater()
 
 
+# The checks about the window in front itself. All others run as if another
+# program's window were there: with the taskbar or the desktop in front of the
+# Windows machine a self-test runs on, no take inserts its text.
+_FRONT_CHECKS = {"tray menu gives the front back", "Windows names its front and its default output"}
+
+
 def _run_checks(checks, imports=()) -> int:
+    from listen_to_me import foreground
+
     lines: list[str] = []
     ok = True
+    shell_in_front = foreground._shell_in_front
 
     def check(name, fn):
         nonlocal ok
+        if name not in _FRONT_CHECKS:
+            foreground._shell_in_front = lambda: ""
         try:
             # A check may return a string to have it land in the report: that
             # is how a check that could not mean anything here (no
@@ -22253,6 +28148,8 @@ def _run_checks(checks, imports=()) -> int:
         except Exception:
             ok = False
             lines.append(f"FAIL {name}\n{traceback.format_exc()}")
+        finally:
+            foreground._shell_in_front = shell_in_front
 
     for name, fn in checks:
         check(name, fn)
@@ -22270,9 +28167,13 @@ _LIGHT_CHECKS = [
     ("config survives corrupt sections", _config_survives_corrupt_sections),
     ("config survives a scalar source section", _config_survives_a_scalar_source_section),
     ("config guards scalar types", _config_guards_scalar_types),
+    ("model folder expands the home directory", _model_folder_expands_the_home_directory),
     ("config beep cue is held to known values", _config_beep_cue_is_held_to_known_values),
     ("sounds render valid scaled cached WAVs", _sounds_render_valid_scaled_cached_wavs),
     ("config read failure never costs the file", _config_read_failure_never_costs_the_file),
+    ("config with a byte order mark is read", _config_with_a_byte_order_mark_is_read),
+    ("unreadable config deletes and unregisters nothing",
+     _unreadable_config_deletes_and_unregisters_nothing),
     ("config factory reset", _config_factory_reset),
     ("history normalizes entries", _history_normalizes_entries),
     ("history latest transcript", _history_latest_transcript),
@@ -22291,6 +28192,11 @@ _LIGHT_CHECKS = [
     ("history clear names what it deletes", _history_clear_prompt),
     ("history inserts a retried take where it was recorded",
      _history_inserts_a_retried_take_where_it_was_recorded),
+    ("the same words twice are two transcripts", _same_words_twice_are_two_transcripts),
+    ("an unwritten transcript is not reported as stored",
+     _unwritten_transcript_is_not_reported_as_stored),
+    ("transcribing again makes the last transcript copyable",
+     _transcribe_again_makes_the_last_transcript_copyable),
     ("failed takes are kept for a retry", _failed_takes_are_kept_for_a_retry),
     ("failed takes stay on this machine", _failed_takes_stay_on_this_machine),
     ("CLI flags", _cli_flags),
@@ -22303,19 +28209,34 @@ _LIGHT_CHECKS = [
         _system_audio_transcript_can_go_to_the_clipboard,
     ),
     ("text replacements", _text_replacements),
+    ("rules that delete everything say so", _rules_that_delete_everything_say_so),
     ("replacement rules report what was skipped", _replacement_rules_report_what_was_skipped),
     ("replacement rules can be tried", _replacement_rules_can_be_tried),
     ("filler filter drops a silent take", _filler_filter_drops_a_silent_take),
     ("filler phrases report what was skipped", _filler_phrases_report_what_was_skipped),
     ("filler take inserts nothing", _filler_take_inserts_nothing),
     ("implausible take inserts nothing", _implausible_take_inserts_nothing),
+    ("echo check asks the engine that ran", _echo_check_asks_the_engine_that_ran),
+    ("take keeps its engine through a save", _take_keeps_its_engine_through_a_save),
     ("withheld transcript is not inserted", _withheld_transcript_is_not_inserted),
     ("failed take is kept and retried", _failed_take_is_kept_and_retried),
     ("notifications lead to the place they name", _notifications_lead_to_the_place_they_name),
     ("hiding the icon says where it comes back", _hiding_the_icon_says_where_it_comes_back),
     ("the parsers bound the lines they walk", _the_parsers_bound_the_lines_they_walk),
     ("missing microphone falls back", _missing_microphone_falls_back),
+    ("device list is re-scanned only while nothing is open",
+     _device_list_is_rescanned_only_while_nothing_is_open),
+    ("unplugged microphone is noticed by the take", _unplugged_microphone_is_noticed_by_the_take),
+    ("take makes room for a device re-scan", _take_makes_room_for_a_rescan),
+    ("pick is a device, not an index", _pick_is_a_device_not_an_index),
+    ("Windows device change is noticed before the take",
+     _windows_device_change_is_noticed_before_the_take),
+    ("Windows recording devices are read", _windows_recording_devices_are_read),
+    ("Refresh lists what is plugged in now", _refresh_lists_what_is_plugged_in_now),
+    ("missing microphone stays picked", _missing_microphone_stays_picked),
+    ("microphone tests go by the devices of now", _microphone_tests_go_by_the_devices_of_now),
     ("loopback device is ranked and resolved", _loopback_device_is_ranked_and_resolved),
+    ("Automatic records the default output", _automatic_records_the_default_output),
     ("PortAudio DLL path is prepended only in a frozen bundle", _portaudio_path_prepend),
     ("the bundled PortAudio can be switched off", _bundled_portaudio_can_be_switched_off),
     ("outputs are counted once per device, not once per host API",
@@ -22326,15 +28247,24 @@ _LIGHT_CHECKS = [
     ("microphone silence is reported while recording",
      _microphone_silence_is_reported_while_recording),
     ("quit asks while a take would be lost", _quit_asks_while_a_take_would_be_lost),
+    ("quit ends the process during a download", _quit_ends_the_process_during_a_download),
     ("silence stops a toggle take", _silence_stops_a_toggle_take),
     ("no-speech report names its own source", _no_speech_report_names_its_own_source),
     ("recorder events carry their take", _recorder_events_carry_their_take),
     ("a modifier-only toggle hotkey fires on a clean release",
      _hotkey_modifier_only_toggle),
+    ("the larger of two hotkeys wins", _larger_hotkey_wins),
+    ("a held hotkey ends with the first key up", _hold_ends_with_the_first_key_up),
+    ("a hotkey change waits for the release", _hotkey_change_waits_for_the_release),
     ("hotkeys route to their own source", _hotkeys_route_to_their_own_source),
     ("an unknown source is logged, not answered silently",
      _an_unknown_source_is_logged_not_answered_silently),
     ("assistant config is checked", _assistant_config_is_checked),
+    ("assistant answer comes without its thinking", _assistant_answer_comes_without_its_thinking),
+    ("assistant credentials stay out of log and notification",
+     _assistant_credentials_stay_out_of_log_and_notification),
+    ("credentials stay out of every failure shown",
+     _credentials_stay_out_of_every_failure_shown),
     ("assistant profiles follow the source", _assistant_profiles_follow_the_source),
     ("assistant destination names where a recording goes",
      _assistant_destination_names_where_a_recording_goes),
@@ -22348,6 +28278,10 @@ _LIGHT_CHECKS = [
     ("drop final period reaches only the cursor", _drop_final_period_reaches_only_the_cursor),
     ("history word becomes a replacement rule", _history_word_becomes_replacement_rule),
     ("clipboard copy is announced", _clipboard_copy_is_announced),
+    ("failed insertion names where the text is", _failed_insertion_names_where_the_text_is),
+    ("own window gets no transcript", _own_window_gets_no_transcript),
+    ("tray menu gives the front back", _tray_menu_gives_the_front_back),
+    ("typing on Windows sends characters", _typing_on_windows_sends_characters),
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
     ("theme accent text contrast", _theme_accent_text_contrast),
@@ -22357,16 +28291,19 @@ _LIGHT_CHECKS = [
     ("mute keybind uses virtual keys", _mute_keybind_uses_virtual_keys),
     ("mute keybind waits for the hotkey", _mute_keybind_waits_for_the_hotkey),
     ("mute keybind survives a superseded stop", _mute_keybind_survives_a_superseded_stop),
+    ("mute keybind does not wait for itself", _mute_keybind_does_not_wait_for_itself),
     ("mute keybind worker failure is logged", _mute_keybind_worker_failure_is_logged),
     ("mute presets are usable", _mute_presets_are_usable),
     ("mute targets are validated", _mute_targets_are_validated),
     ("mute keybind hold-mode guard", _mute_keybind_hold_mode_guard),
+    ("mute keybind spares the own hotkeys", _mute_keybind_spares_the_own_hotkeys),
     ("injector waits for quiet modifiers", _injector_waits_for_quiet_modifiers),
     ("config redacts secrets in warnings", _config_redacts_secrets_in_warnings),
     ("config clamps out-of-range values", _config_clamps_out_of_range_values),
     ("updater caps the download size", _updater_caps_the_download_size),
     ("recorder counts dropped buffers", _recorder_counts_dropped_buffers),
     ("single-instance guard", _single_instance_guard),
+    ("second start hands over the foreground", _second_start_hands_over_the_foreground),
     ("activation port is exclusive", _activation_port_is_exclusive),
     ("activation socket failure degrades", _activation_socket_failure_degrades),
     ("activation handshake has a deadline", _activation_handshake_has_a_deadline),
@@ -22374,15 +28311,18 @@ _LIGHT_CHECKS = [
     ("icon render", _icon_render),
     ("key picker key mapping", _key_mapping),
     ("autostart entry refresh", _autostart_refresh),
+    ("autostart creates a missing Run key", _autostart_creates_a_missing_run_key),
     ("autostart reports a failed registration", _autostart_reporting),
     ("updater version logic", _updater_logic),
     ("updater release history window", _updater_release_history_window),
     ("automatic update rules", _auto_update_rules),
     ("automatic update cycle", _auto_update_cycle),
     ("automatic update switches", _auto_update_switches),
+    ("manual update waits for a running take", _manual_update_waits_for_a_running_take),
     ("updater follows the insecure-SSL switch", _updater_follows_insecure_ssl_switch),
     ("insecure SSL switch", _insecure_ssl_switch),
     ("insecure SSL huggingface httpx API", _insecure_ssl_hub_httpx),
+    ("model download requests time out", _hub_requests_time_out),
     ("std stream stub (windowed build)", _std_stream_stub),
     ("download progress logic", _download_progress_logic),
     ("transcriber cache probe", _transcriber_cache_probe),
@@ -22394,6 +28334,14 @@ _LIGHT_CHECKS = [
     ("VRAM reading through NVML", _vram_reading_through_nvml),
     ("VRAM switch does not flip-flop", _vram_switch_does_not_flip_flop),
     ("engine fallback swaps the transcriber", _engine_fallback_swaps_the_transcriber),
+    ("engine fallback: the running engine is named", _running_engine_is_named),
+    ("CPU notices name the fallback's own field", _cpu_notices_name_the_fallbacks_own_field),
+    ("Home names no precision the CPU cannot run", _home_names_no_precision_the_cpu_cannot_run),
+    (
+        "engine fallback: a device that fails runs on the CPU",
+        _fallback_device_that_fails_runs_on_the_cpu,
+    ),
+    ("engine fallback: the switch frees the test copy", _fallback_switch_frees_the_test_copy),
     ("engine fallback card", _engine_fallback_card),
     ("foreign-script runs are stripped", _hallucination_script_filter),
     ("segment drop reasons", _hallucination_segment_drop_reason),
@@ -22407,6 +28355,9 @@ _LIGHT_CHECKS = [
     ("openvino decode carries the hallucination guards", _openvino_decode_guards),
     ("parakeet backend logic", _parakeet_backend_logic),
     ("parakeet model registry", _parakeet_model_registry),
+    ("Parakeet completes a partial model folder", _parakeet_completes_a_partial_folder),
+    ("Parakeet progress counts the missing files", _parakeet_progress_counts_the_missing_files),
+    ("cut-off download leaves nothing behind", _cut_off_download_leaves_nothing_behind),
     ("CPU threads resolution", _cpu_threads_resolution),
     ("diagnostics engine", _diagnostics_engine),
     ("hardware/status probes", _hardware_probes),
@@ -22439,9 +28390,11 @@ _LIGHT_CHECKS = [
     ("tray names the hotkey", _tray_names_the_hotkey),
     ("tray notification click is forwarded", _tray_notification_click_is_forwarded),
     ("settings window reopens as it was left", _settings_window_reopens_as_it_was_left),
+    ("minimized settings come back", _minimized_settings_come_back),
     ("settings can be found by name", _settings_can_be_found_by_name),
     ("settings pages step with Ctrl+Tab", _settings_pages_step_with_ctrl_tab),
     ("settings search takes Ctrl+F", _settings_search_takes_ctrl_f),
+    ("page keys work from the sidebar", _page_keys_work_from_the_sidebar),
     ("tray counts the recording time", _tray_counts_the_recording_time),
     ("transcription is counted", _transcription_is_counted),
     ("too short take explains hold mode", _too_short_take_explains_hold_mode),
@@ -22459,6 +28412,8 @@ _LIGHT_CHECKS = [
     ("surfaces name an unreadable history", _surfaces_name_an_unreadable_history),
     ("history page lists a failed take", _history_page_lists_a_failed_take),
     ("history page joins recordings to transcripts", _history_page_joins_recordings_to_transcripts),
+    ("history delete takes the recording only with the transcript",
+     _history_delete_takes_the_recording_only_with_the_transcript),
     ("playback plays a kept recording", _playback_plays_a_kept_recording),
     ("settings window edits the new options", _settings_window_edits_the_new_options),
     ("settings engine offers the Parakeet model and CPU threads",
@@ -22472,10 +28427,15 @@ _LIGHT_CHECKS = [
     ("setup wizard recommends the engine for this PC",
      _setup_wizard_recommends_the_engine_for_this_pc),
     ("app disposes the setup wizard", _app_disposes_the_setup_wizard),
+    ("quit ends an open setup wizard", _quit_ends_an_open_setup_wizard),
+    ("settings stay closed behind the setup wizard",
+     _settings_stay_closed_behind_the_setup_wizard),
     ("wizard hotkey error follows the field", _wizard_hotkey_error_follows_the_field),
+    ("wizard refresh keeps the picked microphone", _wizard_refresh_keeps_the_picked_microphone),
     ("wizard asks before dropping choices", _wizard_asks_before_dropping_choices),
     ("system audio picker reads as an output picker",
      _system_audio_picker_reads_as_an_output_picker),
+    ("picked system device is honoured by name", _picked_system_device_is_honoured_by_name),
     ("system audio hint names the outputs it cannot record",
      _system_audio_hint_names_the_outputs_it_cannot_record),
     ("save refuses an assistant profile with no prompt",
@@ -22485,10 +28445,13 @@ _LIGHT_CHECKS = [
      _settings_updates_lists_the_release_history),
     ("elastic hint in a form is as tall as its text",
      _elastic_hint_in_a_form_is_as_tall_as_its_text),
+    ("selectable hint in a form comes to rest", _selectable_hint_in_a_form_comes_to_rest),
     ("home stat cards are buttons to a screen reader", _home_stat_cards_are_buttons),
     ("hero and light/dark icon contrast", _hero_and_icon_contrast),
     ("bundled changelog parser", _bundled_changelog_parser),
     ("info button and hotkey capture dialog", _info_button_and_hotkey_dialog),
+    ("own hotkey operates no control", _own_hotkey_operates_no_control),
+    ("tested hotkey operates no control", _tested_hotkey_operates_no_control),
     ("settings search popup and duplicate disambiguation",
      _settings_search_popup_and_disambiguation),
     ("home what's new and persistent update state",
@@ -22504,7 +28467,12 @@ def _insecure_hub_client_builds():
     own factory builds (catches kwargs drift and an httpx/httpx2 mismatch at
     release time). Skipped by version only — hub < 1.0 is requests-based — and
     said so; an ImportError past that point fails the check: skipping on a
-    missing ``httpx`` is how #312 got through, and hub 2.x installs none."""
+    missing ``httpx`` is how #312 got through, and hub 2.x installs none.
+    Both also give up on a server that never answers (#534), asked the way the
+    hub's metadata calls ask: with an explicit ``timeout=None``."""
+    import socket
+    import threading
+
     try:
         import huggingface_hub
     except ImportError:
@@ -22517,7 +28485,15 @@ def _insecure_hub_client_builds():
     from listen_to_me import netutil
 
     reference = default_client_factory()
+    limit = netutil._hub_timeout
+    silent = socket.create_server(("127.0.0.1", 0))  # accepts, never answers
+    # Without the timeout the request ends here — as a reset, not a timeout.
+    watchdog = threading.Timer(10.0, silent.close)
+    watchdog.daemon = True
+    port = silent.getsockname()[1]
     try:
+        watchdog.start()
+        netutil._hub_timeout = lambda: 0.3
         for verify in (False, True):
             client = netutil._build_hub_client(verify=verify)
             try:
@@ -22525,10 +28501,60 @@ def _insecure_hub_client_builds():
                     f"{type(client).__module__}.{type(client).__name__} is not the hub's "
                     f"{type(reference).__module__}.{type(reference).__name__}"
                 )
+                try:
+                    client.get(f"http://127.0.0.1:{port}/", timeout=None)
+                except netutil._hub_http_module().TimeoutException:
+                    pass
+                else:
+                    raise AssertionError("a silent server answered")
             finally:
                 client.close()
     finally:
+        netutil._hub_timeout = limit
+        watchdog.cancel()
+        silent.close()
         reference.close()
+
+
+def _windows_reports_its_recording_devices():
+    """The real `winmm` (B2), which only a Windows build can run: Windows
+    answers, and the same twice while nobody plugs anything in — an answer that
+    failed would switch the check before every take off without a word."""
+    if sys.platform != "win32":
+        return f"SKIPPED: WinMM is Windows-only, this is {sys.platform}"
+    from listen_to_me import device_scan, winmm
+
+    listed = device_scan.list_inputs()
+    names = winmm.recording_devices()
+    assert names is not None, "WinMM did not answer — the log has the reason"
+    if not names:  # a CI runner: an empty answer proves nothing about a full one
+        return "SKIPPED: this machine has no recording device"
+    assert all(names), f"a recording device without a name: {names}"
+    assert device_scan.inputs_changed() is False, (names, device_scan._scanned_inputs)
+    return f"{len(names)} recording device(s), {len(listed)} in PortAudio's list"
+
+
+def _windows_names_its_front_and_default_output():
+    """The real user32 and winmm behind the tray menu (W1) and "Automatic" (W4),
+    which only a Windows build can run: a call that failed would switch either
+    off without a word. The default output is one PortAudio lists, too."""
+    if sys.platform != "win32":
+        return f"SKIPPED: user32 and WinMM are Windows-only, this is {sys.platform}"
+    from listen_to_me import audio, foreground, winmm
+
+    foreground._failure_logged = winmm._failure_logged = False
+    foreground.remember()
+    front = foreground._shell_in_front()
+    window = foreground._user32().GetForegroundWindow()
+    cloaked = bool(window) and foreground._cloaked(window)
+    assert not foreground._failure_logged, "user32 did not answer — the log has the reason"
+    outputs = [name for _index, name in audio.list_output_devices()]
+    default = winmm.default_output()
+    assert not winmm._failure_logged, "WinMM did not answer — the log has the reason"
+    if not outputs:
+        return f"in front: {front or 'a window or nothing'}, {cloaked=}; no output device"
+    assert default and any(name.startswith(default.strip()) for name in outputs), (default, outputs)
+    return f"in front: {front or 'a window or nothing'}, {cloaked=}; default output {default!r}"
 
 
 def _portaudio_supports_wasapi_loopback():
@@ -22601,6 +28627,9 @@ _FULL_EXTRA = [
     ("silence trim keeps its pad", _hallucination_trim_silence),
     ("insecure hub client builds", _insecure_hub_client_builds),
     ("PortAudio supports WASAPI loopback", _portaudio_supports_wasapi_loopback),
+    ("Windows reports its recording devices", _windows_reports_its_recording_devices),
+    ("Windows names its front and its default output",
+     _windows_names_its_front_and_default_output),
 ]
 
 _BUNDLED_IMPORTS = [

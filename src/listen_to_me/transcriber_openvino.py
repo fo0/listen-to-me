@@ -20,6 +20,7 @@ import math
 import os
 import threading
 
+from . import netutil
 from .audio import SAMPLE_RATE
 from .hallucination import strip_foreign_runs
 from .openvino_decode import (
@@ -37,7 +38,7 @@ from .openvino_models import (
 )
 from .prompt_window import PROMPT_TOKEN_BUDGET, estimate_prompt_tokens, prompt_tail
 from .silence_trim import trim_silence
-from .transcriber import _PREVIEW_WINDOW_SECONDS, unload_model
+from .transcriber import _PREVIEW_WINDOW_SECONDS, cpu_notice_words, unload_model
 
 log = logging.getLogger(__name__)
 
@@ -173,6 +174,8 @@ class OpenVinoTranscriber:
             raise RuntimeError(_INSTALL_HINT) from exc
 
         cached = _model_is_cached(repo, model_dir)
+        if not cached:
+            netutil.bound_hub_requests()
         # Only custom ids can carry the wrong format — the mapped presets are
         # known OpenVINO repos — and only the first (downloading) load pays for
         # the remote listing; "cached" only proves the files were downloaded
@@ -200,7 +203,12 @@ class OpenVinoTranscriber:
         else:
             from huggingface_hub import snapshot_download
 
-            from .progress import DownloadWatcher, hub_cache_dir, hub_repo_size
+            from .progress import (
+                DownloadWatcher,
+                drop_cut_off_downloads,
+                hub_cache_dir,
+                hub_repo_size,
+            )
 
             def download():
                 # Already cached → resolve straight from disk, skipping the
@@ -216,8 +224,10 @@ class OpenVinoTranscriber:
             else:
                 # snapshot_download fetches the whole repo, so its full size is
                 # exactly what the percentage is of — no file filter needed.
+                folder = hub_cache_dir(repo, model_dir)
+                drop_cut_off_downloads(folder)
                 watcher = DownloadWatcher(
-                    hub_cache_dir(repo, model_dir),
+                    folder,
                     hub_repo_size(repo),
                     progress,
                     label=f"Downloading {repo}",
@@ -289,10 +299,11 @@ class OpenVinoTranscriber:
         self._pipe = None
         self._key = None
         if notify is not None:
+            now, field = cpu_notice_words(self.cfg, "Intel device")
             notify(
-                f"Intel {device} acceleration unavailable — switched to CPU for "
+                f"Intel {device} acceleration unavailable — {now} for "
                 "this session. Check your Intel GPU/NPU driver, or set "
-                "Intel device = CPU in Settings → Engine.",
+                f"{field} = CPU in Settings → Engine.",
                 True,  # force: important even when notifications are off
             )
         return True

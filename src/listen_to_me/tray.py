@@ -9,20 +9,23 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import APP_NAME, REPO_URL
+from . import APP_NAME, REPO_URL, device_picks, foreground
 from .assistant import profile as assistant_profile
 from .choices import (
     LANGUAGES,
     SOURCE_MIC,
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
+    absent_microphone_label,
     input_device_choices,
     input_device_from_label,
-    known_input_device_name,
     language_label,
+    listed_microphone,
+    microphone_in_use,
     source_label,
 )
 from .config import inserts_system_audio
+from .engine_fallback import running_config
 from .history import entry_timestamp
 from .keymap import hotkey_label
 from .qtutil import busy_cursor, tray_icon
@@ -49,6 +52,10 @@ _STATE_LABELS = {
 # that looks idle while its hotkey does nothing is indistinguishable from a
 # broken one, and this line is the first place anyone looks.
 _PAUSED_LABEL = "Hotkey paused — switch it back on in this menu"
+
+# What ends a take while the hotkey is suspended: this menu's own Stop entry,
+# which starts with these words for either source.
+_PAUSED_STOP_HINT = "click “Stop recording” in this menu"
 
 # The two labels of the second source's entry (#191). Both name the source:
 # with two start entries in one menu, a bare "Stop recording" would not say
@@ -109,7 +116,7 @@ _LANGUAGE_TITLE = "Dictation language"
 # _sync_mic_title, which names it without asking PortAudio.
 _MIC_TITLE = "Microphone"
 
-# Shown instead of the language list while the Parakeet backend is selected:
+# Shown instead of the language list while the Parakeet backend is running:
 # it detects the language itself and ignores the setting, exactly as the Home
 # page and the Engine page already say. Thirty-five entries that change
 # nothing would be the silent no-op this menu exists to avoid.
@@ -244,13 +251,15 @@ def add_history_link(menu: QMenu, app) -> None:
     action.triggered.connect(lambda: app.post("history"))
 
 
-def fill_recent_menu(menu: QMenu, app, logger: logging.Logger, surface: str) -> None:
+def fill_recent_menu(menu: QMenu, app, logger: logging.Logger, surface: str, post=None) -> None:
     """(Re-)build a "Recent transcripts" submenu from the history file.
 
     The one body behind the tray's submenu and the floating icon's twin, so the
     two cannot drift into two interpretations of the same list. `logger` and
-    `surface` ("tray" / "overlay") keep each caller's log line as it was.
+    `surface` ("tray" / "overlay") keep each caller's log line as it was;
+    `post` is what a chosen transcript goes through, `app.post` when left out.
     """
+    post = post or app.post
     menu.clear()
     try:
         entries = app.history.entries()[:_RECENT_LIMIT]
@@ -273,7 +282,7 @@ def fill_recent_menu(menu: QMenu, app, logger: logging.Logger, surface: str) -> 
         # carries when it was dictated, which is how two similar-looking
         # transcripts are told apart.
         action.setToolTip(f"{stamp} — copy this transcript" if stamp else "Copy this transcript")
-        action.triggered.connect(lambda _checked=False, t=text: app.post("copy_text", t))
+        action.triggered.connect(lambda _checked=False, t=text: post("copy_text", t))
     add_history_link(menu, app)
 
 
@@ -290,9 +299,10 @@ def state_label(
     `elapsed` (seconds) puts the running take's clock into the recording
     status — and, while a take is transcribed, how long that has taken
     (`transcribing_label`) — `paused` replaces the idle status while the global
-    hotkey is suspended. Both are opt-in per call rather than read from the app, so every
-    caller that only knows the state keeps the wording it always had — and so
-    the label stays a pure function of its arguments.
+    hotkey is suspended, and the hotkey a running take names. Both are opt-in
+    per call rather than read from the app, so every caller that only knows the
+    state keeps the wording it always had — and so the label stays a pure
+    function of its arguments.
 
     `source` is the recording source of the running take (#191) and changes the
     recording status only. That take is stopped by *its own* hotkey, so naming
@@ -328,6 +338,8 @@ def state_label(
         return transcribing_label(elapsed)
     if state not in ("idle", "recording"):
         return generic
+    if paused:  # recording: the same lie, about the key that stops the take
+        return f"{generic} {_PAUSED_STOP_HINT}"
     try:
         # The two sources are configured separately, and the key names inside
         # the system_audio section are the same as the top-level ones.
@@ -424,7 +436,7 @@ class Tray:
 
         self._act_toggle = QAction("Start recording", menu)
         self._act_toggle.setToolTip("Start a microphone recording.")
-        self._act_toggle.triggered.connect(lambda: app.post("toggle"))
+        self._act_toggle.triggered.connect(lambda: self._post_from_menu("toggle"))
         menu.addAction(self._act_toggle)
 
         # The second recording source (#191): what the computer plays — a call,
@@ -443,20 +455,22 @@ class Tray:
         self._act_system = QAction(_SYSTEM_START_LABEL, menu)
         self._act_system.setToolTip(
             "Record what the computer plays (a call, a meeting, a video) instead of "
-            "the microphone, through a loopback device. No hotkey needed for this "
-            "entry; the device is picked automatically."
+            "the microphone, through the device chosen under Settings → Audio "
+            "(automatic by default). No hotkey needed for this entry."
         )
-        self._act_system.triggered.connect(lambda: app.post("toggle", SOURCE_SYSTEM))
+        self._act_system.triggered.connect(
+            lambda: self._post_from_menu("toggle", SOURCE_SYSTEM)
+        )
         menu.addAction(self._act_system)
 
         self._act_cancel = QAction(_CANCEL_LABEL, menu)
-        self._act_cancel.triggered.connect(lambda: app.post("cancel"))
+        self._act_cancel.triggered.connect(lambda: self._post_from_menu("cancel"))
         self._act_cancel.setVisible(False)
         menu.addAction(self._act_cancel)
 
         act_copy = QAction("Copy last transcript", menu)
         act_copy.setToolTip("Put the text of the most recent recording back on the clipboard.")
-        act_copy.triggered.connect(lambda: app.post("copy_last"))
+        act_copy.triggered.connect(lambda: self._post_from_menu("copy_last"))
         menu.addAction(act_copy)
 
         # The words as recognized, when the assistant rewrote the newest
@@ -464,7 +478,7 @@ class Tray:
         # then, like "Cancel recording" only while there is a take.
         self._act_original = QAction(_ORIGINAL_LABEL, menu)
         self._act_original.setToolTip(_ORIGINAL_TOOLTIP)
-        self._act_original.triggered.connect(lambda: app.post("copy_original"))
+        self._act_original.triggered.connect(lambda: self._post_from_menu("copy_original"))
         self._act_original.setVisible(False)
         menu.addAction(self._act_original)
 
@@ -556,7 +570,7 @@ class Tray:
             "inserted — the same switch as Settings → Assistant → Microphone "
             "dictation. System audio keeps its own switch there."
         )
-        self._act_assistant.triggered.connect(lambda: app.post("toggle_assistant"))
+        self._act_assistant.triggered.connect(lambda: self._post_from_menu("toggle_assistant"))
         menu.addAction(self._act_assistant)
 
         self._act_pause = QAction("Pause hotkey", menu)
@@ -567,14 +581,14 @@ class Tray:
             "for a game or another app that needs the same keys. The "
             "combination itself is kept, and the pause is forgotten on restart."
         )
-        self._act_pause.triggered.connect(lambda: app.post("toggle_hotkey_pause"))
+        self._act_pause.triggered.connect(lambda: self._post_from_menu("toggle_hotkey_pause"))
         menu.addAction(self._act_pause)
 
         self._act_overlay = QAction("Show floating icon", menu)
         self._act_overlay.setCheckable(True)
         self._act_overlay.setChecked(bool(app.cfg["overlay"]["enabled"]))
         self._act_overlay.setToolTip("Show or hide the always-on-top floating recording icon.")
-        self._act_overlay.triggered.connect(lambda: app.post("toggle_overlay"))
+        self._act_overlay.triggered.connect(lambda: self._post_from_menu("toggle_overlay"))
         menu.addAction(self._act_overlay)
 
         # The same action the floating icon offers on its own right-click menu —
@@ -584,7 +598,7 @@ class Tray:
         # rearranged is exactly the case this entry exists for, and the tray is
         # then the only surface still in reach. Disabled while the icon is off.
         self._act_reset = QAction("Reset floating icon position", menu)
-        self._act_reset.triggered.connect(lambda: app.post("reset_overlay_position"))
+        self._act_reset.triggered.connect(lambda: self._post_from_menu("reset_overlay_position"))
         menu.addAction(self._act_reset)
         menu.addSeparator()
 
@@ -604,7 +618,7 @@ class Tray:
         # be switched off, and the memory is just as occupied then.
         act_unload = QAction("Unload model", menu)
         act_unload.setToolTip(UNLOAD_MODEL_TOOLTIP)
-        act_unload.triggered.connect(lambda: app.post("unload_model"))
+        act_unload.triggered.connect(lambda: self._post_from_menu("unload_model"))
         menu.addAction(act_unload)
         self._act_unload = act_unload
 
@@ -672,6 +686,16 @@ class Tray:
             self._retry_timer.timeout.connect(self._retry_show)
             self._retry_timer.start(_RETRY_MS)
 
+    def _post_from_menu(self, *event) -> None:
+        """Post the event of a menu entry that opens no window, with the window
+        the user works in back in front: the click on the icon left the taskbar
+        there, where the text of a "Stop recording (insert text)" got lost, or
+        of a take that the hotkey starts right after a change of the language
+        (#534). Now and not once the event is handled — Windows allows it for
+        the click only."""
+        foreground.give_back()
+        self.app.post(*event)
+
     def _fill_recent_menu(self) -> None:
         """(Re-)build the "Recent transcripts" submenu from the history file.
 
@@ -683,7 +707,7 @@ class Tray:
         menu = self._recent_menu
         if menu is None:
             return
-        fill_recent_menu(menu, self.app, log, "tray")
+        fill_recent_menu(menu, self.app, log, "tray", self._post_from_menu)
 
     def _fill_language_menu(self) -> None:
         """(Re-)build the "Dictation language" submenu from the current config.
@@ -703,7 +727,7 @@ class Tray:
             return
         menu.clear()
         try:
-            backend = self.app.cfg["backend"]
+            backend = running_config(self.app)["backend"]
             current = str(self.app.cfg["language"])
             parakeet_language = self._parakeet_language() if backend == "parakeet" else None
         except Exception:
@@ -720,10 +744,12 @@ class Tray:
                 text = _LANGUAGE_PARAKEET_NOTE
             note = menu.addAction(text)
             note.setEnabled(False)
-            note.setToolTip(
-                "Parakeet ignores the dictation language setting. Switch the "
-                "backend in Settings → Engine to pick a fixed language."
-            )
+            tip = "Parakeet ignores the dictation language setting. "
+            if self.app.cfg["backend"] == "parakeet":
+                tip += "Switch the backend in Settings → Engine to pick a fixed language."
+            else:
+                tip += "It is the fallback engine, running until the graphics memory frees up."
+            note.setToolTip(tip)
             return
         for code, _name in LANGUAGES:
             # language_label, not the bare name: the Engine page's combo lists
@@ -738,7 +764,7 @@ class Tray:
             # saving: the tray never writes the config itself, exactly like
             # every other entry in this menu.
             action.triggered.connect(
-                lambda _checked=False, chosen=code: self.app.post("set_language", chosen)
+                lambda _checked=False, chosen=code: self._post_from_menu("set_language", chosen)
             )
 
     def _fill_mic_menu(self) -> None:
@@ -757,7 +783,7 @@ class Tray:
             return
         menu.clear()
         try:
-            current = self.app.cfg["input_device"]
+            pick = device_picks.stored(self.app.cfg, SOURCE_MIC)
         except Exception:
             log.exception("could not read the configured input device")
             failed = menu.addAction("Could not read the settings")
@@ -767,7 +793,8 @@ class Tray:
         # PortAudio enumeration: it runs on the Qt main thread, and without it
         # the open tray menu just freezes until the submenu appears.
         with busy_cursor():
-            values, selected = input_device_choices(current)
+            values, _current = input_device_choices(pick.index)
+        selected = listed_microphone(pick, values)
         # The enumeration just refreshed the names the entry's own line reads.
         self._sync_mic_title()
         for label in values:
@@ -784,15 +811,24 @@ class Tray:
                 self._mic_group.addAction(action)
             # App validates and saves, as for every other entry of this menu.
             action.triggered.connect(
-                lambda _checked=False, chosen=index: self.app.post("set_input_device", chosen)
+                lambda _checked=False, chosen=index: self._post_from_menu(
+                    "set_input_device", chosen
+                )
             )
+        if selected is None:
+            # Picked, not listed: the tick stays on it, and there is nothing
+            # to choose — picking it is what is still in force.
+            absent = menu.addAction(absent_microphone_label(pick).replace("&", "&&"))
+            absent.setCheckable(True)
+            absent.setChecked(True)
+            absent.setEnabled(False)
 
     def _parakeet_language(self) -> str | None:
-        """The one language the selected Parakeet model knows — None for the
+        """The one language the running Parakeet model knows — None for the
         multilingual one, which detects the language itself."""
         from .parakeet_models import parakeet_model
 
-        return parakeet_model(self.app.cfg["parakeet_model"]).language
+        return parakeet_model(running_config(self.app)["parakeet_model"]).language
 
     def _sync_language_title(self) -> None:
         """Name the language in use on the "Dictation language" entry itself.
@@ -811,7 +847,7 @@ class Tray:
         if menu is None:
             return
         try:
-            if self.app.cfg["backend"] == "parakeet":
+            if running_config(self.app)["backend"] == "parakeet":
                 current = language_label(self._parakeet_language() or "auto")
             else:
                 current = language_label(str(self.app.cfg["language"]))
@@ -828,10 +864,10 @@ class Tray:
 
         Runs every time the tray menu opens, so a device picked on the Audio
         page or in the setup wizard shows up just as readily as one picked
-        here. Never enumerates: `known_input_device_name` answers from the
-        config and the names the last enumeration left behind, because a
-        PortAudio query on the Qt main thread can hang the opening menu. The
-        system default needs no lookup and is always named; a stored index no
+        here. Never enumerates: `microphone_in_use` answers from the config
+        and the names the last enumeration left behind, because a PortAudio
+        query on the Qt main thread can hang the opening menu. The system
+        default needs no lookup and is always named; a stored microphone no
         enumeration has listed yet — or a config that cannot be read — leaves
         the bare title, since naming a microphone the next take may not use
         would be worse than naming none.
@@ -840,7 +876,7 @@ class Tray:
         if menu is None:
             return
         try:
-            name = known_input_device_name(self.app.cfg["input_device"])
+            name = microphone_in_use(self.app.cfg)
         except Exception:
             log.debug("could not read the input device for the tray menu", exc_info=True)
             name = None

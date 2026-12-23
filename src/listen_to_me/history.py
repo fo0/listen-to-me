@@ -22,6 +22,7 @@ import math
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .config import atomic_write_json
@@ -439,7 +440,9 @@ class TranscriptHistory:
         return (time.time() if now is None else now) - self.max_age_days * _DAY_S
 
     def prune(self, now: float | None = None) -> int:
-        """Delete every transcript older than `max_age_days`; the count deleted.
+        """Delete every transcript older than `max_age_days` and the oldest
+        beyond `max_entries`; the count deleted. A lowered "Transcripts to
+        keep" used to wait for the next dictation to take effect (#534).
 
         Never raises: it runs off a timer and from the settings save, where a
         history file that cannot be read or written must cost the clean-up,
@@ -447,34 +450,40 @@ class TranscriptHistory:
         is left alone, for the reason `add` refuses to write over one.
         """
         cutoff = self._cutoff(now)
-        if cutoff is None:
-            return 0
         with self._lock:
             try:
                 entries = self._load()
             except HistoryUnavailable:
                 return 0
-            kept = [e for e in entries if not _expired(e, cutoff)]
+            kept = [e for e in entries if cutoff is None or not _expired(e, cutoff)]
+            expired = len(entries) - len(kept)
+            kept = kept[-self.max_entries :]
             removed = len(entries) - len(kept)
             if removed:
                 self._save(kept)
         if removed:
-            log.info("deleted %d transcript(s) older than %d day(s)", removed, self.max_age_days)
+            log.info(
+                "deleted %d transcript(s): %d older than %d day(s), %d beyond the newest %d",
+                removed, expired, self.max_age_days, removed - expired, self.max_entries,
+            )
         return removed
 
-    def add(self, text: str, timestamp: float | None = None, *, strict: bool = False) -> bool:
-        """Append a transcript; False when blank text or an exact consecutive
-        duplicate (e.g. the same take retried) was ignored, True otherwise —
-        which only with `strict` means the file was written: the lenient
-        default answers True after a write that failed and was logged.
+    def add(self, text: str, timestamp: float | None = None) -> bool:
+        """Append a transcript; False when blank text or the same take stored
+        twice was ignored, True once the file is written.
+
+        The same take: the entry just before the new one holds the same text
+        at the same `timestamp`. Two takes that say the same words are two
+        transcripts, with a kept recording of their own or without one: a
+        transcript is joined to its recording by the time, and dropping the
+        second left that recording listed as one whose transcript is not in
+        the history (#534).
 
         An explicit `timestamp` older than the newest entry is inserted where
         it belongs in time instead: a failed take retried from Settings →
         History (#363) was recorded days ago, and appended it would sit on top
         of the list — and top every "recent transcripts" menu — with an old
-        stamp. The duplicate check then compares the entry just before that
-        position, which is the same one the default path compares. Such an
-        entry is never the one the `max_entries` cap trims away: the user
+        stamp. Such an entry is never the one the `max_entries` cap trims away: the user
         asked for exactly this transcript, so the oldest other one goes.
 
         Raises `HistoryUnavailable` — and writes nothing — when the stored
@@ -482,10 +491,11 @@ class TranscriptHistory:
         already logs it, and the transcript itself is unaffected, so a broken
         history file costs the record of the dictation, never the dictation.
 
-        A failed *write* is only logged — unless `strict`, which re-raises it
-        like `remove` and `clear` do. A retried take passes it: its kept
-        audio is deleted once the transcript is in the history, so a write
-        that failed in silence would delete the only copy of those words.
+        A failed *write* is re-raised (logged by `_save`) for the same
+        caller, like `remove` and `clear` do. It used to be logged only, and
+        the app then said "it is in Settings → History" about a transcript
+        that never reached the disk, and copied an older one as the last
+        (#534).
         """
         text = (text or "").strip()
         if not text:
@@ -497,8 +507,9 @@ class TranscriptHistory:
             if timestamp is not None:
                 while index and _later(entries[index - 1].get("time"), entry["time"]):
                     index -= 1
-            if index and entries[index - 1].get("text") == text:
-                return False
+            if index and timestamp is not None and entries[index - 1].get("text") == text:
+                if _same_time(entries[index - 1].get("time"), timestamp):
+                    return False
             entries.insert(index, entry)
             cutoff = self._cutoff()
             if cutoff is not None:
@@ -512,7 +523,7 @@ class TranscriptHistory:
                 # The default path always appends, so for it this is the
                 # plain "drop the oldest" it has always been.
                 entries = [entry] + entries[excess + 1 :] if index < excess else entries[excess:]
-            self._save(entries, strict=strict)
+            self._save(entries, strict=True)
         return True
 
     def replace(self, text: str, timestamp: float, *, strict: bool = False) -> list[dict] | None:
@@ -528,7 +539,7 @@ class TranscriptHistory:
         check against the neighbouring entry, unlike `add`: skipping the write
         would leave the recording without the transcript the user asked for.
 
-        Raises like `add`: `HistoryUnavailable` for a file that cannot be
+        Raises `HistoryUnavailable` like `add` for a file that cannot be
         read, and with `strict` the error of a write that failed — the stored
         transcript is then untouched, the write being atomic.
         """
@@ -587,7 +598,12 @@ class TranscriptHistory:
                 return ""
         return entries[-1]["text"] if entries else ""
 
-    def remove(self, text: str, timestamp: float | None = None) -> bool:
+    def remove(
+        self,
+        text: str,
+        timestamp: float | None = None,
+        then: Callable[[], object] | None = None,
+    ) -> bool:
         """Delete a single stored transcript; True when one was removed.
 
         "Clear history" used to be the only way out of the store, so a single
@@ -608,8 +624,17 @@ class TranscriptHistory:
         so instead of reporting the transcript as already gone. A file that
         cannot be *written* re-raises the write error (logged by `_save`):
         the transcript is still on disk, and True would say otherwise.
+
+        `then` deletes what belongs to the transcript — its kept recording.
+        It is called once the transcript is known to be off the disk, matched
+        or not, and never when this raises: a recording deleted ahead of a
+        history that then could not be changed was gone under a message that
+        said nothing was (#534). It runs under the lock, so a retry storing
+        the same take's transcript comes either before all of this or after
+        the recording is gone, which it checks (`failed_takes_flow._store`).
         """
         text = str(text or "")
+        removed = False
         with self._lock:
             entries = self._load()
             for index in range(len(entries) - 1, -1, -1):
@@ -620,10 +645,13 @@ class TranscriptHistory:
                     continue
                 del entries[index]
                 self._save(entries, strict=True)
-                return True
-        return False
+                removed = True
+                break
+            if then is not None:
+                then()
+        return removed
 
-    def clear(self) -> None:
+    def clear(self, then: Callable[[], object] | None = None) -> None:
         """Drop every stored transcript.
 
         Writes without reading, deliberately: this is also the way back from a
@@ -632,10 +660,13 @@ class TranscriptHistory:
         action that cannot repair the file it exists to replace.
 
         Re-raises a failed write (see `remove`): the user asked for the
-        transcripts to be gone, and they are not.
+        transcripts to be gone, and they are not. `then` deletes the kept
+        recordings, after the write and under the lock (see `remove`).
         """
         with self._lock:
             self._save([], strict=True)
+            if then is not None:
+                then()
 
     # -------------------------------------------- internal (lock held by caller)
 
@@ -676,9 +707,9 @@ class TranscriptHistory:
     def _save(self, entries: list[dict], *, strict: bool = False) -> None:
         """Write `entries`; a failure is logged, and re-raised with `strict`.
 
-        `add` runs on the recording worker and must never cost the dictation,
-        so it stays lenient (but see its `strict`). The two deletes are user actions whose whole
-        point is the write, so they report it."""
+        `prune` runs off a timer with nobody to tell, so it stays lenient.
+        Everybody else goes on to say what became of the transcript, and
+        needs to know whether that is true."""
         try:
             atomic_write_json(self.path, entries)
         except Exception:
@@ -690,7 +721,8 @@ class TranscriptHistory:
 def start_prune(history: TranscriptHistory) -> None:
     """Run `history.prune()` once on its own thread — for startup and the
     hourly clean-up, which must not wait on file I/O. A no-op without an age
-    limit, and never raises (`prune` itself does not either)."""
+    limit — time alone never exceeds the number of transcripts, `add` and a
+    settings save hold that — and never raises (`prune` does not either)."""
     if history.max_age_days <= 0:
         return
     try:

@@ -2,7 +2,8 @@
 
 Off by default. When enabled, the raw transcript is sent to an
 OpenAI-compatible `/chat/completions` endpoint and the _answer_ is inserted
-instead. The default configuration targets a local [Ollama](https://ollama.com):
+instead. A reasoning model's `<think>…</think>` block in front of the answer is
+left out. The default configuration targets a local [Ollama](https://ollama.com):
 
 ```jsonc
 "assistant": {
@@ -38,6 +39,12 @@ system audio. A prompt field saved empty gets the built-in prompt back — the
 field shows it after the save. Only a hand-edited `config.json` can leave a
 profile without a prompt; each take then reports “no system prompt is set” and
 the raw transcript is inserted.
+
+The API key and a password in the base URL (`https://user:password@host/v1`) are
+replaced with `***` in the log file and in notifications when an error quotes
+them. A token in the path or the query of the base URL is not recognized, and a
+server can send a key back in a form the app does not know — so look through a
+log file before passing it on.
 
 **Assistant post-processing** in the tray menu switches the _Microphone
 dictation_ profile on and off without opening the settings window — cleanup

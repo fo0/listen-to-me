@@ -4,14 +4,17 @@ retry (#363, #506).
 `App._process` hands over here at every point a take's fate is decided. A
 fresh take's audio is kept before the transcription starts (`KeptTake`,
 status "pending") and settled at each way out: "ok" once a transcript exists,
-"empty" for no speech or a filler drop (`no_speech`), "failed" when the
+"empty" for no speech or a filler drop (`no_speech`) or a transcript the
+replacement rules deleted (`emptied_by_rules`), "failed" when the
 transcription raised (`report_failure`, which says where to retry it).
 `transcribe` runs the model, and once more by itself after a failure
 ("transcription_auto_retry"). A retried take's transcript goes into the
 history at the take's own time, replacing the one it had, never to the cursor
-(`finish_retry`) — and the take stays, as "ok", until it expires. A retry
-that finds no speech, produces a recognition error or raises again keeps its
-row with the new error (`no_speech`, `implausible_retry`, `retry_failed`) —
+(`finish_retry`) — or onto the clipboard while the history is off — and
+either way the take stays, as "ok", until it expires. A retry
+that finds no speech, produces a recognition error, is deleted by the rules or
+raises again keeps its row with the new error (`no_speech`,
+`implausible_retry`, `emptied_by_rules`, `retry_failed`) —
 or, for a take that already has a transcript, leaves row and transcript as
 they are — unless Delete… or "Clear history…" removed it meanwhile, which
 discards the retry's transcript and says so. `purge_when_due` keeps the
@@ -29,24 +32,30 @@ from __future__ import annotations
 import logging
 import time
 
+from . import netutil
 from .audio import SAMPLE_RATE
 from .failed_takes import start_purge
 from .failed_takes_text import (
     AUTO_RETRY_NOTE,
     EMPTY_NO_SPEECH,
+    EMPTY_REPLACED,
     EXPIRED_NOTE,
     KEPT_NOTE,
     NOT_KEPT_NOTE,
+    REPLACED_NOTE,
     RETRY_DELETED,
     RETRY_DONE,
     RETRY_NO_SPEECH,
     RETRY_NO_SPEECH_ERROR,
+    RETRY_REPLACED,
     STATUS_EMPTY,
     STATUS_FAILED,
     STATUS_OK,
     STATUS_PENDING,
     STAYS_NOTE,
     TRANSCRIPT_STAYS_NOTE,
+    UNWRITTEN_KEPT_NOTE,
+    UNWRITTEN_NOTE,
     with_note,
 )
 from .history import same_time, start_prune
@@ -68,8 +77,9 @@ _CUDA_MESSAGE = (
 
 
 def _error_of(exc: BaseException) -> str:
-    """An exception as the line a failed row shows — never empty."""
-    return str(exc) or type(exc).__name__
+    """An exception as the line a failed row shows — never empty, and without
+    the credentials of a model mirror whose URL it quotes (#534)."""
+    return netutil.redact(str(exc)) or type(exc).__name__
 
 
 def _setting(app, key: str, default):
@@ -144,9 +154,50 @@ def add_to_history(app, text: str, take: KeptTake) -> None:
         app.history.add(text, timestamp=when)
 
 
-def transcribe(app, audio, *, auto_retry: bool) -> str:
+def unwritten_note(app, take: KeptTake | None) -> str:
+    """What is left of a transcript the history could not be written with:
+    its recording, unless that could not be kept either — or was deleted
+    meanwhile (Delete…, "Clear history…")."""
+    if take is None or take.entry is None or not app.failed_takes.exists(take.entry["id"]):
+        return UNWRITTEN_NOTE
+    return UNWRITTEN_KEPT_NOTE
+
+
+def note_stored(app, take: KeptTake, stored: bool) -> None:
+    """Remember whether the newest transcript, `take`'s, is in the history —
+    and, when it is not, when it was recorded (without a recording: now).
+    "Copy last transcript" reads the first (`App.last_transcript_unstored`),
+    `_store` the second."""
+    app.last_transcript_unstored = not stored
+    app.unstored_since = time.time() if take.time is None else take.time
+
+
+class TakeEngine:
+    """The transcriber of one take, whatever a save puts at `app.transcriber`
+    while it runs — so also the one a failure or an echo is blamed on.
+
+    Unless its model is not loaded any more for what the config says now: the
+    replaced transcriber reads the same live config, so loading it again would
+    fetch the *new* engine's model into the old engine (#534). The take has
+    nothing left to lose there and moves to the new one."""
+
+    def __init__(self, app):
+        self._app = app
+        self.transcriber = app.transcriber
+
+    def current(self):
+        """The transcriber to use for the next step."""
+        latest = self._app.transcriber
+        # getattr: `App._process` runs on stubs that load nothing.
+        if latest is not self.transcriber and not getattr(self.transcriber, "loaded", False):
+            self.transcriber = latest
+        return self.transcriber
+
+
+def transcribe(app, engine: TakeEngine, audio, *, auto_retry: bool) -> str:
     """Load the model and transcribe `audio` — and, with `auto_retry` and the
     "transcription_auto_retry" setting on, once more after a failure (#506).
+    `engine` afterwards names the transcriber that produced the text or failed.
 
     Between the two attempts the model is unloaded, so the second one starts
     from a fresh load: a session that went bad is what one more attempt can
@@ -163,8 +214,13 @@ def transcribe(app, audio, *, auto_retry: bool) -> str:
     """
 
     def attempt() -> str:
-        app.transcriber.ensure_loaded(notify=app.notify, progress=app.progress)
-        return app.transcriber.transcribe(audio, notify=app.notify, progress=app.progress)
+        transcriber = None
+        # Asked again after each load: a first download takes minutes, time
+        # enough for a save that replaces the engine under it.
+        while engine.current() is not transcriber:
+            transcriber = engine.transcriber
+            transcriber.ensure_loaded(notify=app.notify, progress=app.progress)
+        return transcriber.transcribe(audio, notify=app.notify, progress=app.progress)
 
     try:
         return attempt()
@@ -177,7 +233,7 @@ def transcribe(app, audio, *, auto_retry: bool) -> str:
             raise
         log.warning("transcription failed (%s) — trying once more", _error_of(exc), exc_info=True)
     try:
-        unload = getattr(app.transcriber, "unload", None)
+        unload = getattr(engine.transcriber, "unload", None)
         if unload is not None:
             log.info("model before the second attempt: %s", unload())
     except Exception:
@@ -198,22 +254,13 @@ def report_failure(app, exc: BaseException, take: KeptTake | None) -> None:
     that is what happened. No `take` (a stub without a store), the history
     off or a take too short to keep: the message as it always was.
     """
-    message = _CUDA_MESSAGE if is_cuda_library_error(exc) else f"Transcription failed: {exc}"
+    error = _error_of(exc)
+    message = _CUDA_MESSAGE if is_cuda_library_error(exc) else f"Transcription failed: {error}"
     if take is not None and take.wanted and not take.settled:
-        kept = take.settle(STATUS_FAILED, _error_of(exc))
+        kept = take.settle(STATUS_FAILED, error)
         message = with_note(message, KEPT_NOTE if kept else NOT_KEPT_NOTE)
     app.notify(message, force=True)
     app._beep("fail")
-
-
-def _drop_take(app, take_id: str) -> None:
-    """Delete a take whose retry put its transcript on the clipboard with the
-    history off (which stores nothing). A delete that fails is logged — the
-    row then stays, and the transcript is safe either way."""
-    try:
-        app.failed_takes.remove(take_id)
-    except Exception:
-        log.exception("could not delete the kept recording %s after its retry", take_id)
 
 
 def _has_transcript(app, retry: dict) -> bool:
@@ -233,7 +280,7 @@ def _has_transcript(app, retry: dict) -> bool:
 
 
 def _keep_row(app, retry: dict, error: str, message: str, status: str | None = None) -> None:
-    """A retry that did not deliver: the take stays, with `error` (and
+    """A retry that stored nothing: the take stays, with `error` (and
     `status`, when the retry changed what is known about it) on its row —
     and the notification says it stays only when that is true. Delete… or
     "Clear history…" may have removed it while it was being transcribed (an
@@ -279,9 +326,9 @@ def _store(app, retry: dict, text: str) -> str:
 
     The write is strict: the lenient default only logs a failed write, which
     here would report a transcript that never reached the disk. The take is
-    asked for twice, around the write, so a Delete… or "Clear history…"
-    (which removes the take first) can never land between the two and leave
-    the transcript of a deleted recording in the history. Taking it back out
+    asked for twice, around the write, so a Delete… or "Clear history…" that
+    lands between the two (it takes the transcript, then the recording) cannot
+    leave a transcript of a deleted recording in the history. Taking it out
     restores the transcript it replaced — unless the history was cleared
     meanwhile, which `remove` tells by not finding the new one.
     """
@@ -304,6 +351,11 @@ def _store(app, retry: dict, text: str) -> str:
         return "deleted"
     if not store.set_status(take_id, STATUS_OK, "") and not store.exists(take_id):
         log.info("the kept recording %s was deleted right after its retry", take_id)
+    since = getattr(app, "unstored_since", 0.0)
+    if retry["time"] >= since or same_time(retry["time"], since):
+        # The transcript the history did not take the first time, or one of a
+        # take recorded after it: the newest transcript is a stored one again.
+        app.last_transcript_unstored = False
     return "stored"
 
 
@@ -317,8 +369,9 @@ def finish_retry(app, retry: dict, text: str) -> None:
     durable copy) and puts the text on the clipboard on top. With the history off it
     keeps its promise to store nothing, and the transcript the user explicitly
     asked for goes on the clipboard instead, whatever "clipboard_copy" says
-    (that setting is about insertions, and this is none) — the take is then
-    deleted, unless the clipboard could not take it either.
+    (that setting is about insertions, and this is none). The take stays
+    until it expires here too (#534): the clipboard is no place that lasts,
+    and the audio is what brings the words back once it was overwritten.
     """
     if app.cfg["history_enabled"]:
         outcome = _store(app, retry, text)
@@ -340,12 +393,14 @@ def finish_retry(app, retry: dict, text: str) -> None:
         app.notify(RETRY_DELETED, force=True)
         return
     if app.injector.copy_to_clipboard(text):
-        _drop_take(app, retry["id"])
         preview = text if len(text) <= 60 else text[:60].rstrip() + "…"
-        app.notify(
+        _keep_row(
+            app,
+            retry,
+            "",
             "Retry worked — the history is off, so the transcript is on the clipboard: "
             f"{preview}",
-            force=True,
+            STATUS_OK,
         )
         return
     _keep_row(
@@ -376,6 +431,21 @@ def no_speech(
         app._notify_no_speech(audio, source, verdict)
         return
     _keep_row(app, retry, RETRY_NO_SPEECH_ERROR, RETRY_NO_SPEECH, STATUS_EMPTY)
+
+
+def emptied_by_rules(app, retry: dict | None, take: KeptTake | None) -> None:
+    """Report a take whose whole transcript the user's replacement rules
+    deleted. Like one that produced no text (`no_speech`), but with the rules
+    as the reason: the device diagnosis would blame a microphone that worked,
+    and it used to end without a word (#534)."""
+    log.info("transcript dropped: the replacement rules left nothing of it")
+    if retry is not None:
+        _keep_row(app, retry, EMPTY_REPLACED, RETRY_REPLACED, STATUS_EMPTY)
+        return
+    if take is not None:
+        take.settle(STATUS_EMPTY, EMPTY_REPLACED)
+    app.notify(REPLACED_NOTE)
+    app._beep("fail")
 
 
 def implausible_retry(app, retry: dict, reason: str, text: str) -> None:

@@ -92,7 +92,8 @@ DEFAULTS: dict = {
     # model id from Hugging Face. Downloaded automatically on first use.
     "model": "small",
     # Where downloaded models are stored. null = the Hugging Face default
-    # cache (~/.cache/huggingface/hub).
+    # cache (~/.cache/huggingface/hub). A full path, or one below the home
+    # folder as "~/…" (see expand_model_dir).
     "model_dir": None,
     # Transcription backend: "faster-whisper" (NVIDIA CUDA / CPU, default),
     # "openvino" (Intel CPU / GPU / NPU — needs the optional openvino-genai
@@ -107,7 +108,8 @@ DEFAULTS: dict = {
     # "auto" = int8 on the CPU, float16 on a GPU that supports it — resolved
     # against the installed CTranslate2 (transcriber.resolve_runtime), never
     # CTranslate2's "default", which runs the float16 presets as float32 on
-    # a CPU.
+    # a CPU. The two float16 types exist only on a GPU: on the CPU they count
+    # as "auto".
     "compute_type": "auto",
     # OpenVINO device (openvino backend): auto / cpu / gpu / npu.
     # "auto" prefers the GPU, then the NPU, then the CPU.
@@ -164,8 +166,15 @@ DEFAULTS: dict = {
         "parakeet_model": "parakeet-tdt-0.6b-v3",
         "parakeet_quantization": "int8",
     },
-    # sounddevice input device index, null = system default.
+    # PortAudio input device index, null = system default.
     "input_device": None,
+    # The name `input_device` had when it was picked; the two are written
+    # together. Indices are positional, so the name is what the pick goes by
+    # (device_picks): the microphone is used wherever it is listed now, and a
+    # stranger at its index is not. "" (a config from before this key; empty it
+    # when editing the index by hand) = the index alone, until a take or a
+    # re-scan resolves it and fills the name in.
+    "input_device_name": "",
     # Hard cap for a single recording.
     "max_seconds": 300,
     # Toggle-mode microphone takes only: stop the recording by itself once the
@@ -178,7 +187,8 @@ DEFAULTS: dict = {
     # a video) instead of the microphone, through a loopback/monitor input
     # device the OS provides ("Monitor of …" on Linux, "Stereo Mix" or a
     # virtual cable on Windows). An empty hotkey means this second recording
-    # source is off entirely.
+    # source is off entirely. When it contains the microphone's hotkey, or the
+    # other way round, the larger combination wins (hotkeys.Hotkeys.register).
     "system_audio": {
         "hotkey": "",
         "hotkey_mode": "toggle",
@@ -188,6 +198,15 @@ DEFAULTS: dict = {
         # default carries no type information, so _coerce passes whatever is
         # stored here through unchanged and it is resolved later.
         "device": None,
+        # The name `device` had when it was picked, exactly as
+        # `input_device_name` above. The pick is recorded from — whatever it is
+        # called — while a device of that name is listed; with "" only a device
+        # whose name looks like a loopback capture is accepted at the index,
+        # and only such a one is given its name without being picked again.
+        # Emptied again when one of several devices of this name is gone and
+        # nothing in the name says loopback: which one was picked can no longer
+        # be told, and it may be a microphone in the room.
+        "device_name": "",
         # A longer cap than max_seconds above: a recorded meeting is not a
         # dictation.
         "max_seconds": 900,
@@ -363,7 +382,8 @@ DEFAULTS: dict = {
     # Try a transcription that failed once more, automatically, before the
     # take is reported as failed (the model is unloaded in between).
     "transcription_auto_retry": True,
-    # How many of the most recent transcripts to keep.
+    # How many of the most recent transcripts to keep. Applied when a
+    # transcript is added and when the settings are saved.
     "history_max": 200,
     # Delete transcripts older than this many days (0 = keep them until
     # history_max trims them). Applied when a transcript is added, when the
@@ -463,14 +483,29 @@ def open_path(path: str | os.PathLike[str]) -> bool:
 
 def default_model_dir() -> Path:
     """The Hugging Face hub cache faster-whisper downloads models into
-    when no custom model folder is configured (mirrors huggingface_hub)."""
+    when no custom model folder is configured (mirrors huggingface_hub, which
+    expands ``~`` and variables in both of its own)."""
+
+    def expanded(value: str) -> Path:
+        return Path(os.path.expandvars(os.path.expanduser(value)))
+
     hub_cache = os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE")
     if hub_cache:
-        return Path(hub_cache)
+        return expanded(hub_cache)
     hf_home = os.environ.get("HF_HOME")
     if hf_home:
-        return Path(hf_home) / "hub"
+        return expanded(hf_home) / "hub"
     return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def expand_model_dir(value):
+    """The model folder as stored or typed, a leading ``~`` replaced by the
+    home folder. The libraries take the path literally: ``~/models`` became a
+    folder named ``~`` in whatever directory the app was started from (#534).
+    Applied where the value enters — `Config.load` and the Settings field — so
+    every engine gets the same folder. Anything but text passes unchanged,
+    like in `_coerce`."""
+    return os.path.expanduser(value) if isinstance(value, str) else value
 
 
 def config_dir() -> Path:
@@ -551,8 +586,9 @@ def _finite_number(default, value):
 
 
 # Name fragments of config keys whose value must never reach the log: the
-# assistant API key today, and whatever a later option calls its credential.
-_SENSITIVE_KEY_MARKERS = ("api_key", "token", "secret", "password")
+# assistant API key and a base URL with "user:password@" in it today, and
+# whatever a later option calls its credential.
+_SENSITIVE_KEY_MARKERS = ("api_key", "base_url", "token", "secret", "password")
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -657,7 +693,7 @@ def bundled_portaudio_enabled() -> bool:
     default = bool(DEFAULTS.get("system_audio", {}).get("bundled_portaudio", True))
     try:
         path = config_dir() / "config.json"
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:  # as Config.load reads it
             stored = json.load(fh)
         section = stored.get("system_audio")
         if not isinstance(section, dict) or "bundled_portaudio" not in section:
@@ -885,6 +921,8 @@ class Config:
         # True while the file on disk could not be read: the in-memory data is
         # just the defaults then, and save() must not overwrite what may still
         # be an intact config (e.g. an AV/indexer holding the file at logon).
+        # App replaces the defaults that would delete something stored (see
+        # app._keep_everything_stored).
         self.load_failed = False
         self.data: dict = copy.deepcopy(DEFAULTS)
         self.load()
@@ -892,9 +930,12 @@ class Config:
     def load(self) -> None:
         try:
             if self.path.exists():
-                with open(self.path, encoding="utf-8") as fh:
+                # -sig: an editor may write a byte order mark (older Notepad
+                # does), which json refuses — an intact file, not a corrupt one.
+                with open(self.path, encoding="utf-8-sig") as fh:
                     stored = json.load(fh)
                 self.data = _merge(copy.deepcopy(DEFAULTS), stored)
+                self.data["model_dir"] = expand_model_dir(self.data["model_dir"])
             else:
                 self.save()
             self.load_failed = False
@@ -917,10 +958,12 @@ class Config:
         file is moved aside once (config.json.bad, replacing any older .bad —
         the newest casualty is the one worth keeping) so later saves work and
         the original stays recoverable; if even that fails, the save is
-        refused.
+        refused. A write that fails after the move puts the file back: without
+        a config.json the next start would be a first run.
         """
+        bad = self.path.with_name(self.path.name + ".bad")
+        moved = False
         if self.load_failed:
-            bad = self.path.with_name(self.path.name + ".bad")
             try:
                 os.replace(self.path, bad)
             except FileNotFoundError:
@@ -933,13 +976,21 @@ class Config:
                 )
                 return False
             else:
+                moved = True
                 log.warning("moved the unreadable config aside to %s", bad)
-            self.load_failed = False
         try:
             atomic_write_json(self.path, self.data)
         except Exception:
             log.exception("could not save %s", self.path)
+            if moved:
+                try:
+                    os.replace(bad, self.path)
+                except OSError:
+                    log.warning("could not move %s back", bad, exc_info=True)
             return False
+        # Only now: until the values are on disk, the file there is still the
+        # one that could not be read.
+        self.load_failed = False
         return True
 
     def reset(self) -> bool:
