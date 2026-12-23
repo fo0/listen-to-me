@@ -44,9 +44,9 @@ The authoritative schema is `DEFAULTS` in `src/listen_to_me/config.py` (deep-mer
 - **Automatic updates** (`autoupdate.py`, `autoupdate_rules.py`, ADR-0014): with `auto_update` on (default) and a frozen Windows build, checks on startup and every 4 hours (wall clock; 15 min backoff after a failure, doubling up to the interval — about 6 requests a day, under the unauthenticated 60/h limit), downloads the newest stable, size- and sha256-verifiable release to `<exe>.auto-update.exe` without the icon's progress display, and swaps it in through `apply_update_windows` once `autoupdate_rules.idle_blocker` is clear. Never while `insecure_ssl` is on. The attempt record (loop guard + quiet-restart marker + the failed-download backoff, `download_failed`) is `auto-update.json` next to `config.json`; one that exists but cannot be read installs nothing automatically for the session.
 - **Failure mode:** best-effort — a network/API error is silent (startup check, automatic checks back off) or surfaced in the Updates page; an automatic download/verify/swap failure is a forced notification pointing at Updates, and that tag is not retried automatically.
 
-### Model download — Hugging Face Hub (via faster-whisper)
+### Model download — Hugging Face Hub
 
-- Whisper models are fetched from Hugging Face on first use into the HF hub cache (or `model_dir`). Later loads are fully offline (`local_files_only`). No direct HTTP code in this repo — handled inside faster-whisper.
+- Every backend fetches its model from Hugging Face on first use into the HF hub cache (or `model_dir`); later loads are fully offline (`local_files_only`). faster-whisper downloads its own, the OpenVINO and Parakeet backends call `huggingface_hub.snapshot_download` (`transcriber_openvino.py`, `parakeet_models.fetch_files`). No direct HTTP code in this repo — `netutil.bound_hub_requests()` sets the hub client's TLS switch and time limits.
 
 ## Internal Event Interface
 
