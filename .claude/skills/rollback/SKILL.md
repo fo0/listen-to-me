@@ -47,7 +47,7 @@ Always **print the detected state and proposed action before executing**, then w
 
 ```
 Detected: pushed 2 commits to claude/x; latest broke the check job.
-Proposed: git revert HEAD~1..HEAD && git push (no force).
+Proposed: git revert HEAD~1..HEAD, then the checks, then git push (no force).
 Proceed? (yes/no)
 ```
 
@@ -58,7 +58,7 @@ Proceed? (yes/no)
 User must explicitly confirm. Loses local work.
 
 ```bash
-git diff --stat            # show what will be lost
+git diff HEAD --stat       # show what will be lost, staged edits included
 # Wait for user "yes"
 git restore --staged .
 git restore .
@@ -67,9 +67,11 @@ git restore .
 ## Phase B — Reset local-only commits
 
 ```bash
-git log @{u}..HEAD --oneline    # confirm range
-# Wait for user "yes"
-git reset --hard HEAD~N         # N = number of unpushed commits
+git log @{u}..HEAD --oneline    # the unpushed commits; no upstream: origin/<base>..HEAD
+git status --porcelain -uno     # uncommitted edits: reset --hard would drop them too
+# Show both and N, the number of commits to undo (not every unpushed one). Wait for user "yes"
+git stash push -m "rollback"    # only when the status lists any; name the stash in the report
+git reset --hard HEAD~N
 ```
 
 ## Phase C — Revert pushed commits on feature branch
@@ -78,6 +80,7 @@ Default: revert (preserves history). Force-push only on explicit user request.
 
 ```bash
 git revert --no-edit HEAD~N..HEAD
+# checks per CLAUDE.md → Commands; red: stop, no push
 git push                                  # no force
 # OR (only if user explicitly says "force"): git push --force-with-lease
 ```
@@ -89,12 +92,13 @@ Always use `git revert` on the default branch. Never `git reset --hard` there (_
 ```bash
 BASE=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)   # MCP: the repo's default_branch
 git revert --no-edit <bad-sha>
+# checks per CLAUDE.md → Commands; red: stop, no push
 git push origin "$BASE"
 ```
 
 If revert produces a conflict → stop, ask user to resolve manually.
 
-**Unattended (`$CLAUDE_CODE_REMOTE=true`): never push to `$BASE`.** Run the revert as Phase E with `$PR` replaced by the bad SHA — branch `claude/revert-<sha>` (unattended work starts on `claude/`), `git revert <bad-sha>` without `-m 1` for a non-merge commit — push that branch, open the revert PR, merge it only through `.claude/skills/pr/SKILL.md → /pr merge`. The direct push above is the interactive shortcut for a repo whose owner is at the keyboard; unattended, a direct push to the default branch is outside the branch rule in `agent_docs/autonomy.md → Branch rule`.
+**Unattended (`$CLAUDE_CODE_REMOTE=true`): never push to `$BASE`.** Run the revert as Phase E with `$PR` replaced by the bad SHA — branch `claude/revert-<sha>` (unattended work starts on `claude/`), `git revert <bad-sha>` without `-m 1` for a non-merge commit, the file check against `git show --name-only --format= <bad-sha>` (a merge commit: `git diff --name-only <bad-sha>^1 <bad-sha>`) — push that branch, open the revert PR, merge it only through `.claude/skills/pr/SKILL.md → /pr merge`. The direct push above is the interactive shortcut for a repo whose owner is at the keyboard; unattended, a direct push to the default branch is outside the branch rule in `agent_docs/autonomy.md → Branch rule`.
 
 ## Phase E — Revert merged PR
 
@@ -106,7 +110,14 @@ BASE=$(gh pr view "$PR" --json baseRefName --jq .baseRefName)     # the branch t
 SHA=$(gh pr view "$PR" --json mergeCommit --jq .mergeCommit.oid)
 git checkout "$BASE" && git pull
 git checkout -b revert-pr-$PR
-git revert -m 1 "$SHA"                  # -m 1 = keep mainline parent
+gh pr view "$PR" --json commits --jq '.commits[].messageHeadline'   # the PR's own commits
+git log --oneline -n 30 "$SHA"          # do the newest ones carry those titles one by one? Then it was rebase-merged,
+                                        # and N is how many do (the PR's own merge commits are not among them)
+# exactly one of:
+git revert --no-edit -m 1 "$SHA"        # merge commit or squash: one commit carries the PR
+git revert --no-edit "$SHA~N..$SHA"     # rebase: the PR is the last N commits
+git diff -R --name-only "$BASE"         # has to list the files of `gh pr diff "$PR" --name-only` and no other; else stop, no push
+# checks per CLAUDE.md → Commands; red: stop, no push
 git push -u origin revert-pr-$PR
 gh pr create --base "$BASE" --title "Revert PR #$PR" --body "Reverts #$PR — <reason>"
 gh pr comment "$PR" --body "Reverted via #<new-pr-number> — <reason>"
@@ -127,11 +138,11 @@ git push -u origin <name>                # if remote was also gone
 - **Never delete a branch** as part of rollback — only restore / revert.
 - **Always print a dry-run diff** of what the rollback will change before executing.
 - **Always confirm with the user before destructive ops** (`reset --hard`, `force-push`, branch delete). Unattended, the confirmation cannot happen: the op runs only when the invoking instruction ordered exactly that, otherwise it is skipped and reported (_Unattended_ under Auto-Detect Target) — never assumed.
-- **Checks must pass after rollback.** If the rollback itself breaks the build, stop and surface.
+- **Checks green before the push** — in Phases C, D and E between the revert and `git push`. A revert that breaks the build is not pushed: stop and surface.
 
 ## After Rollback
 
-1. Run `compileall` + Qt smoke per CLAUDE.md.
+1. Run the automated checks per CLAUDE.md → _Commands_, in the canonical order — in Phases C, D and E this already happened before the push.
 2. Comment on the original PR / issue explaining the rollback (English, short).
 3. Recommend a follow-up: open a new branch, fix the root cause, do not just re-apply.
 

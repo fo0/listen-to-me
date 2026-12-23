@@ -17,23 +17,23 @@ metadata:
 ## Scope Boundaries
 
 **Owns:** the focused vulnerability audit of the current diff — the deeper pass the generic review's P0 Security category does not go into.
-**Does not own:** general code quality (`basic-review`), dependency-bot PR handling (`pr`), and **not** live incident response or secret rotation — a leaked live credential is surfaced to the user immediately and is not this skill's to rotate.
+**Does not own:** the audit of the whole app with a list to pick from (`security-roundtrip`), general code quality (`basic-review`), dependency-bot PR handling (`pr`), and **not** live incident response or secret rotation — a leaked live credential is surfaced to the user immediately and is not this skill's to rotate.
 
 ## Scope
 
-Diff-based by default. Full-codebase only on explicit user request (`/basic-sec-review --full` or "audit the whole codebase").
+Diff-based by default: the uncommitted changes and everything the branch has committed since its base — after a commit, `git diff` alone is empty. An empty scope is reported as "nothing reviewed", never as a pass; where a command of step 1 fails, fetch the missing history (`git fetch --unshallow`) or report the scope as unknown, never review plain `git diff` instead. Full-codebase only on explicit user request (`/basic-sec-review --full` or "audit the whole codebase").
 
 ## Workflow
 
 ```
-1. git status + git diff                              → identify changed files
-2. Read CLAUDE.md _Coding Conventions_ + _Environment Variables_ (full list: `agent_docs/env-vars.md`) → understand trust boundaries
+1. git fetch origin +<base>:refs/remotes/origin/<base>; git diff "$(git merge-base origin/<base> HEAD)" + untracked files from git status → identify changed files (<base>: the PR's base, else the default branch)
+2. Read CLAUDE.md *Coding Conventions* + *Environment Variables* (full list: `agent_docs/env-vars.md`) → understand trust boundaries
 3. Read every changed file completely
 4. Work the _Coverage_ section below — one verdict per category, then the checklist below
 5. Run security-relevant tooling (see Tooling)
 6. Fix findings inline (prefer over defer; security debt compounds)
 7. Output standard Security Review Results table
-8. For NOT-fixed findings → BACKLOG.md with explicit Sev: P0/P1
+8. For NOT-fixed findings → BACKLOG.md with explicit Sev: P0/P1; in a public repo the report alone (`agent_docs/backlog_process.md` → *Rules* 8)
 ```
 
 ## Coverage — the current OWASP Top 10, category by category
@@ -93,7 +93,7 @@ review on tool availability** — the manual pass above is the audit; tools only
 ## Severity & Fixing Rules
 
 - **All security findings default to P0 or P1.** P2 only for clearly informational items.
-- **Never defer a P0** without explicit user override + BACKLOG entry naming the user as the deferring party. Unattended (`$CLAUDE_CODE_REMOTE=true`), nobody overrides: a P0 that cannot be fixed inline is reported `❌ Blocked` and entered in `BACKLOG.md` as an open P0, never as deferred.
+- **Never defer a P0** without explicit user override + BACKLOG entry naming the user as the deferring party. Unattended (`$CLAUDE_CODE_REMOTE=true`), nobody overrides: a P0 that cannot be fixed inline is reported `❌ Blocked` and entered in `BACKLOG.md` as an open P0, never as deferred. In a public repo neither entry is written (`agent_docs/backlog_process.md` → _Rules_ 8).
 - **Fix inline** — security tech debt compounds.
 
 ## Report

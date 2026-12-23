@@ -17,7 +17,7 @@ Two questions, equally weighted: what small win does the repo offer, and which e
 ## Scope Boundaries
 
 **Owns:** gathering candidates from issues, `BACKLOG.md` and the code, the fit test, the candidate list, and doing the picked candidates.
-**Does not own:** reviewing a diff (`basic-review`), the vulnerability audit (`basic-sec-review`), the push (`done`), the PR (`pr`), a candidate that keeps failing (`stuck`).
+**Does not own:** working through all open issues and PRs (`issue-roundtrip`), reviewing a diff (`basic-review`), the vulnerability audit (`basic-sec-review`), the push (`done`), the PR (`pr`), a candidate that keeps failing (`stuck`).
 
 ## Sources — all three, every run
 
