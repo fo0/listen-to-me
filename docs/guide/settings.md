@@ -17,7 +17,8 @@ page each:
    the manual fields and says so; nothing ever waits on it.
 4. **Microphone** — the input device, with the same **Test microphone (3 s)**
    level check as Settings → Audio.
-5. **Startup behaviour.**
+5. **Startup behaviour** — and what comes next: the hotkey to press, and that the
+   app waits in the tray.
 
 Only **Finish** saves these choices. Once you have moved past the first page
 or changed the hotkey on it, **Cancel**, `Esc` or the close button ask first

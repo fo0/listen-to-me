@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QRadioButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
     QWizardPage,
@@ -99,6 +100,8 @@ _SNAPSHOT_KEYS = (
 )
 # Left margin of what belongs to a radio button, so it reads as its detail.
 _INDENT = 24
+# Room between the window's edge and everything the wizard shows.
+PAGE_MARGIN = 22
 
 
 def hint_label(text: str) -> QLabel:
@@ -106,6 +109,14 @@ def hint_label(text: str) -> QLabel:
     label = QLabel(text)
     label.setProperty("role", "hint")
     label.setWordWrap(True)
+    return label
+
+
+def field_label(text: str) -> QLabel:
+    """A form label on the middle of its field. QFormLayout hangs a label that
+    does not expand a few pixels above it."""
+    label = QLabel(text)
+    label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
     return label
 
 
@@ -123,18 +134,89 @@ def hint_with_info(
     return row
 
 
+class PageHead(QWidget):
+    """What stands above a page's fields: step line, title, one muted sentence.
+
+    Drawn here instead of by QWizard, whose own head is a small bold line over
+    a sunken rule and has no room for the step. Title and sentence stay the
+    page's `title()` and `subTitle()`."""
+
+    def __init__(self, page: QWizardPage):
+        super().__init__(page)
+        self._page = page
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(4)
+        self._step_row = QHBoxLayout()
+        self._step_row.setSpacing(4)
+        self.step_label = QLabel()
+        self.step_label.setProperty("role", "step")
+        self._step_row.addWidget(self.step_label)
+        self._step_row.addSpacing(6)
+        box.addLayout(self._step_row)
+        self.title_label = QLabel(page.title())
+        self.title_label.setProperty("role", "title")
+        self.title_label.setWordWrap(True)
+        box.addWidget(self.title_label)
+        box.addWidget(hint_label(page.subTitle()))
+
+    def set_step(self, number: int, count: int) -> None:
+        """Called once, when the wizard has all its pages."""
+        step = f"Step {number} of {count}"
+        self.step_label.setText(step)
+        for mark in range(count):
+            dash = QFrame()
+            dash.setProperty("role", "stepDone" if mark < number else "stepOpen")
+            dash.setFixedSize(18, 3)
+            self._step_row.addWidget(dash)
+        self._step_row.addStretch(1)
+        # QWizard moves the focus onto the page's scroll area when the page
+        # changes, so this is what a screen reader says then.
+        self._page.area.setAccessibleName(f"{step}: {self._page.title()}")
+        self._page.area.setAccessibleDescription(self._page.subTitle())
+
+
 def page_body(page: QWizardPage) -> QWidget:
-    """Install a borderless scroll area on `page` and return its content widget."""
+    """Install the page's head and, below it, a borderless scroll area on
+    `page` and return the content widget. Set the page's title before."""
     outer = QVBoxLayout(page)
-    outer.setContentsMargins(0, 0, 0, 0)
-    scroll = QScrollArea(page)
+    outer.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN - 4, 0, 0)
+    outer.setSpacing(16)
+    page.head = PageHead(page)
+    page.head.setContentsMargins(0, 0, PAGE_MARGIN, 0)
+    outer.addWidget(page.head)
+    scroll = page.area = QScrollArea(page)
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     body = QWidget()
+    # The scroll bar takes its room out of the margin, not off the fields.
+    body.setContentsMargins(0, 0, PAGE_MARGIN, 0)
     scroll.setWidget(body)
-    outer.addWidget(scroll)
+    outer.addWidget(scroll, 1)
     return body
+
+
+def _wanted_height(layout, width: int) -> int:
+    if layout.hasHeightForWidth():
+        return layout.totalHeightForWidth(width)
+    return layout.totalSizeHint().height()
+
+
+def page_height(page: QWizardPage, width: int) -> int:
+    """What `page` needs at `width` to show what it holds now without scrolling."""
+    return (
+        page.layout().contentsMargins().top()
+        + page.head.heightForWidth(width - PAGE_MARGIN)
+        + page.layout().spacing()
+        + _wanted_height(page.area.widget().layout(), width - 2 * PAGE_MARGIN)
+    )
+
+
+def _add_field(form: QFormLayout, text: str, field: QWidget) -> None:
+    label = field_label(text)
+    label.setBuddy(field)
+    form.addRow(label, field)
 
 
 class _ProbeSignals(QObject):
@@ -171,6 +253,7 @@ class EnginePage(QWizardPage):
 
         body = page_body(self)
         layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.recommended_radio = QRadioButton("Recommended for this PC")
         self.recommended_radio.setToolTip(
             "The most accurate engine setup that still runs well on this computer, "
@@ -229,7 +312,7 @@ class EnginePage(QWizardPage):
             "its own models that transcribes many times faster. Unsure? Keep "
             "faster-whisper — it also runs on any CPU."
         )
-        form.addRow("Backend:", self.backend_combo)
+        _add_field(form, "Backend:", self.backend_combo)
 
         self.device_combo = QComboBox()
         self.device_combo.addItems(DEVICES)
@@ -237,7 +320,7 @@ class EnginePage(QWizardPage):
         self.device_combo.setToolTip(
             "auto picks an NVIDIA GPU (CUDA) when available, otherwise the CPU."
         )
-        form.addRow("Device:", self.device_combo)
+        _add_field(form, "Device:", self.device_combo)
 
         self.ov_device_combo = QComboBox()
         self.ov_device_combo.addItems(OPENVINO_DEVICES)
@@ -245,7 +328,7 @@ class EnginePage(QWizardPage):
         self.ov_device_combo.setToolTip(
             "Which Intel device runs the model. auto prefers the GPU, then the NPU, then the CPU."
         )
-        form.addRow("Intel device:", self.ov_device_combo)
+        _add_field(form, "Intel device:", self.ov_device_combo)
 
         # Read-only presets only — free text typed here was once saved verbatim
         # as the model id. Custom CTranslate2 ids live behind the explicit
@@ -258,7 +341,7 @@ class EnginePage(QWizardPage):
             "Bigger = more accurate but slower and larger. small is a good start; "
             "custom Hugging Face model ids can be set later in Settings."
         )
-        form.addRow("Model:", self.model_combo)
+        _add_field(form, "Model:", self.model_combo)
 
         self.pk_model_combo = QComboBox()
         self.pk_model_combo.addItems(choice_labels(PARAKEET_MODELS))
@@ -270,7 +353,7 @@ class EnginePage(QWizardPage):
             "more accurate for German, but German only; fluid-speech-pro is more "
             "accurate in all 25 languages, but about half as fast on a CPU."
         )
-        form.addRow("Parakeet model:", self.pk_model_combo)
+        _add_field(form, "Parakeet model:", self.pk_model_combo)
         # Long preset labels must not force the fixed-size wizard wider (see qtutil).
         elastic_combo(self.backend_combo, self.model_combo, self.pk_model_combo)
 
@@ -387,10 +470,28 @@ class EnginePage(QWizardPage):
             summary, detail = CHECKING_TEXT, ""
         self.rec_summary.setText(summary)
         self.rec_detail.setText(detail)
-        self.rec_detail.setVisible(bool(detail))
+        self._show_detail()
         # The labels under the radio button are not part of it for a screen
         # reader; the description is.
         self.recommended_radio.setAccessibleDescription(f"{summary} {detail}".strip())
+
+    def manual_height(self, width: int) -> int:
+        """`page_height` with the manual fields open."""
+        layout = self.area.widget().layout()
+        height = page_height(self, width)
+        if self._manual_box.isHidden():
+            fields = _wanted_height(self._manual_box.layout(), width - 2 * PAGE_MARGIN)
+            height += layout.spacing() + fields
+            if not self.rec_detail.isHidden():
+                reason = self.rec_detail.heightForWidth(width - 2 * PAGE_MARGIN)
+                height -= layout.spacing() + reason
+        return height
+
+    def _show_detail(self) -> None:
+        """The reason belongs to the recommended choice; with the manual fields
+        open it gives them its room. What went wrong stays."""
+        chosen = self.is_recommended() or self.recommendation() is None
+        self.rec_detail.setVisible(chosen and bool(self.rec_detail.text()))
 
     def _set_note(self, text: str) -> None:
         self.note.setText(text)
@@ -402,6 +503,7 @@ class EnginePage(QWizardPage):
     def _on_mode_changed(self, *_args) -> None:
         manual = self.manual_radio.isChecked()
         self._manual_box.setVisible(manual)
+        self._show_detail()
         if not manual and self.recommendation() is not None:
             self._set_note("")  # the recommendation is in — nothing to explain
 

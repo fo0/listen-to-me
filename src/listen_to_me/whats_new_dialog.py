@@ -9,6 +9,7 @@ the release list and this dialog keep one rule for version labels.
 from __future__ import annotations
 
 import html
+import re
 
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QGuiApplication
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -39,6 +41,53 @@ def _format_tag(tag: str) -> str:
     return clean if clean.lower().startswith("v") else f"v{clean}"
 
 
+_NO_LIMIT = 16777215  # Qt's QWIDGETSIZE_MAX
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z“\"])")
+# What a sentence longer than _BRIEF_CHARS can do without, in the order it goes:
+# a remark in brackets, a second main clause, an aside between dashes, what a
+# dash or a colon adds, a subordinate clause. The main clause is left whole.
+_BRIEF_CHARS = 150
+_SPARE_PARTS = tuple(
+    (re.compile(pattern), replacement)
+    for pattern, replacement in (
+        (r"\s*\([^()]*\)", ""),
+        (r";\s.*", ""),
+        (r"\s—\s[^—]*\s—\s", " "),
+        (r"\s—\s.*", ""),
+        (r":\s.*", ""),
+        (r",\s(?:so|and|because|which|where)\s.*", ""),
+    )
+)
+
+
+def _whole(text: str) -> bool:
+    """No quotation or bracket is left open, so `text` can end here."""
+    return text.count('"') % 2 == 0 and all(
+        text.count(left) == text.count(right) for left, right in ("“”", "()")
+    )
+
+
+def _brief(detail: str) -> str:
+    """One sentence out of a changelog entry's text, as short as it gets while
+    it still reads as a sentence — never cut off in the middle."""
+    detail = detail.lstrip(" ,;:—–-").rstrip()
+    sentence = detail
+    for end in _SENTENCE_END.finditer(detail):
+        if _whole(detail[: end.start()]):
+            sentence = detail[: end.start()]
+            break
+    for pattern, replacement in _SPARE_PARTS:
+        if len(sentence) <= _BRIEF_CHARS:
+            break
+        shorter = pattern.sub(replacement, sentence)
+        # Next to nothing left: that part carried the news.
+        if len(shorter) >= 40 and _whole(shorter):
+            sentence = shorter
+    sentence = sentence.rstrip(" ,;:—–-")
+    return sentence if not sentence or sentence[-1] in ".!?…" else f"{sentence}."
+
+
 class WhatsNewDialog(QDialog):
     """Compact modal dialog showing the latest highlights and expandable full
     release history from CHANGELOG.md."""
@@ -48,7 +97,8 @@ class WhatsNewDialog(QDialog):
         self.setModal(True)
         self.setWindowTitle(f"What's new in {APP_NAME}")
         self.setMinimumWidth(460)
-        self.resize(540, 360)
+        self.resize(540, 360)  # until shown, see _fit_height
+        self._fitted = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
@@ -75,18 +125,13 @@ class WhatsNewDialog(QDialog):
         summary_card.setProperty("card", "stat")
         summary_box = QVBoxLayout(summary_card)
         summary_box.setContentsMargins(14, 12, 14, 12)
-        summary_box.setSpacing(6)
+        summary_box.setSpacing(8)
         if highlights:
             for entry in highlights[:5]:
                 safe_title = html.escape(entry.title, quote=True)
-                if entry.detail:
-                    brief = entry.detail.split(". ", 1)[0].rstrip(".")
-                    if len(brief) > 130:
-                        brief = brief[:129].rsplit(" ", 1)[0].rstrip(" ,;:-—–") + "…"
-                    else:
-                        brief = f"{brief}."
-                    safe_detail = html.escape(brief, quote=True)
-                    bullet_html = f"<b>{safe_title}</b> — {safe_detail}"
+                brief = _brief(entry.detail)
+                if brief:
+                    bullet_html = f"<b>{safe_title}</b> — {html.escape(brief, quote=True)}"
                 else:
                     bullet_html = f"<b>{safe_title}</b>"
                 bullet = QLabel(f"• {bullet_html}")
@@ -99,7 +144,15 @@ class WhatsNewDialog(QDialog):
             empty.setProperty("role", "hint")
             elastic_label(empty, min_chars=16)
             summary_box.addWidget(empty)
-        root.addWidget(summary_card)
+        summary_box.addStretch(1)
+        self._summary_card = summary_card
+        self.summary_area = QScrollArea()
+        self.summary_area.setWidgetResizable(True)
+        self.summary_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.summary_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.summary_area.setAccessibleName("Newest changes")
+        self.summary_area.setWidget(summary_card)
+        root.addWidget(self.summary_area, 1)
 
         self.full_browser = QTextBrowser()
         self.full_browser.setReadOnly(True)
@@ -128,9 +181,50 @@ class WhatsNewDialog(QDialog):
         self.close_button.clicked.connect(self.accept)
         footer.addWidget(self.close_button)
         root.addLayout(footer)
+        self.close_button.setFocus()
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        # Before QDialog places the window, which goes by its size.
+        if not self._fitted:
+            self._fitted = True
+            self._fit_height()
+        super().showEvent(event)
+
+    def _available(self) -> QRect:
+        """The room of the screen the dialog is on; empty when Qt names none."""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        return screen.availableGeometry() if screen is not None else QRect()
+
+    def _fit_height(self) -> None:
+        """As high as the newest changes need, at most the screen; then they
+        scroll."""
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        for child in self.findChildren(QWidget):
+            child.ensurePolished()
+        card = self._summary_card
+        listed = card.heightForWidth(self.width() - margins.left() - margins.right())
+        self.summary_area.setFixedHeight(listed)  # its own hint stops at 24 lines
+        height = layout.totalHeightForWidth(self.width())
+        self.summary_area.setMinimumHeight(0)
+        self.summary_area.setMaximumHeight(_NO_LIMIT)
+        room = self._available().height()
+        if room > 0:
+            # No frame is known before the first show; QDialog assumes 40 too.
+            frame = max(0, self.frameGeometry().height() - self.height()) or 40
+            height = min(height, room - frame)
+        # The bar of the lower dialog would stay: it narrows the text, which
+        # then needs more height than there is.
+        policy = Qt.ScrollBarPolicy
+        self.summary_area.setVerticalScrollBarPolicy(policy.ScrollBarAlwaysOff)
+        self.resize(self.width(), height)
+        layout.activate()
+        self.summary_area.setVerticalScrollBarPolicy(policy.ScrollBarAsNeeded)
 
     def _toggle_full_changelog(self) -> None:
         showing = self.full_browser.isHidden()
+        # In place of the highlights, which it contains.
+        self.summary_area.setVisible(not showing)
         self.full_browser.setVisible(showing)
         self.toggle_button.setText(
             "Hide full changelog" if showing else "Show full changelog"
@@ -142,8 +236,7 @@ class WhatsNewDialog(QDialog):
             # the screen's: a 1600×900 laptop at 150 % has about 570 usable
             # pixels, and whatever lies below them — Close — sits under the
             # taskbar (as SettingsWindow._clamp_to_screen).
-            screen = self.screen() or QGuiApplication.primaryScreen()
-            avail = screen.availableGeometry() if screen is not None else QRect()
+            avail = self._available()
             if avail.height() > 0:
                 frame = max(0, self.frameGeometry().height() - self.height())
                 height = min(height, avail.height() - frame)
@@ -157,4 +250,4 @@ class WhatsNewDialog(QDialog):
             # announces "Full release changelog" as the answer to the press.
             self.full_browser.setFocus(Qt.FocusReason.OtherFocusReason)
         else:
-            self.adjustSize()
+            self._fit_height()

@@ -454,6 +454,10 @@ def _qss(t: dict) -> str:
         font-weight: 600;
     }}
     QLabel[role="title"] {{ font-size: 15pt; font-weight: 600; }}
+    /* Setup wizard: the step line above each page's title. */
+    QLabel[role="step"] {{ color: {t["muted"]}; font-size: 8.5pt; }}
+    QFrame[role="stepDone"] {{ background: {ACCENT}; border-radius: 1px; }}
+    QFrame[role="stepOpen"] {{ background: {t["border"]}; border-radius: 1px; }}
 
     /* Home page ------------------------------------------------------- */
     /* Hero card: accent gradient with white content; its children must not

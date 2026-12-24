@@ -23000,6 +23000,140 @@ def _setup_wizard_recommends_the_engine_for_this_pc():
             _delete_now(app, *wizards)
 
 
+def _setup_wizard_shows_the_way_through():
+    """Every wizard page says which step it is and has one way on (#541).
+
+    The page draws its own head, so the title is on screen once, and the focus
+    lands on something that names step and title when the page changes. Next —
+    Finish on the last page — is the default and the one accent button, right
+    of Back, with Cancel apart on the left. Enter leads through all pages; the
+    window keeps its size on the way, also with a refused hotkey, the manual
+    engine fields or a microphone verdict showing, and stays inside a small
+    screen. The last page names the hotkey picked on the first."""
+    import copy
+
+    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLabel, QWizard
+
+    from listen_to_me import onboarding, theme
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+
+    class _FakeHotkeys:
+        @staticmethod
+        def validate(combo):
+            return "foo" not in combo
+
+    real = onboarding.Hotkeys
+    onboarding.Hotkeys = _FakeHotkeys
+    button = QWizard.WizardButton
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        before = copy.deepcopy(stub.cfg.data)
+        wizard = onboarding.OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        small = onboarding.OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        try:
+            engine = wizard.engine_page
+            for item in (wizard, small):
+                item.engine_page._probe_thread.join(5)
+            assert _process_events_until(app, lambda: engine.recommendation() is not None)
+            wizard.show()
+            app.processEvents()
+            size = wizard.size()
+
+            def same_size(what):
+                app.processEvents()
+                assert wizard.size() == size, (what, wizard.size(), size)
+
+            wizard._set_hotkey_error(onboarding._invalid_hotkey_reason("Ctrl + Foo"))
+            same_size("hotkey error")
+            wizard.hotkey_edit.set_combo("<ctrl>+<shift>+<f9>")
+            assert not wizard._hotkey_error.text()
+
+            ids = wizard.pageIds()
+            for number, page_id in enumerate(ids, start=1):
+                page = wizard.page(page_id)
+                assert wizard.currentPage() is page, (number, wizard.currentId())
+                same_size(page.title())
+                assert page.title() and page.subTitle()
+                step = f"Step {number} of {len(ids)}"
+                assert page.head.step_label.text() == step
+                focus = wizard.focusWidget()
+                named = focus.accessibleName()
+                assert named == f"{step}: {page.title()}", (type(focus).__name__, named)
+                assert focus.accessibleDescription() == page.subTitle()
+                titles = [
+                    label
+                    for label in wizard.findChildren(QLabel)
+                    if label.text() == page.title() and label.isVisible() and label.height()
+                ]
+                assert titles == [page.head.title_label], (page.title(), len(titles))
+                # Nothing on a page as it opens hides below the fold.
+                assert page.area.verticalScrollBar().maximum() == 0, page.title()
+
+                last = number == len(ids)
+                way_on = wizard.button(button.FinishButton if last else button.NextButton)
+                assert way_on.isDefault() and way_on.isVisible()
+                assert way_on.text() == ("&Finish" if last else "&Next"), way_on.text()
+                fill = way_on.grab().toImage().pixelColor(5, way_on.height() // 2).name()
+                assert fill == theme.ACCENT_FILL, (page.title(), fill)
+                cancel, back = wizard.button(button.CancelButton), wizard.button(button.BackButton)
+                assert not cancel.property("accent") and not back.property("accent")
+                assert cancel.x() < wizard.width() // 4 < way_on.x()
+                assert back.isVisible() == (number > 1)
+                if number > 1:
+                    assert back.text() == "&Back" and cancel.x() < back.x() < way_on.x()
+
+                if page is engine:
+                    engine.manual_radio.setChecked(True)
+                    same_size("manual fields")
+                    # The reason for the recommendation makes room for them.
+                    assert engine.rec_detail.isHidden()
+                    assert engine.area.verticalScrollBar().maximum() == 0
+                    engine.recommended_radio.setChecked(True)
+                    assert not engine.rec_detail.isHidden()
+                if page is wizard._audio_page:
+                    wizard.mic_test._say("Signal is very quiet — move closer. " * 2)
+                    same_size("microphone verdict")
+                if last:
+                    assert "Ctrl + Shift + F9" in wizard._next_steps_label.text()
+                    wizard.chk_start_in_tray.setChecked(True)
+                QTest.keyClick(focus, Qt.Key.Key_Return)
+                app.processEvents()
+            assert wizard.result() == 1 and not wizard.isVisible()
+
+            # What Finish wrote: the two choices made, the recommendation, and
+            # nothing else.
+            expected = dict(before, **engine.recommendation().values)
+            expected.update(hotkey="<ctrl>+<shift>+<f9>", start_in_tray=True)
+            expected["language"] = before["language"]
+            changed = {
+                key: (stub.cfg.data.get(key), expected.get(key))
+                for key in expected.keys() | stub.cfg.data.keys()
+                if stub.cfg.data.get(key) != expected.get(key)
+            }
+            assert not changed, changed
+
+            class _ShortScreen:
+                def availableGeometry(self):
+                    return QRect(0, 0, 1024, 340)
+
+            small.screen = lambda: _ShortScreen()
+            small.show()
+            app.processEvents()
+            assert small.height() <= 340 - 40, small.height()  # the title bar's
+            next_button = small.button(button.NextButton)
+            bottom = next_button.mapTo(small, next_button.rect().bottomLeft()).y()
+            assert next_button.isVisible() and bottom < small.height(), bottom
+        finally:
+            onboarding.Hotkeys = real
+            for item in (wizard, small):
+                item.mic_test.cancel()
+            _delete_now(app, wizard, small)
+
+
 def _wizard_hotkey_error_follows_the_field():
     """The setup wizard's hotkey refusal follows the field once Next showed it.
 
@@ -28857,6 +28991,88 @@ def _settings_search_popup_and_disambiguation():
             _delete_now(app, window)
 
 
+def _whats_new_entries_are_complete():
+    """The What's new dialog shows each entry whole (#541): its text ends as a
+    sentence, no line is cut off, and the dialog is as high as that takes, up
+    to the screen — then the list scrolls. It opens with the focus on Close.
+
+    With the longest entries CHANGELOG.md has, which two lines each were given
+    before. A build without the file is checked with one long entry."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QLabel
+
+    from listen_to_me import changelog, theme, whats_new_dialog
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+
+    brief = whats_new_dialog._brief
+    assert brief("Short. Second sentence.") == "Short."
+    assert brief('It reads "Failed at 14:02. Try again" now. More.') == (
+        'It reads "Failed at 14:02. Try again" now.'
+    )
+    long = "Settings → Engine (off by default) switches to the second engine — {} — and back; {}."
+    assert brief(long.format("the processor of this PC " * 5, "it says so " * 8)) == (
+        "Settings → Engine switches to the second engine and back."
+    )
+    # No place to stop early: the sentence stays, whatever its length.
+    assert brief("word " * 60) == f"{('word ' * 60).strip()}."
+
+    entries = [entry for section in changelog.parse_changelog() for entry in section.entries]
+    entries.append(changelog.ChangelogEntry("Added", "A long one", "word " * 60))
+    for entry in entries:
+        text = brief(entry.detail)
+        assert not entry.detail or text[-1:] in ".!?…", (entry.title, text)
+        assert text.count("(") == text.count(")") and text.count('"') % 2 == 0, text
+    entries.sort(key=lambda entry: -len(brief(entry.detail)))
+
+    class _Screen:
+        def __init__(self, height):
+            self._height = height
+
+        def availableGeometry(self):
+            return QRect(0, 0, 1920, self._height)
+
+    real, real_font = changelog.latest_highlights, app.font()
+    changelog.latest_highlights = lambda limit=5: ("Unreleased", entries[:limit])
+    try:
+        # Several font sizes: whether the scroll bar of the still low dialog
+        # stays behind depends on where the lines break.
+        for height, points in (*((1040, points) for points in range(9, 14)), (400, 10)):
+            font = app.font()
+            font.setPointSize(points)
+            app.setFont(font)
+            dialog = whats_new_dialog.WhatsNewDialog(None)
+            try:
+                dialog.screen = lambda height=height: _Screen(height)
+                dialog.show()
+                app.processEvents()
+                focus = dialog.focusWidget()
+                assert focus is dialog.close_button, type(focus).__name__
+                bullets = [
+                    label for label in dialog.findChildren(QLabel) if label.text().startswith("• ")
+                ]
+                assert len(bullets) == min(5, len(entries)), len(bullets)
+                for label in bullets:
+                    need = label.heightForWidth(label.width())
+                    assert label.height() >= need, (label.text(), label.height(), need)
+                hidden = dialog.summary_area.verticalScrollBar().maximum()
+                assert dialog.frameGeometry().height() <= height, dialog.frameGeometry()
+                if height > 1000:
+                    assert hidden == 0, hidden
+                    spare = dialog.summary_area.height() - dialog._summary_card.heightForWidth(
+                        dialog.summary_area.width()
+                    )
+                    assert spare == 0, f"{spare} px more than the entries need"
+                else:
+                    assert hidden > 0, "a list higher than the screen does not scroll"
+            finally:
+                _delete_now(app, dialog)
+    finally:
+        changelog.latest_highlights = real
+        app.setFont(real_font)
+
+
 def _home_whats_new_and_persistent_update_state():
     """Home What's New dialog, processing-state cancel button, and
     App.record_update_check() propagation across app, tray, sidebar badge,
@@ -30192,6 +30408,7 @@ _LIGHT_CHECKS = [
     ("quit ends an open setup wizard", _quit_ends_an_open_setup_wizard),
     ("settings stay closed behind the setup wizard",
      _settings_stay_closed_behind_the_setup_wizard),
+    ("setup wizard shows the way through", _setup_wizard_shows_the_way_through),
     ("wizard hotkey error follows the field", _wizard_hotkey_error_follows_the_field),
     ("wizard refresh keeps the picked microphone", _wizard_refresh_keeps_the_picked_microphone),
     ("wizard asks before dropping choices", _wizard_asks_before_dropping_choices),
@@ -30225,6 +30442,7 @@ _LIGHT_CHECKS = [
     ("footer says what is not saved", _footer_says_what_is_not_saved),
     ("settings search popup and duplicate disambiguation",
      _settings_search_popup_and_disambiguation),
+    ("what's new entries are complete", _whats_new_entries_are_complete),
     ("home what's new and persistent update state",
      _home_whats_new_and_persistent_update_state),
     ("help categorization and deep-linking", _help_categorization_and_deep_linking),
