@@ -21993,9 +21993,8 @@ def _row_actions_are_quiet():
     label at rest, a surface under the pointer and a ring with the focus;
     Delete… turns red only then. They stay 24 px high at least, readable in
     both schemes, and one that changes its label moves no neighbour."""
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QColor
-    from PySide6.QtTest import QTest
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QColor, QMouseEvent
     from PySide6.QtWidgets import QLabel, QPushButton
 
     from listen_to_me import qtutil, theme
@@ -22028,6 +22027,20 @@ def _row_actions_are_quiet():
             def settle() -> None:
                 for _ in range(3):
                     app.processEvents()
+
+            def point(button, on: bool) -> None:
+                """Put the pointer on `button`, or away from it — for the button
+                alone. The real cursor would not do: a window another check
+                left open may lie over this one and get the events instead, and
+                the cursor may stand on the button from the start."""
+                button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, on)
+                if on:
+                    place = QPointF(button.rect().center())
+                    none = Qt.MouseButton.NoButton
+                    app.sendEvent(button, QMouseEvent(
+                        QEvent.Type.MouseMove, place, button.mapToGlobal(place),
+                        none, none, Qt.KeyboardModifier.NoModifier,
+                    ))
 
             def edge(button) -> tuple:
                 """Border and fill, sampled off the label."""
@@ -22064,6 +22077,7 @@ def _row_actions_are_quiet():
             settle()
             blank = drawn(actions["Copy"])
             for button in actions.values():
+                point(button, False)
                 border, fill = edge(button)
                 assert border == fill, f"{button.text()} is framed at rest"
             delete, copy = actions["Delete…"], actions["Copy"]
@@ -22074,11 +22088,9 @@ def _row_actions_are_quiet():
                 settle()
                 assert edge(button)[0] == QColor(ring).name(), (button.text(), edge(button))
                 window.history_filter_edit.setFocus()
-                button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
-                QTest.mouseMove(button)
+                point(button, True)
                 assert edge(button)[1] != rest[1], f"{button.text()} has no hover surface"
-                button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
-                QTest.mouseMove(window.history_filter_edit)
+                point(button, False)
             copy.setEnabled(False)
             disabled = drawn(copy)
             assert disabled != blank and QColor(t["text"]).name() not in disabled
@@ -29131,6 +29143,8 @@ def _home_stamps_follow_the_day():
         time.time = lambda: real_time() + offset
         window = None
         try:
+            # The stub's own entry is from this minute, which may be the same one.
+            stub.history.clear()
             stub.history.add("Said today.", timestamp=noon - 60)
             window = SettingsWindow(stub)
             home = window.home
