@@ -226,7 +226,7 @@ def _config_guards_scalar_types():
                     "hotkey_mode": "hold",  # a valid sibling must still apply
                     "overlay": {"preview_seconds": "9", "enabled": []},
                     "input_device": 2,  # default is null → no type to check
-                    "model_dir": "/models",  # default is null → passed through
+                    "model_dir": str(Path(tmp) / "models"),  # default is null → passed through
                 },
                 ensure_ascii=False,
             ),
@@ -244,7 +244,7 @@ def _config_guards_scalar_types():
         assert cfg["overlay"]["preview_seconds"] == 9
         assert cfg["overlay"]["enabled"] == DEFAULTS["overlay"]["enabled"]
         assert cfg["input_device"] == 2
-        assert cfg["model_dir"] == "/models"
+        assert cfg["model_dir"] == str(Path(tmp) / "models")
         # A bool where a number belongs is a mistake, not a 1 (bool subclasses
         # int) — and the repaired config must survive a save/reload cycle.
         path.write_text(json.dumps({"beam_size": True}), encoding="utf-8")
@@ -308,6 +308,11 @@ def _model_folder_expands_the_home_directory():
             cfg = Config(path=stored)
             assert Path(cfg["model_dir"]) == home / "old", cfg["model_dir"]
             assert FallbackConfig(cfg)["model_dir"] == cfg["model_dir"]
+            # A relative one would name a folder in the start directory (BACKLOG 111).
+            for relative in ("models", "./models", "%USERPROFILE%/models"):
+                stored.write_text(json.dumps({"model_dir": relative}), encoding="utf-8")
+                with _quiet("config"):
+                    assert Config(path=stored)["model_dir"] is None, relative
 
             for name, below in zip(hub_names, ("", "", "hub")):
                 for unset in hub_names:

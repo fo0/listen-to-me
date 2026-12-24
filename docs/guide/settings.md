@@ -384,7 +384,8 @@ Models are downloaded on first use into the **Hugging Face cache**
 — _not_ into the config folder. The settings window (Engine tab) shows the
 effective folder and lets you change it or open it in the file manager
 (`model_dir` in `config.json`). Enter a full path; a leading `~` stands for your
-home folder (`~/models`).
+home folder (`~/models`). A relative path written into `config.json` by hand is
+ignored, and the default folder used.
 
 If you already relocate the Hugging Face cache with the standard environment
 variables, the app follows them: `HF_HUB_CACHE` (or `HUGGINGFACE_HUB_CACHE`) is
