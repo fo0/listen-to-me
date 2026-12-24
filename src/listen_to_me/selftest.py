@@ -9385,6 +9385,45 @@ def _typing_on_windows_sends_characters():
         injector.modifiers_down, unicode_input.log = down, log
 
 
+def _live_typing_that_raises_keeps_the_text():
+    """A keyboard controller that fails during the final flush of live typing
+    is a failed insertion, not a failed transcription (BACKLOG 100): what was
+    not typed goes to the clipboard, or the message says where it is."""
+    from listen_to_me import injector
+    from listen_to_me.injector import Injector
+    from listen_to_me.livetype import LiveTyper
+
+    typed: list[str] = []
+
+    def type_text(chunk):
+        if len(typed) == 2:
+            raise RuntimeError("the display is gone")
+        typed.append(chunk)
+
+    real, injector._typist = injector._typist, lambda: type_text
+    try:
+        with tempfile.TemporaryDirectory() as tmp, _quiet("injector", "app"):
+            app = _StoringApp(Path(tmp))
+            app.injector = Injector(app.cfg)
+            copied: list[str] = []
+            app.injector.copy_to_clipboard = lambda text: not copied.append(text)
+            app.injector.clipboard_has = lambda text: False
+            for policy, ending in (("on_failure", "is on the clipboard, press Ctrl+V."),
+                                   ("off", "copy it from Settings → History.")):
+                typed.clear()
+                app.messages.clear()
+                app.cfg["clipboard_copy"] = policy
+                live = LiveTyper(app, 1, post_preview=False)
+                live.join, live.is_alive = lambda timeout=None: None, lambda: False
+                app.take("One two three four.", live)
+                (message, _forced), = app.messages
+                assert message.startswith("The text could not be typed — "), message
+                assert message.endswith(ending) and typed == ["One ", "two "], (message, typed)
+            assert copied == ["three four."], copied
+    finally:
+        injector._typist = real
+
+
 def _contrast(a: str, b: str) -> float:
     """WCAG contrast ratio between two "#rrggbb" palette tokens."""
 
@@ -28344,6 +28383,7 @@ _LIGHT_CHECKS = [
     ("own window gets no transcript", _own_window_gets_no_transcript),
     ("tray menu gives the front back", _tray_menu_gives_the_front_back),
     ("typing on Windows sends characters", _typing_on_windows_sends_characters),
+    ("live typing that raises keeps the text", _live_typing_that_raises_keeps_the_text),
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
     ("theme accent text contrast", _theme_accent_text_contrast),
