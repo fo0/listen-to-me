@@ -17,8 +17,8 @@ installed, GPU transcription fails.
 - **It now recovers on its own:** when those libraries are missing the app
   **falls back to the CPU automatically** for the session and tells you so —
   transcription keeps working.
-- **Make it permanent:** set **Settings → Engine → Device = CPU**. No CUDA
-  needed; for the small models the speed difference is minor.
+- **Make it permanent:** set **Settings → Engine → Advanced → Device = CPU**. No
+  CUDA needed; for the small models the speed difference is minor.
 - **The recording that failed is not lost:** while the history is on, its audio
   is kept for the days set under **Keep recordings for** — once the device is
   fixed, press **Retry** on its row in **Settings → History**.
@@ -72,8 +72,8 @@ long "processing" pause after a recording all but disappears, even on a CPU.
 - The spoken language is **detected automatically** (the German model only
   knows German) — the Whisper model preset, language choice, initial prompt,
   beam size and VAD options don't apply to this engine (live typing needs faster-whisper and stays off too).
-  The settings that don't apply are greyed out while this backend is selected,
-  so it stays visible which ones are ignored; your values are kept.
+  The settings that don't apply are hidden or greyed out while this backend is
+  selected; your values are kept.
 - **German fine-tune:** **Settings → Engine → Parakeet model =
   parakeet-primeline-de** runs primeline's German fine-tune of the same model —
   same size and speed, clearly lower German error rates (average WER 2.95 %

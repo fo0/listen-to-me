@@ -267,8 +267,14 @@ _HOTKEY_TEST_LINGER_MS = 1000
 # Status line under the Engine page's model/transcription test buttons while
 # nothing runs — restored whenever a "please wait" note is cleared.
 _DIAG_STATUS_IDLE = "Both buttons use the values currently entered — no Save needed."
-_DIAG_CANCEL_ACTIVE_TIP = "Stop the running model download / transcription test."
-_DIAG_CANCEL_IDLE_TIP = "No model download or transcription test is currently running."
+# Settings → Engine → Detected hardware: how to get what the line says is missing.
+_CUDA_SETUP_TIP = (
+    "An NVIDIA graphics card needs its driver and CUDA 12 (cuBLAS) — Help says how to set it up."
+)
+_OPENVINO_SETUP_TIP = (
+    "From source: pip install openvino-genai. The portable Windows build includes it."
+)
+_DIAG_CANCEL_TIP = "Stop the running model download / transcription test."
 _A_CANCEL_TIP = (
     "Stop waiting for the endpoint's answer and hand the button back. "
     "The request itself cannot be recalled once sent — it is left to "
@@ -1371,6 +1377,19 @@ class SettingsWindow(QDialog):
         return label
 
     @staticmethod
+    def _section(title: str) -> tuple[Collapsible, QFormLayout]:
+        """A folding section inside a card, its options laid out as the card's."""
+        section = Collapsible(title)
+        form = QFormLayout(section.content)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+        return section, form
+
+    @staticmethod
     def _pin_width(button: QPushButton, *labels: str) -> None:
         """Stop `button` from resizing when its label is swapped at runtime —
         see qtutil.pin_width, which the row actions share."""
@@ -1772,90 +1791,6 @@ class SettingsWindow(QDialog):
         elastic_combo(self.model_combo)
         form.addRow("Model:", self.model_combo)
 
-        self.language_combo = QComboBox()
-        self.language_combo.addItems([language_label(code) for code, _ in LANGUAGES])
-        self._select_combo(self.language_combo, language_label(self.cfg["language"]))
-        self.language_combo.setToolTip(
-            "The language you dictate in. Fixing it improves accuracy and speed over auto-detect."
-        )
-        elastic_combo(self.language_combo)
-        form.addRow("Spoken language:", self.language_combo)
-        # Text swapped by _on_backend_changed: greying these fields out without
-        # saying why would just look broken.
-        self._speech_hint = self._hint("")
-        form.addRow(self._speech_hint)
-
-        self.device_combo = QComboBox()
-        self.device_combo.addItems(DEVICES)
-        self._select_combo(self.device_combo, self.cfg["device"])
-        self.device_combo.setToolTip(
-            "Where the model runs. auto picks an NVIDIA GPU (CUDA) when available, otherwise the CPU."
-        )
-        form.addRow("Device:", self.device_combo)
-
-        self.compute_combo = QComboBox()
-        self.compute_combo.addItems(COMPUTE_TYPES)
-        self._select_combo(self.compute_combo, self.cfg["compute_type"])
-        self.compute_combo.setToolTip(
-            "faster-whisper's numeric precision (the CTranslate2 compute type). "
-            "auto = int8 on the CPU (2–4× faster than float32, same accuracy in "
-            "practice) and float16 on a GPU. int8 is fastest on CPU; float16 and "
-            "int8_float16 need a GPU and count as auto on the CPU; float32 is the "
-            "slow reference."
-        )
-        # One "Precision:" label for all three backend-specific rows below —
-        # only one of them is ever visible, and each tooltip says what its
-        # backend means by it.
-        form.addRow("Precision:", self.compute_combo)
-
-        self.beam_spin = QSpinBox()
-        self.beam_spin.setRange(1, 10)
-        self.beam_spin.setValue(max(1, int(self.cfg["beam_size"] or 5)))
-        self.beam_spin.setToolTip(
-            "How many decoding hypotheses faster-whisper explores. 5 (default) is "
-            "the accuracy sweet spot; 1 (greedy) is roughly 1.5–2× faster with "
-            "slightly lower accuracy."
-        )
-        form.addRow("Beam size:", self.beam_spin)
-
-        self.cpu_threads_spin = QSpinBox()
-        self.cpu_threads_spin.setRange(0, MAX_CPU_THREADS)
-        # 0 reads as what it does, with the number it resolves to here — a
-        # bare "0 threads" looks like a broken value.
-        self.cpu_threads_spin.setSpecialValueText(f"Automatic ({resolve_cpu_threads(0)})")
-        self.cpu_threads_spin.setValue(
-            min(MAX_CPU_THREADS, max(0, self._to_int(self.cfg["cpu_threads"], 0)))
-        )
-        self.cpu_threads_spin.setToolTip(
-            "How many CPU threads faster-whisper transcribes with when it runs "
-            "on the CPU. 0 = automatic: uses the performance cores, at least 4 "
-            "and at most 8 — hyper-threads and the slower efficiency cores of a "
-            "hybrid CPU add little. Ignored on an NVIDIA GPU."
-        )
-        form.addRow("CPU threads:", self.cpu_threads_spin)
-
-        self.ov_device_combo = QComboBox()
-        self.ov_device_combo.addItems(OPENVINO_DEVICES)
-        self._select_combo(self.ov_device_combo, self.cfg["openvino_device"])
-        self.ov_device_combo.setToolTip(
-            "Which Intel device runs the model. auto prefers the GPU, then the NPU "
-            "(Core Ultra “AI Boost”), then the CPU. GPU/NPU need a current Intel driver."
-        )
-        form.addRow("Intel device:", self.ov_device_combo)
-
-        self.ov_precision_combo = QComboBox()
-        self.ov_precision_combo.addItems(choice_labels(OPENVINO_PRECISIONS))
-        ov_precision = choice_label(OPENVINO_PRECISIONS, self.cfg["openvino_precision"])
-        self._select_combo(self.ov_precision_combo, ov_precision)
-        self.ov_precision_combo.setToolTip(
-            "OpenVINO model precision — which pre-converted variant of the model to "
-            "download: int8 is small and fast (recommended), fp16 the most accurate, "
-            "int4 the smallest. Changing this downloads the model again in the new "
-            "precision."
-        )
-        elastic_combo(self.ov_precision_combo)  # long items widen the page
-        form.addRow("Precision:", self.ov_precision_combo)
-
         self.pk_model_combo = QComboBox()
         self.pk_model_combo.addItems(choice_labels(PARAKEET_MODELS))
         pk_model = choice_label(PARAKEET_MODELS, self.cfg["parakeet_model"])
@@ -1872,6 +1807,93 @@ class SettingsWindow(QDialog):
         elastic_combo(self.pk_model_combo)  # long items widen the page
         form.addRow("Parakeet model:", self.pk_model_combo)
 
+        self.language_combo = QComboBox()
+        self.language_combo.addItems([language_label(code) for code, _ in LANGUAGES])
+        self._select_combo(self.language_combo, language_label(self.cfg["language"]))
+        self.language_combo.setToolTip(
+            "The language you dictate in. Fixing it improves accuracy and speed over auto-detect."
+        )
+        elastic_combo(self.language_combo)
+        form.addRow("Spoken language:", self.language_combo)
+        # Text swapped by _on_backend_changed: greying the language out without
+        # saying why would just look broken.
+        self._speech_hint = self._hint("")
+        form.addRow(self._speech_hint)
+
+        # What auto-configure and the defaults already answer, folded away. Only
+        # the rows of the selected backend show (_on_backend_changed).
+        self.engine_advanced, advanced = self._section("Advanced")
+        self.device_combo = QComboBox()
+        self.device_combo.addItems(DEVICES)
+        self._select_combo(self.device_combo, self.cfg["device"])
+        self.device_combo.setToolTip(
+            "Where the model runs. auto picks an NVIDIA GPU (CUDA) when available, otherwise the CPU."
+        )
+        advanced.addRow("Device:", self.device_combo)
+
+        self.compute_combo = QComboBox()
+        self.compute_combo.addItems(COMPUTE_TYPES)
+        self._select_combo(self.compute_combo, self.cfg["compute_type"])
+        self.compute_combo.setToolTip(
+            "faster-whisper's numeric precision (the CTranslate2 compute type). "
+            "auto = int8 on the CPU (2–4× faster than float32, same accuracy in "
+            "practice) and float16 on a GPU. int8 is fastest on CPU; float16 and "
+            "int8_float16 need a GPU and count as auto on the CPU; float32 is the "
+            "slow reference."
+        )
+        # One "Precision:" label for all three backend-specific rows below —
+        # only one of them is ever visible, and each tooltip says what its
+        # backend means by it.
+        advanced.addRow("Precision:", self.compute_combo)
+
+        self.beam_spin = QSpinBox()
+        self.beam_spin.setRange(1, 10)
+        self.beam_spin.setValue(max(1, int(self.cfg["beam_size"] or 5)))
+        self.beam_spin.setToolTip(
+            "How many decoding hypotheses faster-whisper explores. 5 (default) is "
+            "the accuracy sweet spot; 1 (greedy) is roughly 1.5–2× faster with "
+            "slightly lower accuracy."
+        )
+        advanced.addRow("Beam size:", self.beam_spin)
+
+        self.cpu_threads_spin = QSpinBox()
+        self.cpu_threads_spin.setRange(0, MAX_CPU_THREADS)
+        # 0 reads as what it does, with the number it resolves to here — a
+        # bare "0 threads" looks like a broken value.
+        self.cpu_threads_spin.setSpecialValueText(f"Automatic ({resolve_cpu_threads(0)})")
+        self.cpu_threads_spin.setValue(
+            min(MAX_CPU_THREADS, max(0, self._to_int(self.cfg["cpu_threads"], 0)))
+        )
+        self.cpu_threads_spin.setToolTip(
+            "How many CPU threads faster-whisper transcribes with when it runs "
+            "on the CPU. 0 = automatic: uses the performance cores, at least 4 "
+            "and at most 8 — hyper-threads and the slower efficiency cores of a "
+            "hybrid CPU add little. Ignored on an NVIDIA GPU."
+        )
+        advanced.addRow("CPU threads:", self.cpu_threads_spin)
+
+        self.ov_device_combo = QComboBox()
+        self.ov_device_combo.addItems(OPENVINO_DEVICES)
+        self._select_combo(self.ov_device_combo, self.cfg["openvino_device"])
+        self.ov_device_combo.setToolTip(
+            "Which Intel device runs the model. auto prefers the GPU, then the NPU "
+            "(Core Ultra “AI Boost”), then the CPU. GPU/NPU need a current Intel driver."
+        )
+        advanced.addRow("Intel device:", self.ov_device_combo)
+
+        self.ov_precision_combo = QComboBox()
+        self.ov_precision_combo.addItems(choice_labels(OPENVINO_PRECISIONS))
+        ov_precision = choice_label(OPENVINO_PRECISIONS, self.cfg["openvino_precision"])
+        self._select_combo(self.ov_precision_combo, ov_precision)
+        self.ov_precision_combo.setToolTip(
+            "OpenVINO model precision — which pre-converted variant of the model to "
+            "download: int8 is small and fast (recommended), fp16 the most accurate, "
+            "int4 the smallest. Changing this downloads the model again in the new "
+            "precision."
+        )
+        elastic_combo(self.ov_precision_combo)  # long items widen the page
+        advanced.addRow("Precision:", self.ov_precision_combo)
+
         self.pk_quant_combo = QComboBox()
         self.pk_quant_combo.addItems(choice_labels(PARAKEET_QUANTIZATIONS))
         pk_quant = choice_label(PARAKEET_QUANTIZATIONS, self.cfg["parakeet_quantization"])
@@ -1882,7 +1904,7 @@ class SettingsWindow(QDialog):
             "best with a GPU. Changing this downloads the model again."
         )
         elastic_combo(self.pk_quant_combo)
-        form.addRow("Precision:", self.pk_quant_combo)
+        advanced.addRow("Precision:", self.pk_quant_combo)
 
         self.chk_vad = self._checkbox(
             "Filter silence with VAD (recommended)",
@@ -1890,27 +1912,43 @@ class SettingsWindow(QDialog):
             "Voice activity detection removes silent stretches — faster and avoids hallucinated "
             "text in silence. faster-whisper backend only.",
         )
-        form.addRow("", self.chk_vad)
-        self._engine_form = form
+        advanced.addRow("", self.chk_vad)
+        form.addRow(self.engine_advanced)
+        self._engine_form, self._engine_advanced_form = form, advanced
+        for field in (self.model_combo, self.pk_model_combo, self.language_combo):
+            self._centre_label(form, field)
+        # The section's options in the column of the ones above it.
+        column = form.labelForField(self.language_combo).sizeHint().width()
+        for field in (
+            self.device_combo, self.compute_combo, self.beam_spin, self.cpu_threads_spin,
+            self.ov_device_combo, self.ov_precision_combo, self.pk_quant_combo,
+        ):
+            label = self._centre_label(advanced, field)
+            label.setMinimumWidth(column)
+            label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        for signal in (
+            self.device_combo.currentIndexChanged,
+            self.compute_combo.currentIndexChanged,
+            self.beam_spin.valueChanged,
+            self.cpu_threads_spin.valueChanged,
+            self.ov_device_combo.currentIndexChanged,
+            self.ov_precision_combo.currentIndexChanged,
+            self.pk_quant_combo.currentIndexChanged,
+            self.chk_vad.toggled,
+        ):
+            signal.connect(self._refresh_advanced_summary)
         layout.addWidget(engine)
-        layout.addWidget(self._hint(
-            "NVIDIA GPUs use CUDA 12 (cuBLAS) and fall back to CPU automatically if unavailable — see Help for details."
-        ))
 
-        status, sform = self._card("Detected hardware && model status")
+        status, sform = self._card("Detected hardware")
         self.hw_cuda_label = self._status_value("Not checked yet.")
-        sform.addRow("NVIDIA GPU (CUDA):", self.hw_cuda_label)
-        self.hw_ov_label = self._status_value("Not checked yet.")
-        sform.addRow("Intel (OpenVINO):", self.hw_ov_label)
-        self.hw_model_label = self._status_value("Not checked yet.")
-        sform.addRow("Selected model:", self.hw_model_label)
-        # What the loaded model really runs with — the pair "auto" resolved
-        # to. Read from the transcriber on the main thread, never probed.
-        self.hw_runtime_label = self._status_value("")
-        sform.addRow("Running on:", self.hw_runtime_label)
+        # Beside the refresh button, which is taller than one line of text.
+        self.hw_cuda_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         status_row = QWidget()
         sh = QHBoxLayout(status_row)
         sh.setContentsMargins(0, 0, 0, 0)
+        sh.addWidget(self.hw_cuda_label, 1)
         self.hw_refresh_button = QPushButton("Refresh status")
         self.hw_refresh_button.setAutoDefault(False)
         self.hw_refresh_button.setToolTip(
@@ -1919,8 +1957,11 @@ class SettingsWindow(QDialog):
         )
         self.hw_refresh_button.clicked.connect(self._refresh_hw_status)
         sh.addWidget(self.hw_refresh_button)
-        sh.addStretch(1)
-        sform.addRow("", status_row)
+        cuda_label = QLabel("NVIDIA GPU (CUDA):")
+        cuda_label.setBuddy(self.hw_cuda_label)
+        sform.addRow(cuda_label, status_row)
+        self.hw_ov_label = self._status_value("Not checked yet.")
+        sform.addRow("Intel (OpenVINO):", self.hw_ov_label)
         # "Focus:" — accuracy against speed, read by the next recommendation
         # like the target below; it changes no engine field either.
         self.autoconfig_focus_combo = QComboBox()
@@ -1977,8 +2018,8 @@ class SettingsWindow(QDialog):
         target_label = QLabel("Optimize for:")
         target_label.setBuddy(self.autoconfig_target_combo)
         sform.addRow(target_label, target_row)
-        # Why a greyed-out target is unavailable, from the last probe; the
-        # row is hidden while every target is available (or nothing probed).
+        # Which targets are greyed out, from the last probe; the row is hidden
+        # while every target is available (or nothing probed).
         self.autoconfig_target_hint = self._hint("", elastic=True)
         sform.addRow("", self.autoconfig_target_hint)
         sform.setRowVisible(self.autoconfig_target_hint, False)
@@ -1988,17 +2029,18 @@ class SettingsWindow(QDialog):
         self.autoconfig_status = self._hint("", elastic=True, selectable=True)
         sform.addRow("", self.autoconfig_status)
         sform.setRowVisible(self.autoconfig_status, False)
+        for field in (status_row, self.autoconfig_focus_combo, target_row):
+            self._centre_label(sform, field)
         self._hw_form = sform
         layout.addWidget(status)
 
-        # The second engine for the time the graphics memory is full (#524):
-        # the card owns its widgets and answers the whole config section.
-        self.fallback_card = EngineFallbackCard(self, self.cfg)
-        layout.addWidget(self.fallback_card.box)
-
-        folder = QGroupBox("Model download folder")
-        fv = QVBoxLayout(folder)
-        fv.setSpacing(8)
+        model_card, mform = self._card("Model status && test")
+        self.hw_model_label = self._status_value("Not checked yet.")
+        mform.addRow("Selected model:", self.hw_model_label)
+        # What the loaded model really runs with — the pair "auto" resolved
+        # to. Read from the transcriber on the main thread, never probed.
+        self.hw_runtime_label = self._status_value("")
+        mform.addRow("Running on:", self.hw_runtime_label)
         dir_row = QWidget()
         dh = QHBoxLayout(dir_row)
         dh.setContentsMargins(0, 0, 0, 0)
@@ -2016,7 +2058,7 @@ class SettingsWindow(QDialog):
             "Hugging Face cache, whose path is shown greyed out in the field. Type a "
             "full path; ~ stands for your home folder."
         )
-        # Only a group-box title above it — that is not an accessible name.
+        # Its label sits outside the row widget: no buddy Qt names it from.
         self.model_dir_edit.setAccessibleName("Model download folder")
         dh.addWidget(self.model_dir_edit, 1)
         browse = QPushButton("Browse…")
@@ -2038,16 +2080,13 @@ class SettingsWindow(QDialog):
         open_btn.clicked.connect(self._open_model_dir)
         for b in (browse, default_btn, open_btn):
             dh.addWidget(b)
-        fv.addWidget(dir_row)
-        # The default path itself is in the field's placeholder, not repeated
-        # here: two copies of a long path drift and widen the page.
-        fv.addWidget(self._hint(
-            "Leave empty for the default Hugging Face cache (shown as placeholder above)."
-        ))
-        layout.addWidget(folder)
-
-        tools = QGroupBox("Model check && transcription test")
+        dir_label = QLabel("Model folder:")
+        dir_label.setBuddy(self.model_dir_edit)
+        mform.addRow(dir_label, dir_row)
+        self._centre_label(mform, dir_row)
+        tools = QWidget()
         tv = QVBoxLayout(tools)
+        tv.setContentsMargins(0, 0, 0, 0)
         tv.setSpacing(8)
         tools_row = QHBoxLayout()
         self.model_download_button = QPushButton("Download / load model")
@@ -2070,8 +2109,10 @@ class SettingsWindow(QDialog):
         tools_row.addWidget(self.tx_test_button)
         self.diag_cancel_button = QPushButton("Cancel")
         self.diag_cancel_button.setAutoDefault(False)
+        # On screen only while there is something to stop (_set_diag_busy).
         self.diag_cancel_button.setEnabled(False)
-        self.diag_cancel_button.setToolTip(_DIAG_CANCEL_IDLE_TIP)
+        self.diag_cancel_button.setVisible(False)
+        self.diag_cancel_button.setToolTip(_DIAG_CANCEL_TIP)
         self.diag_cancel_button.clicked.connect(self._cancel_diagnostic)
         tools_row.addWidget(self.diag_cancel_button)
         tools_row.addStretch(1)
@@ -2090,38 +2131,16 @@ class SettingsWindow(QDialog):
         self.diag_status = self._hint(_DIAG_STATUS_IDLE, elastic=True)
         self.diag_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         tv.addWidget(self.diag_status)
-        layout.addWidget(tools)
+        mform.addRow(tools)
+        layout.addWidget(model_card)
 
-        prompt = QGroupBox("Initial prompt (domain vocabulary hint)")
-        pv = QVBoxLayout(prompt)
-        self.initial_prompt_edit = QPlainTextEdit(self.cfg["initial_prompt"])
-        self.initial_prompt_edit.setToolTip(
-            "Names, acronyms and spellings Whisper should prefer (e.g. “Kubernetes, PostgreSQL, Jira”). "
-            "It biases recognition — it is NOT an instruction prompt."
-        )
-        self.initial_prompt_edit.setAccessibleName("Initial prompt (domain vocabulary hint)")
-        self.initial_prompt_edit.setFixedHeight(text_rows_height(self.initial_prompt_edit, 4))
-        pv.addWidget(self.initial_prompt_edit)
-        # A prompt longer than Whisper's window loses its start without a
-        # word anywhere (#293): only its last ~223 tokens are read. This line
-        # says so while it is typed; `elastic` because it is composed here.
-        self.initial_prompt_window_hint = self._hint("", elastic=True)
-        pv.addWidget(self.initial_prompt_window_hint)
-        self.initial_prompt_edit.textChanged.connect(self._refresh_prompt_window_hint)
-        self._refresh_prompt_window_hint()
-        pv.addWidget(
-            self._with_info(
-                self._hint("Vocabulary bias only — use Assistant for rewriting or cleanup."),
-                "Names, acronyms and spellings Whisper should prefer (e.g. “Kubernetes, "
-                "PostgreSQL, Jira”). Only roughly the last 223 tokens are read; put the "
-                "most important terms last.",
-                accessible_name="About initial prompt",
-            )
-        )
-        layout.addWidget(prompt)
+        # The second engine for the time the graphics memory is full (#524):
+        # the card owns its widgets and answers the whole config section.
+        self.fallback_card = EngineFallbackCard(self, self.cfg)
+        layout.addWidget(self.fallback_card.box)
 
         # Deliberately its own card, not a second field in the prompt box
-        # above: that one is greyed out for the Parakeet backend (it has no
+        # below: that one is greyed out for the Parakeet backend (it has no
         # initial prompt), while these rules run after every backend.
         replacements = QGroupBox("Text replacements")
         rv = QVBoxLayout(replacements)
@@ -2184,9 +2203,37 @@ class SettingsWindow(QDialog):
         )
         layout.addWidget(replacements)
 
+        prompt = QGroupBox("Initial prompt (domain vocabulary hint)")
+        pv = QVBoxLayout(prompt)
+        self.initial_prompt_edit = QPlainTextEdit(self.cfg["initial_prompt"])
+        self.initial_prompt_edit.setToolTip(
+            "Names, acronyms and spellings Whisper should prefer (e.g. “Kubernetes, PostgreSQL, Jira”). "
+            "It biases recognition — it is NOT an instruction prompt."
+        )
+        self.initial_prompt_edit.setAccessibleName("Initial prompt (domain vocabulary hint)")
+        self.initial_prompt_edit.setFixedHeight(text_rows_height(self.initial_prompt_edit, 4))
+        pv.addWidget(self.initial_prompt_edit)
+        # A prompt longer than Whisper's window loses its start without a
+        # word anywhere (#293): only its last ~223 tokens are read. This line
+        # says so while it is typed; `elastic` because it is composed here.
+        self.initial_prompt_window_hint = self._hint("", elastic=True)
+        pv.addWidget(self.initial_prompt_window_hint)
+        self.initial_prompt_edit.textChanged.connect(self._refresh_prompt_window_hint)
+        self._refresh_prompt_window_hint()
+        pv.addWidget(
+            self._with_info(
+                self._hint("Vocabulary bias only — use Assistant for rewriting or cleanup."),
+                "Names, acronyms and spellings Whisper should prefer (e.g. “Kubernetes, "
+                "PostgreSQL, Jira”). Only roughly the last 223 tokens are read; put the "
+                "most important terms last.",
+                accessible_name="About initial prompt",
+            )
+        )
+        layout.addWidget(prompt)
+
         # Its own card for the same reason the replacements above are one:
         # these rules run on the finished transcript of every backend, while
-        # the prompt card two boxes up is faster-whisper's alone.
+        # the prompt card above is faster-whisper's alone.
         fillers = QGroupBox("Silent takes (invented phrases)")
         sv = QVBoxLayout(fillers)
         self.chk_filler = self._checkbox(
@@ -2196,7 +2243,7 @@ class SettingsWindow(QDialog):
             "subtitles, so near-silence decodes to the phrase that ends a clip — "
             "“Vielen Dank.”, “Thank you.”, a subtitle credit — and that sentence is "
             "then inserted at your cursor. With this on, such a transcript is thrown "
-            "away instead — but a phrase below only counts when BOTH halves are true: "
+            "away instead — but a listed phrase only counts when BOTH halves are true: "
             "it is the WHOLE transcript, and the recording itself carried no usable "
             "signal (silent, or too quiet to recognize anything — the same verdict the "
             "microphone test on the Audio page reports). A take you really spoke into "
@@ -2204,7 +2251,18 @@ class SettingsWindow(QDialog):
             "Dank.” keeps it, and so does “Vielen Dank für die Datei”, which the "
             "phrase only occurs inside.",
         )
-        sv.addWidget(self.chk_filler)
+        sv.addWidget(
+            self._with_info(
+                self.chk_filler,
+                "A listed phrase only counts when it is the whole transcript AND the recording "
+                "carried no usable speech signal. Real speech is never filtered. Transcripts with "
+                "no letters or digits (“...”, “♪♪”) are always dropped. Skipped while live typing is on.",
+                accessible_name="About silent-take filtering",
+            )
+        )
+        self.filler_section = Collapsible("Phrases")
+        pl = QVBoxLayout(self.filler_section.content)
+        pl.setContentsMargins(0, 0, 0, 0)
         self.filler_edit = QPlainTextEdit(self.cfg["filler_phrases"])
         self.filler_edit.setToolTip(
             "One phrase per line — the base form is enough. Matching ignores upper/lower "
@@ -2217,12 +2275,12 @@ class SettingsWindow(QDialog):
         self.filler_edit.setAccessibleName("Phrases invented for silent takes")
         self.filler_edit.setPlaceholderText("Vielen Dank\nThank you\n[Musik]")
         self.filler_edit.setFixedHeight(text_rows_height(self.filler_edit, 6))
-        sv.addWidget(self.filler_edit)
+        pl.addWidget(self.filler_edit)
         # Same job as the replacements status line: a phrase list is skipped
         # line by line with nothing but a log warning, and a field full of
         # rejected lines looks exactly like one whose phrases all work.
         self.filler_status = self._hint("", elastic=True)
-        sv.addWidget(self.filler_status)
+        pl.addWidget(self.filler_status)
         reset_row = QWidget()
         rh = QHBoxLayout(reset_row)
         rh.setContentsMargins(0, 0, 0, 0)
@@ -2235,7 +2293,7 @@ class SettingsWindow(QDialog):
         )
         self.filler_reset_button.clicked.connect(self._reset_filler_phrases)
         rh.addWidget(self.filler_reset_button)
-        sv.addWidget(reset_row)
+        pl.addWidget(reset_row)
         self.filler_edit.textChanged.connect(self._refresh_filler_status)
         self._refresh_filler_status()
         # Wired here, and called once, so the field and the button are already
@@ -2243,15 +2301,7 @@ class SettingsWindow(QDialog):
         # toggle.
         self.chk_filler.toggled.connect(self._refresh_filler_enabled)
         self._refresh_filler_enabled()
-        sv.addWidget(
-            self._with_info(
-                self._hint("Only drops listed phrases when the recording itself was silent or too quiet."),
-                "A phrase above only counts when it is the whole transcript AND the recording "
-                "carried no usable speech signal. Real speech is never filtered. Transcripts with "
-                "no letters or digits (“...”, “♪♪”) are always dropped. Skipped while live typing is on.",
-                accessible_name="About silent-take filtering",
-            )
-        )
+        sv.addWidget(self.filler_section)
         layout.addWidget(fillers)
 
         # Wired last: _on_backend_changed also greys out the model/language
@@ -2259,6 +2309,8 @@ class SettingsWindow(QDialog):
         # General page, so every widget it touches must already exist when it
         # first runs.
         self.backend_combo.currentIndexChanged.connect(self._on_backend_changed)
+        for combo in (self.device_combo, self.ov_device_combo):
+            combo.currentIndexChanged.connect(self._show_hw_verdicts)
         self._on_backend_changed()
         self._refresh_runtime_status()
 
@@ -2344,6 +2396,18 @@ class SettingsWindow(QDialog):
         # placeholder instead of a blank line's worth of space.
         self.filler_status.setVisible(bool(status))
         self.filler_edit.setAccessibleDescription(status)
+        self._refresh_filler_summary()
+
+    def _refresh_filler_summary(self) -> None:
+        """What the folded "Phrases" section says: its status, a rejected line
+        first — cut off at the end, it would go unnoticed."""
+        status = self.filler_status.text().rstrip(".")
+        active, _, ignored = status.partition(" · ")
+        if not self.chk_filler.isChecked():
+            status = "not used while the switch is off"
+        elif ignored:
+            status = f"⚠ {ignored} · {active}"
+        self.filler_section.set_summary(status)
 
     def _refresh_filler_enabled(self) -> None:
         """Grey out the phrase list while the filter is off — the field, its
@@ -2354,6 +2418,7 @@ class SettingsWindow(QDialog):
         self.filler_edit.setEnabled(on)
         self.filler_reset_button.setEnabled(on)
         self.filler_status.setEnabled(on)
+        self._refresh_filler_summary()
 
     def _reset_filler_phrases(self) -> None:
         """Put the shipped phrase list back, and confirm on the button.
@@ -4970,13 +5035,14 @@ class SettingsWindow(QDialog):
             # place instead of in six handlers that would drift apart.
             self._report_progress(None, 0, 0)
         # Keyboard focus follows the run, as in the microphone test: Cancel is
-        # enabled before the start button it takes the focus from is disabled,
+        # shown before the start button it takes the focus from is disabled,
         # and that button is enabled again before Cancel gives the focus back —
-        # Qt alone moves it on past whichever of the two is disabled.
+        # Qt alone moves it on past whichever of the two is unavailable.
         starts = {"model": self.model_download_button, "tx": self.tx_test_button}
         focused = self.window().focusWidget()
         cancel_active = busy and kind in starts
         if cancel_active:
+            self.diag_cancel_button.setVisible(True)
             self.diag_cancel_button.setEnabled(True)
             if focused is starts[kind]:
                 self.diag_cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -4984,11 +5050,9 @@ class SettingsWindow(QDialog):
             button.setEnabled(not busy)
         if not busy and ended in starts and focused is self.diag_cancel_button:
             starts[ended].setFocus(Qt.FocusReason.OtherFocusReason)
-        # Only the Cancel button next to the running diagnostic is active.
+        # Only the Cancel button next to the running diagnostic is on screen.
         self.diag_cancel_button.setEnabled(cancel_active)
-        self.diag_cancel_button.setToolTip(
-            _DIAG_CANCEL_ACTIVE_TIP if cancel_active else _DIAG_CANCEL_IDLE_TIP
-        )
+        self.diag_cancel_button.setVisible(cancel_active)
         self.mic_cancel_button.setEnabled(busy and kind == "mic")
         # Only the tests that record own the microphone; a model download can
         # run for minutes and must not take dictation away for that long.
@@ -5477,10 +5541,7 @@ class SettingsWindow(QDialog):
 
             # hardware_status never raises — each probe reports its own error.
             result = diagnostics.hardware_status(snapshot)
-            # The backend the probe was taken for: _format_cuda_status names
-            # it, and the combo may have moved on before the result lands.
-            result["backend"] = snapshot["backend"]
-            # And the values the "model" entry is about, which auto-configure
+            # The values the "model" entry is about, which auto-configure
             # compares before it calls a model already downloaded.
             result["snapshot"] = snapshot
             self._dsig.hw_done.emit(gen, result)
@@ -5526,27 +5587,46 @@ class SettingsWindow(QDialog):
         self._hw_busy = False
         self._set_hw_buttons_enabled(True)
         self._hw_last = result
-        # A result from before the backend was recorded (or a synthetic one)
-        # falls back to the current selection.
-        backend = result.get("backend") or self._selected_backend()
-        for label, text in (
-            (self.hw_cuda_label, self._format_cuda_status(result["cuda"], backend)),
-            (self.hw_ov_label, self._format_openvino_status(result["openvino"])),
-            (self.hw_model_label, self._format_model_status(result["model"])),
-        ):
-            set_status_feedback(
-                label,
-                text,
-                success=text.startswith("✓"),
-                warning=text.startswith("⚠"),
-                error=text.startswith("✗"),
-                default_role="",
-            )
+        self._show_status(self.hw_model_label, self._format_model_status(result["model"]))
+        self._show_hw_verdicts()
         self._refresh_runtime_status()
         self._refresh_autoconfig_targets(result)
         if self._autoconfig_pending:
             self._autoconfig_pending = False
             self._offer_recommendation(result)
+
+    @staticmethod
+    def _show_status(label: QLabel, text: str) -> None:
+        """Write a probe's line in the style its leading mark stands for; a line
+        without one is a plain fact in normal text."""
+        set_status_feedback(
+            label,
+            text,
+            success=text.startswith("✓"),
+            warning=text.startswith("⚠"),
+            error=text.startswith("✗"),
+            default_role="",
+        )
+
+    def _show_hw_verdicts(self, *_args) -> None:
+        """Judge the last probe by the backend and device entered now: a graphics
+        card this PC never had is no error until something is set to need it.
+        "Checking…" stays while a probe runs, its result comes back here."""
+        if self._hw_last is None or self._hw_busy:
+            return
+        backend = self._selected_backend()
+        cuda, openvino = self._hw_last["cuda"], self._hw_last["openvino"]
+        self._show_status(
+            self.hw_cuda_label,
+            self._format_cuda_status(cuda, backend, self.device_combo.currentText()),
+        )
+        self._show_status(
+            self.hw_ov_label,
+            self._format_openvino_status(openvino, backend, self.ov_device_combo.currentText()),
+        )
+        # How to get there, for whoever wants it — not part of the verdict.
+        self.hw_cuda_label.setToolTip("" if cuda["available"] else _CUDA_SETUP_TIP)
+        self.hw_ov_label.setToolTip("" if openvino["installed"] else _OPENVINO_SETUP_TIP)
 
     def _refresh_runtime_status(self) -> None:
         """Fill the "Running on" line from what is actually loaded.
@@ -5624,10 +5704,7 @@ class SettingsWindow(QDialog):
         """"CPU · int8", plus "(auto)" when the config left the choice to the
         app — that is the case the line exists for: what did auto pick?"""
         if runtime is None:
-            return (
-                "nothing loaded yet — the model loads on the first recording "
-                "(or use “Download / load model” below)"
-            )
+            return "nothing loaded yet — the first recording loads the model"
         device, precision = runtime
         # A CTranslate2 probe that failed hands the choice back to the engine
         # (resolve_runtime returns the config's "auto"/"default" verbatim).
@@ -5639,55 +5716,61 @@ class SettingsWindow(QDialog):
         return text
 
     @staticmethod
-    def _format_cuda_status(info: dict, backend: str = "faster-whisper") -> str:
+    def _format_cuda_status(
+        info: dict, backend: str = "faster-whisper", device: str = "auto"
+    ) -> str:
         """The CUDA line, naming the backend the verdict is about: "the
         faster-whisper backend can use it" under a Parakeet setup read as if
-        the selected engine could not."""
-        if backend == "openvino":
-            who, verb = "the faster-whisper and Parakeet backends", "run"
-        elif backend == "parakeet":
-            who, verb = "the Parakeet backend", "runs"
-        else:
-            who, verb = "the faster-whisper backend", "runs"
+        the selected engine could not. A missing card is an error only for the
+        setup that asks for one."""
+        name = {"openvino": "OpenVINO", "parakeet": "Parakeet"}.get(backend, "faster-whisper")
+        who = f"the {name} backend"
+        if info["error"]:
+            return f"✗ could not check: {info['error']}"
         if info["available"]:
             count = info["count"]
             gpus = f"{count} CUDA GPU{'s' if count != 1 else ''}"
-            aside = " (OpenVINO runs on Intel devices instead)" if backend == "openvino" else ""
-            return f"✓ {gpus} found — {who} can use it{aside}."
-        if info["error"]:
-            return f"✗ could not check: {info['error']}"
-        return (
-            f"✗ no NVIDIA GPU / CUDA runtime found — {who} {verb} on the CPU "
-            "(see Help to enable the GPU)."
-        )
+            use = "does not use it" if backend == "openvino" else "can use it"
+            return f"✓ {gpus} found — {who} {use}."
+        if backend == "openvino":
+            return f"Not found — {who} does not need it."
+        if device == "cuda":
+            return "✗ Not found, but Device is set to cuda — choose auto or cpu."
+        return f"Not found — {who} runs on the CPU."
 
     @staticmethod
-    def _format_openvino_status(info: dict) -> str:
-        if not info["installed"]:
-            detail = f": {info['error']}" if info["error"] else (
-                " — pip install openvino-genai (the portable Windows build includes it)."
-            )
-            return f"✗ openvino-genai is not installed{detail}"
-        if info["devices"]:
-            parts = [
-                f"{d['device']} ({d['name']})" if d["name"] else d["device"]
-                for d in info["devices"]
-            ]
-            return f"✓ installed — devices: {', '.join(parts)}"
+    def _format_openvino_status(
+        info: dict, backend: str = "faster-whisper", device: str = "auto"
+    ) -> str:
+        """The OpenVINO line; what is missing is an error only while the
+        OpenVINO backend is the one selected."""
+        needed = backend == "openvino"
         if info["error"]:
-            return f"⚠ installed, but the device probe failed: {info['error']}"
-        return "⚠ installed, but no devices were reported — check the Intel driver."
+            return f"✗ could not check: {info['error']}"
+        if not info["installed"]:
+            if needed:
+                return "✗ Not installed — this backend needs openvino-genai."
+            return "Not installed — only the OpenVINO backend needs it."
+        if not info["devices"]:
+            return ("✗ " if needed else "") + (
+                "Installed, but it reports no device — check the Intel driver."
+            )
+        listed = ", ".join(
+            f"{d['device']} ({d['name']})" if d["name"] else d["device"] for d in info["devices"]
+        )
+        # OpenVINO numbers several of a kind: GPU.0, GPU.1.
+        kinds = {str(d["device"]).split(".")[0].lower() for d in info["devices"]}
+        if needed and device != "auto" and device.lower() not in kinds:
+            return f"✗ No {device.upper()} found — devices: {listed}"
+        return f"✓ Devices: {listed}"
 
     @staticmethod
     def _format_model_status(info: dict) -> str:
         if info["error"]:
             return f"⚠ {info['error']}"
         if info["cached"]:
-            return f"✓ '{info['target']}' is downloaded — it loads straight from disk."
-        return (
-            f"'{info['target']}' is not downloaded yet — use “Download / load "
-            "model” below, or it is fetched automatically on first use."
-        )
+            return f"✓ '{info['target']}' is downloaded."
+        return f"'{info['target']}' is not downloaded yet — download it below."
 
     # ------------------------------------------------ engine auto-configure
 
@@ -5830,13 +5913,14 @@ class SettingsWindow(QDialog):
 
     def _refresh_autoconfig_targets(self, status: dict) -> None:
         """Grey out the targets the probe `status` found no device for, each
-        with its reason as the item's tooltip and on the line below. CPU and
-        Auto are always available. A greyed-out target stays selected if it
-        was: switching it to another device class is the user's call, and
-        Auto-configure then says why it cannot recommend."""
+        with its reason as the item's tooltip; the line below names them and
+        carries the reasons in its tooltip. CPU and Auto are always available.
+        A greyed-out target stays selected if it was: switching it to another
+        device class is the user's call, and Auto-configure then says why it
+        cannot recommend."""
         hardware = hardware_from_status(status)
         model = self.autoconfig_target_combo.model()
-        lines = []
+        missing, reasons = [], []
         for value in TARGETS:
             row = self.autoconfig_target_combo.findData(value)
             reason = unavailable_reason(hardware, value)
@@ -5846,11 +5930,14 @@ class SettingsWindow(QDialog):
             )
             if reason:
                 label = self.autoconfig_target_combo.itemText(row)
-                lines.append(f"{label} is not available: {reason}")
-        text = "\n".join(lines)
-        self.autoconfig_target_hint.setText(text)
-        self._hw_form.setRowVisible(self.autoconfig_target_hint, bool(text))
-        self.autoconfig_target_combo.setAccessibleDescription(text)
+                missing.append(label)
+                reasons.append(f"{label} is not available: {reason}")
+        self.autoconfig_target_hint.setText(
+            f"Not available on this PC: {', '.join(missing)}." if missing else ""
+        )
+        self.autoconfig_target_hint.setToolTip("\n".join(reasons))
+        self._hw_form.setRowVisible(self.autoconfig_target_hint, bool(missing))
+        self.autoconfig_target_combo.setAccessibleDescription("\n".join(reasons))
 
     def _clear_autoconfig_status(self, *_args) -> None:
         self._set_autoconfig_status("")
@@ -8119,18 +8206,21 @@ class SettingsWindow(QDialog):
         openvino = backend == "openvino"
         parakeet = backend == "parakeet"
         swapped_out = self._reload_model_combo(backend)
-        form = self._engine_form
+        form, advanced = self._engine_form, self._engine_advanced_form
+        # Each backend's own model list, in the same place. Hidden, the Whisper
+        # model keeps its value for the way back.
+        form.setRowVisible(self.model_combo, not parakeet)
+        form.setRowVisible(self.pk_model_combo, parakeet)
         # Parakeet shares the CUDA/CPU device choice with faster-whisper; the
         # remaining Whisper decode options apply to faster-whisper only.
-        form.setRowVisible(self.device_combo, fw or parakeet)
-        form.setRowVisible(self.compute_combo, fw)
-        form.setRowVisible(self.beam_spin, fw)
-        form.setRowVisible(self.cpu_threads_spin, fw)
-        form.setRowVisible(self.chk_vad, fw)  # VAD is faster-whisper only
-        form.setRowVisible(self.ov_device_combo, openvino)
-        form.setRowVisible(self.ov_precision_combo, openvino)
-        form.setRowVisible(self.pk_model_combo, parakeet)
-        form.setRowVisible(self.pk_quant_combo, parakeet)
+        advanced.setRowVisible(self.device_combo, fw or parakeet)
+        advanced.setRowVisible(self.compute_combo, fw)
+        advanced.setRowVisible(self.beam_spin, fw)
+        advanced.setRowVisible(self.cpu_threads_spin, fw)
+        advanced.setRowVisible(self.chk_vad, fw)  # VAD is faster-whisper only
+        advanced.setRowVisible(self.ov_device_combo, openvino)
+        advanced.setRowVisible(self.ov_precision_combo, openvino)
+        advanced.setRowVisible(self.pk_quant_combo, parakeet)
         # Parakeet runs its own models (the "Parakeet model" row), which either
         # auto-detect the language or know only one, and takes no prompt —
         # none of these are sent to it. Grey them out instead of leaving
@@ -8141,11 +8231,35 @@ class SettingsWindow(QDialog):
         self.initial_prompt_edit.setEnabled(not parakeet)
         self.initial_prompt_window_hint.setEnabled(not parakeet)
         self._speech_hint.setText(self._speech_hint_text(backend, swapped_out))
+        self._refresh_advanced_summary()
+        self._show_hw_verdicts()
         # Live typing (General page) needs faster-whisper's segment timestamps,
         # so the option is greyed out for the other backends — the hint under
         # it says so. The stored value is kept either way.
         self.chk_live_typing.setEnabled(fw)
         self._update_live_typing_hint()
+
+    def _refresh_advanced_summary(self, *_args) -> None:
+        """Name the values of the folded "Advanced" rows, those the selected
+        backend uses; CPU threads and the VAD filter only off their default."""
+        backend = self._selected_backend()
+        precision = {
+            "openvino": self.ov_precision_combo, "parakeet": self.pk_quant_combo,
+        }.get(backend, self.compute_combo)
+        device = self.ov_device_combo if backend == "openvino" else self.device_combo
+        # The dropdowns note their choices: "int8 (recommended — …)".
+        parts = [
+            f"Device {device.currentText()}",
+            f"precision {precision.currentText().split(' ')[0]}",
+        ]
+        if backend == "faster-whisper":
+            parts.append(f"beam {self.beam_spin.value()}")
+            threads = self.cpu_threads_spin.value()
+            if threads:
+                parts.append(f"{threads} CPU thread{'' if threads == 1 else 's'}")
+            if not self.chk_vad.isChecked():
+                parts.append("no VAD")
+        self.engine_advanced.set_summary(" · ".join(parts))
 
     def _selected_model(self) -> str:
         label = self.model_combo.currentText()
@@ -8163,16 +8277,10 @@ class SettingsWindow(QDialog):
         replaced selection unexplained — that would just look broken."""
         if backend == "parakeet":
             return (
-                "The Parakeet backend ignores both: it runs its own models (see "
-                "“Parakeet model” below), which handle the language themselves. "
-                "Choose a different backend above to use them again — your "
-                "selections are kept."
+                "Parakeet handles the language itself; your Whisper model and language are kept."
             )
         if backend == "openvino":
-            listed = (
-                "Only models with a pre-converted OpenVINO version are listed; "
-                "the rest need Backend = faster-whisper."
-            )
+            listed = "Only models with an OpenVINO version are listed."
             if swapped_out is None:
                 return listed
             return (
@@ -8181,9 +8289,8 @@ class SettingsWindow(QDialog):
                 "choice comes back when you leave this backend."
             )
         return (
-            "Downloaded automatically on first use into the model folder below. "
-            "Pick a preset, or choose “Custom model id…” to use any CTranslate2 "
-            "model from Hugging Face."
+            "Downloaded on first use. “Custom model id…” takes any CTranslate2 model "
+            "from Hugging Face."
         )
 
     @staticmethod

@@ -45,6 +45,7 @@ from .choices import (
 )
 from .config import DEFAULTS, clamp_setting
 from .engine_fallback import ENGINE_KEYS, describe_transcriber
+from .mic_test_widget import StatusLabel
 from .qtutil import elastic_combo, elastic_label
 from .widgets import InfoButton
 
@@ -177,8 +178,8 @@ class EngineFallbackCard:
         self.note = self._hint("")
         form.addRow("", self.note)
         form.setRowVisible(self.note, False)
-        self.status = self._hint("")
-        form.addRow("", self.status)
+        self.status = StatusLabel()
+        self.status.add_to_form(form)
 
         self._show_engine()
         self.backend_combo.currentIndexChanged.connect(self._on_backend_changed)
@@ -339,6 +340,9 @@ class EngineFallbackCard:
             self.status.setText("Press Apply or Save to switch the check " + (
                 "on." if self.enabled_box.isChecked() else "off."
             ))
+            return
+        if not self.enabled_box.isChecked():
+            self.status.setText("")  # the box itself says that it is off
             return
         try:
             text = fallback.status_text()

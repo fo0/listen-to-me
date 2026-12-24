@@ -207,6 +207,7 @@ def elastic_label(*labels, min_chars: int = 24) -> None:
         )
         label.setSizePolicy(policy)
         label.setMinimumWidth(min_chars * label.fontMetrics().averageCharWidth())
+        label.setProperty("_formHeightCap", True)
         label.installEventFilter(_form_height_cap())
 
 
@@ -227,10 +228,14 @@ def _form_height_cap():
     have changed. Other layouts already do height-for-width, and a cap would
     only re-centre the label in its row there, so they are left alone.
 
-    A new text is announced by nothing but the `Paint` that shows it, and
-    measuring on every one of them never ends: a label with selectable text
+    A new text reaches the label itself with nothing but the `Paint` that shows
+    it. A label scrolled out of view gets none, and its old cap cut the text off
+    until it was scrolled to — so the row's parent is watched as well: it gets a
+    `LayoutRequest` for every changed size hint in it.
+
+    Measuring on every one of these never ends: a label with selectable text
     answers `heightForWidth()` with another update, so an open page kept a
-    whole core busy repainting itself. A `Paint` therefore measures only when
+    whole core busy repainting itself. Both therefore measure only when
     something the height depends on differs from the last one that did, and
     once after each of the other events: they come here before the label has
     dealt with them, so a selectable one still answers for its old font then.
@@ -238,7 +243,7 @@ def _form_height_cap():
     global _FORM_HEIGHT_CAP
     if _FORM_HEIGHT_CAP is None:
         from PySide6.QtCore import QEvent, QObject
-        from PySide6.QtWidgets import QFormLayout
+        from PySide6.QtWidgets import QFormLayout, QLabel
 
         watched = (
             QEvent.Type.Resize,
@@ -256,21 +261,32 @@ def _form_height_cap():
             ))
 
         class _Cap(QObject):
-            def eventFilter(self, label, event):  # noqa: N802 (Qt naming)
-                if event.type() in watched:
-                    parent = label.parentWidget()
-                    form = parent.layout() if parent is not None else None
-                    if isinstance(form, QFormLayout) and form.indexOf(label) >= 0:
-                        paint = event.type() == QEvent.Type.Paint
-                        if paint and label.property("_capBasis") == basis(label):
-                            return False
-                        need = label.heightForWidth(label.width())
-                        if need > 0:
-                            need = max(need, label.minimumHeight())
-                            if label.maximumHeight() != need:
-                                label.setMaximumHeight(need)
-                        label.setProperty("_capBasis", basis(label) if paint else None)
+            def eventFilter(self, obj, event):  # noqa: N802 (Qt naming)
+                if event.type() == QEvent.Type.LayoutRequest:
+                    direct = Qt.FindChildOption.FindDirectChildrenOnly
+                    for label in obj.findChildren(QLabel, options=direct):
+                        if label.property("_formHeightCap") and not label.isHidden():
+                            self._measure(label, if_changed=True)
+                elif obj.property("_formHeightCap") and event.type() in watched:
+                    self._measure(obj, if_changed=event.type() == QEvent.Type.Paint)
                 return False
+
+            def _measure(self, label, *, if_changed: bool) -> None:
+                parent = label.parentWidget()
+                form = parent.layout() if parent is not None else None
+                if not isinstance(form, QFormLayout) or form.indexOf(label) < 0:
+                    return
+                if not parent.property("_formHeightWatch"):
+                    parent.setProperty("_formHeightWatch", True)
+                    parent.installEventFilter(self)
+                if if_changed and label.property("_capBasis") == basis(label):
+                    return
+                need = label.heightForWidth(label.width())
+                if need > 0:
+                    need = max(need, label.minimumHeight())
+                    if label.maximumHeight() != need:
+                        label.setMaximumHeight(need)
+                label.setProperty("_capBasis", basis(label) if if_changed else None)
 
         _FORM_HEIGHT_CAP = _Cap()
     return _FORM_HEIGHT_CAP

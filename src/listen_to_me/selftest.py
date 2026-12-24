@@ -22221,14 +22221,15 @@ def _settings_engine_offers_the_parakeet_model_and_cpu_threads():
         clean = window._collect() == window._saved_snapshot
         assert clean, "a freshly opened window reported unsaved changes"
 
-        form = window._engine_form
+        form, advanced = window._engine_form, window._engine_advanced_form
         for index, (backend, _label) in enumerate(BACKENDS):
             window.backend_combo.setCurrentIndex(index)
             parakeet, fw = backend == "parakeet", backend == "faster-whisper"
             assert form.isRowVisible(combo) is parakeet, backend
-            assert form.isRowVisible(window.pk_quant_combo) is parakeet, backend
-            assert form.isRowVisible(spin) is fw, backend
-            assert form.isRowVisible(window.beam_spin) is fw, backend
+            assert form.isRowVisible(window.model_combo) is not parakeet, backend
+            assert advanced.isRowVisible(window.pk_quant_combo) is parakeet, backend
+            assert advanced.isRowVisible(spin) is fw, backend
+            assert advanced.isRowVisible(window.beam_spin) is fw, backend
         window.backend_combo.setCurrentIndex(0)  # the saved backend again
 
         # Edited values are collected, for Save and for the diagnostics alike,
@@ -22284,6 +22285,202 @@ def _settings_engine_offers_the_parakeet_model_and_cpu_threads():
         clamped = SettingsWindow(stub)
         assert clamped.cpu_threads_spin.value() == 0
         clamped.force_close()
+
+
+def _settings_engine_folds_its_expert_options():
+    """Settings → Engine keeps what most people never touch in two folded
+    sections (#541): "Advanced" names the values of the selected backend — and
+    only those — as they change, "Phrases" its status, a rejected line first.
+    "Find a setting" reaches into them, and what is saved does not depend on
+    whether they are open."""
+    from listen_to_me.choices import BACKENDS
+    from listen_to_me.collapsible import shown_when_open
+    from listen_to_me.settings_search import SEPARATOR
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            window._status_probed = True  # no hardware probe on opening Engine
+            window.show()
+            window._show_page("Engine")
+            page = window.stack.widget(window._engine_index)
+            section, phrases = window.engine_advanced, window.filler_section
+            assert not section.is_expanded() and not phrases.is_expanded()
+
+            fw = {window.device_combo, window.compute_combo, window.beam_spin,
+                  window.cpu_threads_spin, window.chk_vad}
+            openvino = {window.ov_device_combo, window.ov_precision_combo}
+            parakeet = {window.device_combo, window.pk_quant_combo}
+            expected = {
+                "faster-whisper": (fw, "Device auto · precision auto · beam 5"),
+                "openvino": (openvino, "Device auto · precision int8"),
+                "parakeet": (parakeet, "Device auto · precision int8"),
+            }
+            for index, (backend, _label) in enumerate(BACKENDS):
+                window.backend_combo.setCurrentIndex(index)
+                rows, summary = expected[backend]
+                assert section._summary == summary, (backend, section._summary)
+                folded = window._collect()
+                for on in (False, True):
+                    section.set_expanded(on)
+                    phrases.set_expanded(on)
+                    for widget in fw | openvino | parakeet:
+                        assert shown_when_open(widget, page) is (widget in rows), (backend, widget)
+                        assert widget.isVisible() is (on and widget in rows), (backend, widget)
+                assert window._collect() == folded, "opening a section changed a value"
+                section.set_expanded(False)
+                phrases.set_expanded(False)
+            window.backend_combo.setCurrentIndex(0)
+
+            window.device_combo.setCurrentText("cpu")
+            window.compute_combo.setCurrentText("int8")
+            window.beam_spin.setValue(1)
+            window.cpu_threads_spin.setValue(3)
+            window.chk_vad.setChecked(False)
+            assert section._summary == (
+                "Device cpu · precision int8 · beam 1 · 3 CPU threads · no VAD"
+            ), section._summary
+            values = window._collect()
+            assert (values["beam_size"], values["cpu_threads"], values["vad_filter"]) == (1, 3, False)
+
+            # Found while folded; going there opens the section around it.
+            search = window.settings_search
+            search.refresh()
+            title, target = search._index[f"Beam size{SEPARATOR}Engine"]
+            window._go_to_setting(title, target)
+            assert section.is_expanded() and target is window.beam_spin
+            assert window.focusWidget() is target, window.focusWidget()
+
+            assert phrases._summary == window.filler_status.text().rstrip(".")
+            window.filler_edit.setPlainText("Vielen Dank\n...")
+            assert phrases._summary.startswith("⚠ 1 line ignored"), phrases._summary
+            assert "1 phrase active" in phrases._summary, phrases._summary
+            window.chk_filler.setChecked(False)
+            assert "active" not in phrases._summary, "a switched-off filter promises phrases"
+        finally:
+            _delete_now(app, window)
+
+
+def _settings_hardware_lines_judge_the_entered_setup():
+    """No red line on a PC that never had an NVIDIA card or OpenVINO (#541):
+    what is missing is an error only once the backend or device entered needs
+    it — which is judged again on every change, without a new probe — or when
+    the check itself failed."""
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            cuda, openvino = window.hw_cuda_label, window.hw_ov_label
+
+            def probed(**changes) -> None:
+                window._on_hw_done(window._hw_gen, {
+                    "cuda": {"available": False, "count": 0, "error": None},
+                    "openvino": {"installed": False, "devices": [], "error": None},
+                    "model": {"target": "small", "cached": False, "error": None},
+                    **changes,
+                })
+
+            def roles() -> tuple:
+                return tuple(label.property("role") or "" for label in (cuda, openvino))
+
+            probed()
+            assert roles() == ("", ""), roles()
+            assert "CUDA 12" in cuda.toolTip() and "pip install" in openvino.toolTip()
+            window.device_combo.setCurrentText("cuda")
+            assert roles() == ("error", ""), roles()
+            window.backend_combo.setCurrentIndex(1)  # OpenVINO: no use for CUDA
+            assert roles() == ("", "error"), roles()
+            window.backend_combo.setCurrentIndex(2)  # Parakeet shares the device
+            assert roles() == ("error", ""), roles()
+            window.device_combo.setCurrentText("auto")
+            window.backend_combo.setCurrentIndex(0)
+            assert roles() == ("", ""), roles()
+
+            npu = {"installed": True, "devices": [{"device": "NPU", "name": "AI Boost"}], "error": None}
+            probed(openvino=npu)
+            assert roles() == ("", "success") and not openvino.toolTip(), roles()
+            window.backend_combo.setCurrentIndex(1)
+            window.ov_device_combo.setCurrentText("gpu")
+            assert roles()[1] == "error" and "No GPU" in openvino.text(), openvino.text()
+            window.ov_device_combo.setCurrentText("npu")
+            assert roles()[1] == "success", openvino.text()
+            probed(openvino=dict(npu, devices=[]))
+            assert roles()[1] == "error"
+            window.backend_combo.setCurrentIndex(0)
+            assert roles()[1] == "", openvino.text()
+
+            failed = {"available": False, "count": 0, "error": "driver broken"}
+            probed(cuda=failed, openvino={"installed": False, "devices": [], "error": "bad DLL"})
+            assert roles() == ("error", "error"), roles()
+            assert "driver broken" in cuda.text() and "bad DLL" in openvino.text()
+        finally:
+            _delete_now(app, window)
+
+
+def _settings_engine_status_lines_are_never_cut_off():
+    """A probe's text shows completely as soon as it arrives, also while its
+    line is scrolled out of view (#541): the height it may take was measured
+    only when it was painted, so the row kept the height of "Checking…" and cut
+    every longer verdict after its first line. No row keeps room for nothing
+    either: the fallback card ends below its check box while it is off."""
+    from PySide6.QtWidgets import QScrollArea
+
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    reason = "the driver answered with an error nobody has a short name for " * 4
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            window._status_probed = True  # no hardware probe on opening Engine
+            window.show()
+            window._show_page("Engine")
+            scroll = window.stack.widget(window._engine_index).findChild(QScrollArea)
+            labels = {
+                name: getattr(window, name)
+                for name in ("hw_cuda_label", "hw_ov_label", "hw_model_label", "autoconfig_status")
+            }
+
+            def settle() -> None:
+                for _ in range(10):
+                    app.processEvents()
+
+            for width in (window.width(), window.minimumWidth()):
+                window.resize(width, window.minimumHeight())
+                for text in ("short", reason):
+                    window._set_autoconfig_status(text)
+                    window._on_hw_done(window._hw_gen, {
+                        "cuda": {"available": False, "count": 0, "error": text},
+                        "openvino": {"installed": False, "devices": [], "error": text},
+                        "model": {"target": "small", "cached": False, "error": text},
+                    })
+                    settle()
+                    assert scroll.verticalScrollBar().value() == 0
+                    for name, label in labels.items():
+                        need = label.heightForWidth(label.width())
+                        if name == "hw_cuda_label":  # beside a button, which may be taller
+                            assert label.height() >= need, (width, name, label.height(), need)
+                        else:
+                            assert label.height() == need, (width, name, label.height(), need)
+            assert not window.hw_model_label.visibleRegion().boundingRect().height(), (
+                "the check lost its point: the line is on screen"
+            )
+
+            card = window.fallback_card
+            assert not card.enabled_box.isChecked()
+            assert not card._form.isRowVisible(card.status), "an empty status keeps its row"
+            card.enabled_box.setChecked(True)
+            assert card._form.isRowVisible(card.status) is bool(card.status.text())
+        finally:
+            _delete_now(app, window)
 
 
 def _settings_prompt_window_hint():
@@ -22578,10 +22775,10 @@ def _settings_engine_auto_configures_for_this_pc():
                 assert reason and target.itemData(row, Qt.ItemDataRole.ToolTipRole) == reason
             hint = window.autoconfig_target_hint.text()
             assert window._hw_form.isRowVisible(window.autoconfig_target_hint), hint
-            assert hint == (
-                f"GPU is not available: {reasons['gpu']}\nNPU is not available: {reasons['npu']}"
-            ), hint
-            assert target.accessibleDescription() == hint
+            assert hint == "Not available on this PC: GPU, NPU.", hint
+            why = f"GPU is not available: {reasons['gpu']}\nNPU is not available: {reasons['npu']}"
+            assert window.autoconfig_target_hint.toolTip() == why
+            assert target.accessibleDescription() == why
 
             # A target alone changes nothing; one without a device asks
             # nothing, says why and fills in nothing.
@@ -23019,10 +23216,14 @@ def _settings_audio_tests_the_microphone_through_the_widget():
             window.show()
             window._show_page("Engine")
             window.tx_test_button.setFocus()
+            assert not window.diag_cancel_button.isVisible(), "a Cancel with nothing to stop"
             window._begin_diag("tx")
+            assert window.diag_cancel_button.isVisible()
             assert window.focusWidget() is window.diag_cancel_button, window.focusWidget()
             window._set_diag_busy(False)
             assert window.focusWidget() is window.tx_test_button, window.focusWidget()
+            assert not window.diag_cancel_button.isVisible()
+            assert not window.diag_cancel_button.isEnabled()
             # A Cancel hands it back too, and the cool-down that then disables
             # the start button returns it once the button is enabled again.
             engine = window._diag
@@ -26191,22 +26392,26 @@ def _gui_construction():
         # Status-card formatters: every probe shape renders a clear verdict.
         fmt_cuda = window._format_cuda_status
         assert fmt_cuda({"available": True, "count": 1, "error": None}).startswith("✓")
-        assert fmt_cuda({"available": False, "count": 0, "error": None}).startswith("✗")
+        no_gpu = {"available": False, "count": 0, "error": None}
+        assert fmt_cuda(no_gpu).startswith("Not found")  # a fact, not a failure
+        assert fmt_cuda(no_gpu, "faster-whisper", "cuda").startswith("✗")
         assert fmt_cuda({"available": False, "count": 0, "error": "no ctranslate2"}).startswith("✗")
         # The verdict names the backend it is about — "faster-whisper can use
         # it" under a Parakeet setup read as if the selected engine could not.
         gpu = {"available": True, "count": 1, "error": None}
         assert "the faster-whisper backend" in fmt_cuda(gpu)
         assert "the Parakeet backend" in fmt_cuda(gpu, "parakeet")
-        assert "Parakeet" in fmt_cuda({"available": False, "count": 0, "error": None}, "parakeet")
+        assert "Parakeet" in fmt_cuda(no_gpu, "parakeet")
         assert "OpenVINO" in fmt_cuda(gpu, "openvino")
         fmt_ov = window._format_openvino_status
-        assert fmt_ov({"installed": False, "devices": [], "error": None}).startswith("✗")
+        no_openvino = {"installed": False, "devices": [], "error": None}
+        assert fmt_ov(no_openvino).startswith("Not installed")
+        assert fmt_ov(no_openvino, "openvino").startswith("✗")
         ov_ok = fmt_ov(
             {"installed": True, "devices": [{"device": "GPU", "name": "Intel Arc"}], "error": None}
         )
         assert ov_ok.startswith("✓") and "Intel Arc" in ov_ok
-        assert fmt_ov({"installed": True, "devices": [], "error": "boom"}).startswith("⚠")
+        assert fmt_ov({"installed": True, "devices": [], "error": "boom"}).startswith("✗")
         fmt_model = window._format_model_status
         assert fmt_model({"target": "small", "cached": True, "error": None}).startswith("✓")
         assert "not downloaded" in fmt_model({"target": "small", "cached": False, "error": None})
@@ -26219,12 +26424,11 @@ def _gui_construction():
             "cuda": {"available": False, "count": 0, "error": None},
             "openvino": {"installed": False, "devices": [], "error": None},
             "model": {"target": "small", "cached": False, "error": None},
-            "backend": "faster-whisper",
         }
         window._on_hw_done(1, probe)  # stale → dropped
         assert window.hw_cuda_label.text() == "Not checked yet."
         window._on_hw_done(2, probe)
-        assert window.hw_cuda_label.text().startswith("✗") and not window._hw_busy
+        assert window.hw_cuda_label.text().startswith("Not found") and not window._hw_busy
 
         # Neither status-card button has a Cancel to take the focus while the
         # probe runs, so the one pressed gets it back when the result lands —
@@ -31042,6 +31246,15 @@ _LIGHT_CHECKS = [
     ("settings window edits the new options", _settings_window_edits_the_new_options),
     ("settings engine offers the Parakeet model and CPU threads",
      _settings_engine_offers_the_parakeet_model_and_cpu_threads),
+    ("settings engine folds its expert options", _settings_engine_folds_its_expert_options),
+    (
+        "settings hardware lines judge the entered setup",
+        _settings_hardware_lines_judge_the_entered_setup,
+    ),
+    (
+        "settings engine status lines are never cut off",
+        _settings_engine_status_lines_are_never_cut_off,
+    ),
     ("settings names a prompt beyond the window", _settings_prompt_window_hint),
     ("settings engine auto-configures for this PC",
      _settings_engine_auto_configures_for_this_pc),

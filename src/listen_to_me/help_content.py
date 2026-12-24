@@ -99,8 +99,8 @@ that destination directly.</li>
         "title": "Pick the best engine for this PC (Auto-configure)",
         "body": """
 <p>Not sure which backend, model or device to choose? <b>Settings → Engine →
-Auto-configure for this PC</b> (in the <b>Detected hardware &amp; model
-status</b> box) picks the most accurate setup that still runs well on your
+Auto-configure for this PC</b> (in the <b>Detected hardware</b>
+box) picks the most accurate setup that still runs well on your
 computer, for the <b>spoken language</b> selected on that page.</p>
 <ul>
 <li>It prefers an NVIDIA graphics card, then the fast <a href="#parakeet">Parakeet</a>
@@ -119,8 +119,8 @@ fast CPU &mdash; German keeps its fine-tunes); <b>Speed</b> chooses a lighter
 Whisper model on the CPU.</li>
 <li>With <a href="#live-typing">live typing</a> ticked, Auto-configure stays on
 faster-whisper, the only engine that can type while you speak.</li>
-<li>A GPU or NPU that no installed engine can use is greyed out with the reason
-below the list.</li>
+<li>A GPU or NPU that no installed engine can use is greyed out, with the
+reason in its tooltip.</li>
 <li><b>Use these settings</b> only fills in the fields: nothing is saved until
 you press <b>Apply</b> or <b>Save</b>, and your spoken language is never changed.</li>
 </ul>
@@ -171,8 +171,8 @@ missing, so transcription keeps working &mdash; you will see a one-time notice
 that it switched to CPU for the session. The steps below are only needed if you
 want to make CPU the permanent choice, or to run on the GPU on purpose.</p>
 
-<p><b>Quick fix &mdash; works on any PC.</b> Open <b>Settings → Engine → Device</b>
-and set it to <b>CPU</b>. No CUDA required. It is a bit slower but reliable; for
+<p><b>Quick fix &mdash; works on any PC.</b> Open <b>Settings → Engine →
+Advanced → Device</b> and set it to <b>CPU</b>. No CUDA required. It is a bit slower but reliable; for
 the small models the difference is minor.</p>
 
 <p><b>The recording that failed is not lost.</b> While the history is on, its
@@ -261,7 +261,7 @@ fine-tune &mdash; higher accuracy across all 25 languages, about half as fast as
 <code>fp32</code>).</li>
 <li><b>Automatic language detection:</b> the Whisper model preset, language
 dropdown, initial prompt, beam size, VAD filter, and <a href="#live-typing">live
-typing</a> do not apply to Parakeet and are greyed out while it is selected.</li>
+typing</a> do not apply to Parakeet and are hidden or greyed out while it is selected.</li>
 <li><b>Hardware:</b> runs on NVIDIA GPUs (CUDA) or any CPU via ONNX Runtime;
 <code>int8</code> is recommended on CPU, <code>fp32</code> on GPU. The portable
 Windows build ships it already; from source install
@@ -284,7 +284,7 @@ load model</b> to fetch the selected model before your first dictation. Progress
 is shown inline (with a <b>Cancel</b> button) and mirrored on the floating icon
 and tray tooltip.</li>
 <li><b>Model storage folder:</b> view or change the location under
-<b>Settings → Engine → Model download folder</b> (a full path, or
+<b>Settings → Engine → Model folder</b> (a full path, or
 <code>~/…</code> for one in your home folder). When left empty, {APP_NAME}
 uses the standard Hugging Face cache (honouring <code>HF_HOME</code> and
 <code>HF_HUB_CACHE</code> if set in your environment).</li>
@@ -414,8 +414,8 @@ closing phrases (&ldquo;Thank you.&rdquo;, &ldquo;Vielen Dank.&rdquo;, subtitle
 credits) when given silence. {APP_NAME} checks the recording&rsquo;s audio level
 first &mdash; a listed phrase is dropped <b>only</b> when the take itself was
 silent or too quiet. Real speech is never filtered, so a dictated &ldquo;Thank
-you.&rdquo; always lands at the cursor. Edit the phrase list or toggle the
-filter under <b>Settings → Engine → Silent takes</b>.</li>
+you.&rdquo; always lands at the cursor. Toggle the filter or edit its
+<b>Phrases</b> under <b>Settings → Engine → Silent takes</b>.</li>
 </ul>
 """,
     },

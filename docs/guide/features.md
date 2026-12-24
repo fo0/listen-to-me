@@ -334,7 +334,7 @@ Everything Listen To Me does, in detail. The short version is in the
   live level bar), download the model ahead of time and run a 5-second
   end-to-end transcription test, all from the settings window before the first
   real dictation. Every running test or download has a **Cancel** button, and
-  a **status card** shows what was actually detected: NVIDIA GPU (CUDA) found?
+  the Engine page shows what was actually detected: NVIDIA GPU (CUDA) found?
   OpenVINO installed and which Intel devices (GPU/NPU/CPU)? Selected model
   already downloaded?
 - **Choose your spoken language** for better accuracy, or let Whisper
