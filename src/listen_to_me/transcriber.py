@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import logging
 import os
+import sys
 import threading
 
 from . import netutil
@@ -197,6 +198,20 @@ def _download_watcher(model_name: str, model_dir, progress):
     return DownloadWatcher(folder, total, progress, label=f"Downloading {model_name}")
 
 
+def _trim_heap() -> None:
+    """Have glibc hand freed memory back to the system. It keeps the arenas of
+    a freed model: every load and unload of a Parakeet one left about 650 MB
+    more in the process (BACKLOG 99)."""
+    if sys.platform != "linux":
+        return
+    try:
+        import ctypes
+
+        ctypes.CDLL(None).malloc_trim(0)
+    except (AttributeError, OSError):  # another libc, such as musl
+        log.debug("malloc_trim is not available", exc_info=True)
+
+
 def unload_model(backend, logger, model_attr: str, *cleared: str) -> str:
     """The `unload()` of every backend: drop `backend`'s loaded model (its
     `model_attr`, then each of `cleared`, set to None) so its memory goes back
@@ -224,6 +239,7 @@ def unload_model(backend, logger, model_attr: str, *cleared: str) -> str:
     # The native model is freed when its last reference goes; a cycle
     # would otherwise keep gigabytes alive until some later collection.
     gc.collect()
+    _trim_heap()
     logger.info("transcription model unloaded on request")
     return "unloaded"
 

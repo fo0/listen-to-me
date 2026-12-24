@@ -12417,6 +12417,7 @@ def _transcriber_cpu_fallback():
 def _model_unload() -> None:
     """unload() drops the model on every backend, never waits on a busy one,
     and leaves the transcriber reporting itself as not loaded."""
+    from . import transcriber
     from .config import DEFAULTS
     from .transcriber import Transcriber
     from .transcriber_openvino import OpenVinoTranscriber
@@ -12441,6 +12442,13 @@ def _model_unload() -> None:
         assert getattr(t, attr) is None and not t.loaded, cls
         assert t.runtime is None, cls
         assert not t._lock.locked() and not t._use_lock.locked(), cls
+    trimmed, real_trim = [], transcriber._trim_heap
+    transcriber._trim_heap = lambda: trimmed.append(1)
+    try:
+        t._model = object()
+        assert t.unload() == "unloaded" and trimmed, "glibc keeps the memory (BACKLOG 99)"
+    finally:
+        transcriber._trim_heap = real_trim
 
 
 def _model_unload_covers_settings_diagnostics() -> None:
