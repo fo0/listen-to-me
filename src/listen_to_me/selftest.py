@@ -4879,9 +4879,11 @@ def _pluggable_sounddevice(*plugged):
         assert all(stream.closed for stream in fake.streams), "re-scan under an open stream"
         fake._initialized -= 1
 
-    def query_devices():
+    def query_devices(device=None, kind=None):
         if not fake._initialized:
             raise PortAudioError("PortAudio not initialized")
+        if kind and not fake.listed:
+            raise PortAudioError("Error querying device -1")
         return [
             {"name": name.partition("#")[0], "hostapi": int(name.endswith("#jack")),
              "max_input_channels": 2, "max_output_channels": 0, "default_samplerate": 48000.0}
@@ -4892,6 +4894,8 @@ def _pluggable_sounddevice(*plugged):
         def __init__(self, device=None, **_kwargs):
             place, listed = device, fake.plugged if fake.positional else fake.listed
             if device is None:
+                if not fake.plugged:
+                    raise PortAudioError("Error querying device -1")
                 place = fake.default_input if fake.positional else default_input()
                 listed = fake.plugged
             name = listed[place] if place < len(listed) else None
@@ -5184,7 +5188,7 @@ def _unplugged_microphone_is_noticed_by_the_take():
         fake.plugged.clear()
         stream, notes = app.take()
         assert stream is None and len(notes) == 1, notes
-        assert "Could not start recording" in notes[0], notes
+        assert "no microphone was found" in notes[0] and "Settings → Audio" in notes[0], notes
 
 
 def _take_makes_room_for_a_rescan():

@@ -2147,7 +2147,13 @@ class App:
                     self._start_recording(source, rescanned=True)
                     return
             log.exception("could not start recording")
-            self.notify(f"Could not start recording: {exc}", force=True)
+            if "querying device -1" in str(exc):  # PortAudio's "no default input"
+                reason = (
+                    "no microphone was found. Connect one, or pick it in Settings → Audio."
+                )
+            else:
+                reason = str(exc)
+            self.notify(f"Could not start recording: {reason}", force=True)
             return
         if device_note is not None:
             if not system:
