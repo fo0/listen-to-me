@@ -26,6 +26,7 @@ from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -50,9 +51,16 @@ from .choices import (
 from .config import DEFAULTS, inserts_system_audio
 from .engine_fallback import running_config
 from .glyphs import glyph_icon
-from .history import entry_timestamp, friendly_time, preview_text
+from .history import entry_timestamp, friendly_time, next_midnight, preview_text
 from .keymap import pretty_keys
-from .qtutil import copy_with_feedback, elastic_label, tab_after
+from .qtutil import (
+    COPY_OUTCOMES,
+    copy_with_feedback,
+    elastic_label,
+    quiet_button,
+    tab_after,
+    width_for,
+)
 from .transcriber import _GPU_ONLY_COMPUTE
 
 # From the tray, like the floating icon does: the take clock is rendered on
@@ -977,10 +985,7 @@ class HomePage(QWidget):
         if not self.isVisible():
             return
         now = time.time()
-        day = time.localtime(now)
-        # mktime finds the real length of a day with a clock change in it.
-        midnight = time.mktime((day.tm_year, day.tm_mon, day.tm_mday + 1, 0, 0, 0, 0, 0, -1))
-        self._midnight_timer.start(int(max(0.0, midnight - now) * 1000) + 1000)
+        self._midnight_timer.start(int(max(0.0, next_midnight(now) - now) * 1000) + 1000)
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().showEvent(event)
@@ -998,9 +1003,10 @@ class HomePage(QWidget):
 
     def _recent_row(self, entry: dict) -> QWidget:
         row = QWidget()
-        rh = QHBoxLayout(row)
+        rh = QGridLayout(row)
         rh.setContentsMargins(0, 0, 0, 0)
-        rh.setSpacing(10)
+        rh.setHorizontalSpacing(10)
+        rh.setColumnStretch(0, 1)
         body = QVBoxLayout()
         body.setSpacing(0)
         # Neither helper raises: a corrupt history.json must never prevent this
@@ -1046,8 +1052,8 @@ class HomePage(QWidget):
             )
             text_label.setAccessibleDescription(full)
         body.addWidget(text_label)
-        rh.addLayout(body, 1)
-        copy_btn = QPushButton("Copy")
+        rh.addLayout(body, 0, 0)
+        copy_btn = quiet_button("Copy")
         copy_btn.setAutoDefault(False)
         copy_btn.setToolTip("Put the full transcript back on the clipboard.")
         # One "Copy" per listed transcript: without a per-row name a screen
@@ -1058,7 +1064,9 @@ class HomePage(QWidget):
             f"Copy the transcript from {stamp}" if stamp else "Copy this transcript"
         )
         copy_btn.clicked.connect(lambda _checked=False, t=raw, b=copy_btn: self._copy(t, b))
-        rh.addWidget(copy_btn, 0, Qt.AlignmentFlag.AlignTop)
+        rh.addWidget(copy_btn, 0, 1, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
+        # Room for what it says after a click, or the text would wrap anew.
+        rh.setColumnMinimumWidth(1, width_for(copy_btn, "Copy", *COPY_OUTCOMES))
         return row
 
     def _copy(self, text: str, button: QPushButton) -> None:

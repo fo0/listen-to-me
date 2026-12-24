@@ -471,11 +471,12 @@ with the floating icon switched off, and clicks pass straight through the bubble
 <p>Every finished transcript is stored locally in <b>Settings → History</b>,
 and with it the audio of the take, for the days set under <b>Keep recordings
 for</b> (1&ndash;7, one by default) &mdash; then it is deleted automatically.
-Turning the history off stores neither.</p>
+Turning the history off stores neither. These options are at the top of the
+page, folded under <b>History settings</b>.</p>
 <ul>
 <li><b>Fast search (<code>Ctrl+F</code>):</b> search by words, exact
 <code>"quoted phrases"</code>, exclusions (<code>-meeting</code>), or date/time
-stamps (<code>2026-09-05</code>, <code>14:</code>). Press <code>Esc</code> to
+stamps (<code>2026-09-05</code>, <code>14:</code>, <code>yesterday</code>). Press <code>Esc</code> to
 clear and <code>F5</code> to refresh.</li>
 <li><b>Copy &amp; export:</b> copy individual entries, <b>Copy all</b> matching
 rows to the clipboard, or <b>Export…</b> them to a plain text file. The tray and

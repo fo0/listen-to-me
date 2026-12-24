@@ -234,12 +234,14 @@ Everything Listen To Me does, in detail. The short version is in the
   row with the new error. Nothing is kept while the history is off, and the audio stays on this computer — out of roaming profiles and backups (the folder for each platform is named in [settings.md](settings.md)). Searchable (`Ctrl+F` puts the caret straight into the
   search field, `Esc` clears it again without closing the window) by word
   **or by date** — a term made of digits, `-` and `:`
-  such as `2026-09-05` or `14:` also matches the date and time each row shows,
-  so a whole day's dictations are one search away. `"release notes"` in
+  such as `2026-09-05` or `14:` also matches the date and time of each row, and
+  `today` and `yesterday` match the rows that say so, so a whole day's
+  dictations are one search away. `"release notes"` in
   quotes finds those words as one phrase, and a leading `-` leaves out what
   you do not want (`budget -meeting`, `-2025`) — which keeps long meeting
   recordings, which mention everything, out of a search for a short note.
-  Bounded in size (_Transcripts to keep_; applying a lower number deletes the
+  The options for it are folded under **History settings** at the top of the
+  page. Bounded in size (_Transcripts to keep_; applying a lower number deletes the
   older ones at once), optionally **deleted after a number of days**
   (Settings → History → _Delete transcripts after_, off by default) for
   dictations that should not stay on the computer, and easy to switch off or

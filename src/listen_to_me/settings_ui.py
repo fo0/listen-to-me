@@ -136,6 +136,7 @@ from .failed_takes_text import (
 from .fillers import describe_filler_phrases
 from .glyphs import glyph_icon
 from .home_page import HomePage
+from .history import entry_timestamp, friendly_time, next_midnight
 from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .integrations import modifier_hold_target, own_hotkey_fired
@@ -164,6 +165,8 @@ from .qtutil import (
     flash_button,
     guard_wheel,
     keep_return_in_field,
+    pin_width,
+    quiet_button,
     set_status_error,
     set_status_feedback,
     tab_after,
@@ -410,6 +413,8 @@ _RETRYING_LABEL = "Retrying…"
 # failure being retried, but a second transcription that replaces the first.
 _RETRANSCRIBE_LABEL = "Transcribe again"
 _RETRANSCRIBING_LABEL = "Transcribing…"
+_RETRY_LABELS = (_RETRY_LABEL, _RETRYING_LABEL)
+_RETRANSCRIBE_LABELS = (_RETRANSCRIBE_LABEL, _RETRANSCRIBING_LABEL)
 # A kept recording's Play button, and what it reads while that one plays.
 _PLAY_LABEL = "Play"
 _STOP_PLAY_LABEL = "Stop"
@@ -418,6 +423,38 @@ _STOP_PLAY_LABEL = "Stop"
 def _days_suffix(days: int) -> str:
     """A day-count spin box's suffix: " day" for one, " days" otherwise."""
     return " day" if days == 1 else " days"
+
+
+class _HistoryRow(QFrame):
+    """One entry of the History list: when it was recorded and the actions on
+    the first line (`header`), the text below it (`lines`)."""
+
+    def __init__(self, entry: dict):
+        super().__init__()
+        self.setProperty("card", "row")
+        self.lines = QVBoxLayout(self)
+        self.lines.setContentsMargins(12, 6, 6, 8)
+        self.lines.setSpacing(2)
+        self.header = QHBoxLayout()
+        self.header.setSpacing(2)
+        self.lines.addLayout(self.header)
+        self._when = entry.get("time")
+        # Neither helper raises: a corrupt timestamp in history.json costs the
+        # stamp, never the page.
+        self.stamp = entry_timestamp(entry)
+        self._stamp_label = QLabel()
+        self._stamp_label.setProperty("role", "hint")
+        self._stamp_label.setToolTip(self.stamp)
+        self.show_day()
+        self.header.addWidget(self._stamp_label)
+
+    def show_day(self) -> bool:
+        """Say anew whether this was today; True when that changed the label."""
+        text = friendly_time(self._when)
+        if text == self._stamp_label.text():
+            return False
+        self._stamp_label.setText(text)
+        return True
 
 
 def _history_key(entry: dict) -> str:
@@ -633,6 +670,12 @@ class SettingsWindow(QDialog):
         self._history_filter_timer.setSingleShot(True)
         self._history_filter_timer.setInterval(200)
         self._history_filter_timer.timeout.connect(self._refresh_history)
+        # A row's "Today" is only true until midnight, see _update_history_days.
+        # Very coarse is within a second; the default type may be 5 % off.
+        self._history_midnight_timer = QTimer(self)
+        self._history_midnight_timer.setSingleShot(True)
+        self._history_midnight_timer.setTimerType(Qt.TimerType.VeryCoarseTimer)
+        self._history_midnight_timer.timeout.connect(self._update_history_days)
         # The same for the footer's "Unsaved changes" (see _watch_edits).
         self._unsaved_timer = QTimer(self)
         self._unsaved_timer.setSingleShot(True)
@@ -1329,21 +1372,9 @@ class SettingsWindow(QDialog):
 
     @staticmethod
     def _pin_width(button: QPushButton, *labels: str) -> None:
-        """Stop `button` from resizing when its label is swapped at runtime.
-
-        A control that changes width while the user is pressing it can move out
-        from under the cursor, so the release lands nowhere and the click is
-        lost — the very failure the Updates page was already reported for.
-        Measured through the real size hint (style, padding and font all count)
-        rather than by comparing string lengths.
-        """
-        original = button.text()
-        widest = 0
-        for label in labels:
-            button.setText(label)
-            widest = max(widest, button.sizeHint().width())
-        button.setText(original)
-        button.setMinimumWidth(widest)
+        """Stop `button` from resizing when its label is swapped at runtime —
+        see qtutil.pin_width, which the row actions share."""
+        pin_width(button, *labels)
 
     @staticmethod
     def _hint(text: str, *, elastic: bool = False, selectable: bool = False) -> QLabel:
@@ -3291,13 +3322,39 @@ class SettingsWindow(QDialog):
         history off no recording is kept at all."""
         self.recording_days_spin.setEnabled(self.chk_history_enabled.isChecked())
 
+    def _sync_history_summary(self, *_args) -> None:
+        """What the folded "History settings" say: the values in the fields,
+        saved or not."""
+        if not self.chk_history_enabled.isChecked():
+            self.history_settings.set_summary("Off")
+            return
+        count, days = self.history_max_spin.value(), self.history_days_spin.value()
+        recordings = self.recording_days_spin.value()
+        parts = ["On", f"{count} transcripts"]
+        if days:
+            parts.append(f"deleted after {days}{_days_suffix(days)}")
+        parts.append(f"recordings {recordings}{_days_suffix(recordings)}")
+        self.history_settings.set_summary(" · ".join(parts))
+
     def _build_history(self, title: str) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(20, 14, 20, 16)
         layout.setSpacing(10)
 
-        top, form = self._card("History")
+        # Folded: set once, while the transcripts are what the page is opened for.
+        top = QFrame()
+        top.setProperty("card", "row")
+        top_layout = QVBoxLayout(top)
+        top_layout.setContentsMargins(8, 4, 8, 4)
+        self.history_settings = Collapsible("History settings")
+        top_layout.addWidget(self.history_settings)
+        form = QFormLayout(self.history_settings.content)
+        form.setContentsMargins(18, 2, 4, 8)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
         self.chk_history_enabled = self._checkbox(
             "Keep a history of transcribed text",
             self.cfg["history_enabled"],
@@ -3307,6 +3364,27 @@ class SettingsWindow(QDialog):
             "existing ones stay until cleared or, for recordings, until they expire.",
         )
         form.addRow("", self.chk_history_enabled)
+        self.history_max_spin = QSpinBox()
+        self.history_max_spin.setRange(10, 5000)
+        self.history_max_spin.setSingleStep(10)
+        self.history_max_spin.setValue(self._to_int(self.cfg["history_max"], 200))
+        self.history_max_spin.setToolTip(
+            "How many of the most recent transcripts to keep. Older ones are deleted: a "
+            "lower number takes effect when you apply it, and then with every new transcript."
+        )
+        form.addRow("Transcripts to keep:", self.history_max_spin)
+        self.history_days_spin = QSpinBox()
+        self.history_days_spin.setRange(0, 3650)
+        self.history_days_spin.setSpecialValueText("Never")
+        self.history_days_spin.setSuffix(" days")
+        self.history_days_spin.setValue(self._to_int(self.cfg["history_days"], 0))
+        self.history_days_spin.setToolTip(
+            "Delete transcripts automatically once they are this many days old — for "
+            "dictations that should not stay on this computer. “Never” keeps them until "
+            "“Transcripts to keep” drops the oldest. Takes effect when you apply it, and "
+            "then hourly while the app runs."
+        )
+        form.addRow("Delete transcripts after:", self.history_days_spin)
         self.recording_days_spin = QSpinBox()
         self.recording_days_spin.setRange(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
         self.recording_days_spin.valueChanged.connect(
@@ -3329,32 +3407,15 @@ class SettingsWindow(QDialog):
         form.addRow("", self.chk_auto_retry)
         self.chk_history_enabled.toggled.connect(self._sync_recording_controls)
         self._sync_recording_controls()
-        self.history_max_spin = QSpinBox()
-        self.history_max_spin.setRange(10, 5000)
-        self.history_max_spin.setSingleStep(10)
-        self.history_max_spin.setValue(self._to_int(self.cfg["history_max"], 200))
-        self.history_max_spin.setToolTip(
-            "How many of the most recent transcripts to keep. Older ones are deleted: a "
-            "lower number takes effect when you apply it, and then with every new transcript."
-        )
-        form.addRow("Transcripts to keep:", self.history_max_spin)
-        self.history_days_spin = QSpinBox()
-        self.history_days_spin.setRange(0, 3650)
-        self.history_days_spin.setSpecialValueText("Never")
-        self.history_days_spin.setSuffix(" days")
-        self.history_days_spin.setValue(self._to_int(self.cfg["history_days"], 0))
-        self.history_days_spin.setToolTip(
-            "Delete transcripts automatically once they are this many days old — for "
-            "dictations that should not stay on this computer. “Never” keeps them until "
-            "“Transcripts to keep” drops the oldest. Takes effect when you apply it, and "
-            "then hourly while the app runs."
-        )
-        form.addRow("Delete transcripts after:", self.history_days_spin)
+        stored = self._hint("Stored on this computer only.")
+        stored.setWordWrap(False)  # its size hint reserves a second line
+        form.addRow("", stored)
+        for spin in (self.history_max_spin, self.history_days_spin, self.recording_days_spin):
+            self._centre_label(form, spin)
+            spin.valueChanged.connect(self._sync_history_summary)
+        self.chk_history_enabled.toggled.connect(self._sync_history_summary)
+        self._sync_history_summary()
         layout.addWidget(top)
-
-        layout.addWidget(self._hint(
-            "Stored locally on this computer only. Click a transcript's “Copy” button to put it back on the clipboard."
-        ))
 
         # Find a transcript. Up to `history_max` (5000) entries are kept and 300
         # are rendered — scrolling for the one dictation you remember a few words
@@ -3372,8 +3433,8 @@ class SettingsWindow(QDialog):
         self.history_filter_edit.setToolTip(
             "Show only transcripts containing these words (in any order, "
             "upper/lower case ignored). A term made of digits, “-” and “:” "
-            "also matches the date and time shown on each row, so “2026-09-05” "
-            "finds that day's dictations. Words in \"quotes\" are found as one "
+            "also matches the date and time of each row, so “2026-09-05” finds that "
+            "day's dictations, as do “today” and “yesterday”. Words in \"quotes\" are found as one "
             "phrase, and a “-” in front of a word or phrase leaves out the "
             "transcripts that contain it. Ctrl+F puts the caret here from "
             "anywhere on this page. Esc (or the clear button) empties the field "
@@ -3392,6 +3453,7 @@ class SettingsWindow(QDialog):
         clear_on_escape(self.history_filter_edit)
         fh.addWidget(self.history_filter_edit, 1)
         self.history_count_label = self._hint("")
+        self.history_count_label.setWordWrap(False)  # three lines would push the list down
         fh.addWidget(self.history_count_label)
         layout.addWidget(find_row)
 
@@ -3409,6 +3471,8 @@ class SettingsWindow(QDialog):
         self._history_layout.addStretch(1)
         self._history_scroll.setWidget(self._history_inner)
         self._history_rendered = False
+        self._history_page = page
+        page.installEventFilter(self)  # shown, hidden, activated
         # (Retry or Transcribe again button, Delete… button, take id, row
         # name, retranscribe?) per rendered row with a kept recording, so a
         # state change can flip them (_sync_retry_buttons).
@@ -3423,7 +3487,7 @@ class SettingsWindow(QDialog):
         self._transcribing_take: str | None = None
         # The rendered rows, top to bottom, each with what it shows: its entry
         # and whether that is the take being transcribed.
-        self._history_shown: list[tuple[QWidget, tuple[dict, bool]]] = []
+        self._history_shown: list[tuple[_HistoryRow, tuple[dict, bool]]] = []
         # Whether listing the kept recordings has failed and been logged — the
         # page re-renders on every keystroke in the search field.
         self._failed_takes_logged = False
@@ -3510,6 +3574,31 @@ class SettingsWindow(QDialog):
         self._flash_button(
             self._history_refresh_button, "Reloaded ✓" if readable else "Read failed", "Refresh"
         )
+
+    def _update_history_days(self) -> None:
+        """Say anew which rows are from today, and come back at the next
+        midnight while the page is on screen.
+
+        Same way as `HomePage._update_stamps`, for the same reasons: only the
+        labels change, and showing the page or activating the window asks as
+        well, because the timer stands still while the computer sleeps. A list
+        filtered by "today" is a different one the next day."""
+        changed = [row.show_day() for row, _shown in self._history_shown]
+        if any(changed) and self.history_filter_edit.text().strip():
+            self.history_changed()
+        if not self._history_page.isVisible():
+            return
+        now = time.time()
+        wait = max(0.0, next_midnight(now) - now)
+        self._history_midnight_timer.start(int(wait * 1000) + 1000)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt naming)
+        if obj is self._history_page:
+            if event.type() in (QEvent.Type.Show, QEvent.Type.WindowActivate):
+                self._update_history_days()
+            elif event.type() == QEvent.Type.Hide:
+                self._history_midnight_timer.stop()
+        return super().eventFilter(obj, event)
 
     def _focus_history_filter(self) -> None:
         """Put the caret in the search field and select what is in it, so
@@ -5922,6 +6011,7 @@ class SettingsWindow(QDialog):
         self.update_check_button.clicked.connect(self._check_updates)
         vh.addWidget(self.update_check_button)
         form.addRow("Installed:", ver_row)
+        self._centre_label(form, ver_row)
         self.chk_update_on_start = self._checkbox(
             "Check for updates on startup",
             self.cfg["update_check_on_start"],
@@ -5970,6 +6060,9 @@ class SettingsWindow(QDialog):
             "in between."
         )
         hbv.addWidget(self.update_list)
+        # In place of the list while nothing is on it: why (_reset_releases).
+        self.update_empty_hint = self._hint("Not checked yet.")
+        hbv.addWidget(self.update_empty_hint)
 
         more = QHBoxLayout()
         self.update_more_hint = self._hint("")
@@ -5979,8 +6072,10 @@ class SettingsWindow(QDialog):
         self.update_more_button.clicked.connect(self._show_more_releases)
         more.addWidget(self.update_more_button)
         hbv.addLayout(more)
-        self._sync_release_more()
         layout.addWidget(history_box, 1)
+        layout.addStretch(0)  # the space the box leaves while it has no list
+        self._release_box, self._updates_layout = history_box, layout
+        self._sync_release_more()
         return page
 
     def _toggle_update_notes(self) -> None:
@@ -6040,7 +6135,7 @@ class SettingsWindow(QDialog):
         # says why, right where they are clicking.
         self.update_check_button.setEnabled(False)
         self.update_check_button.setText(_CHECKING_LABEL)
-        self._reset_releases()
+        self._reset_releases("Waiting for the check to finish.")
         self._disable_install_button(_INSTALL_CHECKING_TIP)
         self.update_changelog.clear()
         self._set_update_banner_headline("Checking for updates…")
@@ -6074,7 +6169,7 @@ class SettingsWindow(QDialog):
         from . import updater
 
         stamp = checked_at or time.strftime("%H:%M")
-        self._reset_releases()
+        self._reset_releases("No releases found.")
         # Newest first (fetch_releases sorts), so the newer ones lead the list.
         self._releases = list(releases)
         self._releases_complete = complete
@@ -6084,19 +6179,19 @@ class SettingsWindow(QDialog):
         self._release_installed_row = updater.installed_release_index(self._releases)
         latest_newer = newer_list[0] if newer_list else None
         if newer and latest_newer is not None:
-            verdict = f"{newer} newer release{'s' if newer != 1 else ''} available."
+            verdict = f"{newer} newer release{'s' if newer != 1 else ''} available. "
             tag = latest_newer.tag or latest_newer.title
             size = updater.format_size(latest_newer.asset_size)
             headline = f"Update available: {tag}" + (f" ({size})" if size else "")
             self._set_update_banner_headline(headline)
         else:
-            verdict = "You're on the latest version."
+            verdict = ""  # the headline says it
             self._set_update_banner_headline("Up to date")
         # The verdict stays on the page for as long as the window is open — a
         # window left open since the morning still said "latest version" in
         # the afternoon with nothing to tell it was hours old. Local wall
         # clock, the minute the answer arrived.
-        self._set_update_status(f"{verdict} Checked at {stamp}.")
+        self._set_update_status(f"{verdict}Checked at {stamp}.", with_headline=not verdict)
         # Sync sidebar badge and App cached state.
         row = self._nav_row.get("Updates")
         if row is not None:
@@ -6143,8 +6238,10 @@ class SettingsWindow(QDialog):
             notify_app=True,
         )
 
-    def _reset_releases(self) -> None:
-        """Empty the release history — before a check, and before its result."""
+    def _reset_releases(self, reason: str) -> None:
+        """Empty the release history — before a check, and before its result.
+        `reason` is what the page says in its place while nothing is listed."""
+        self.update_empty_hint.setText(reason)
         self._releases = []
         self._releases_complete = True
         self._releases_newer_count = 0
@@ -6187,8 +6284,12 @@ class SettingsWindow(QDialog):
         self._sync_release_more()
 
     def _sync_release_more(self) -> None:
-        """Say how much of the release history is listed, and offer the rest."""
+        """Say how much of the release history is listed, and offer the rest.
+        With nothing listed, one line says why instead of an empty box."""
         total, listed = len(self._releases), self._releases_listed
+        self.update_list.setVisible(listed > 0)
+        self.update_empty_hint.setVisible(not listed)
+        self._updates_layout.setStretchFactor(self._release_box, 1 if listed else 0)
         # A check reads one page of releases: when GitHub filled it, older ones
         # may exist, and "all" would claim a history this list may not hold.
         fetched = f"{total} release{'s' if total != 1 else ''}"
@@ -6200,23 +6301,18 @@ class SettingsWindow(QDialog):
                 self.update_more_hint.setText(f"Showing {fetched}.")
             else:
                 self.update_more_hint.setText(f"Showing all {fetched}.")
-            self.update_more_button.setEnabled(False)
-            if not total:
-                tip = "Nothing is listed yet — run “Check now”."
-            elif self._releases_complete:
-                tip = "Every release the last check fetched is listed."
-            else:
-                tip = (
-                    "Everything the check fetched is listed — older releases are on "
-                    "the GitHub releases page."
-                )
-            self.update_more_button.setToolTip(tip)
+            self.update_more_hint.setToolTip(
+                "" if self._releases_complete
+                else "Older releases are on the GitHub releases page."
+            )
+            self.update_more_button.hide()
             return
         from . import updater
 
         step = min(updater.RELEASE_HISTORY_STEP, total - listed)
         self.update_more_hint.setText(f"Showing {listed} of {fetched}.")
-        self.update_more_button.setEnabled(True)
+        self.update_more_hint.setToolTip("")
+        self.update_more_button.show()
         self.update_more_button.setToolTip(
             f"List the next {step} older release{'s' if step != 1 else ''} — from the "
             "last check, without asking GitHub again."
@@ -6234,8 +6330,8 @@ class SettingsWindow(QDialog):
                 self._releases_listed + updater.RELEASE_HISTORY_STEP,
             )
         )
-        if refocus and not self.update_more_button.isEnabled():
-            # The last step greys the button out, and Qt moves keyboard focus
+        if refocus and self.update_more_button.isHidden():
+            # The last step takes the button away, and Qt moves keyboard focus
             # on to whatever follows it in the Tab chain. The rows just listed
             # are where the user was heading, so focus goes to the list — its
             # current row, the changelog on screen, stays selected.
@@ -6261,16 +6357,18 @@ class SettingsWindow(QDialog):
             elif self.update_list.count():
                 self.update_list.setCurrentRow(0)
         else:
-            self._disable_install_button("The update check failed — run “Check now” again.")
+            self._reset_releases("The check failed — see above.")
         self._set_update_banner_headline("Update check failed", error=True)
         # Stamped like the verdict: a failure left on screen from a network
         # hiccup hours ago otherwise reads as the current state of the check.
         # The time leads, because the message's own punctuation varies.
         self._set_update_status(
-            f"Update check failed at {time.strftime('%H:%M')}: {message}", error=True
+            f"Tried at {time.strftime('%H:%M')}: {message}", error=True, with_headline=True
         )
 
-    def _set_update_status(self, text: str, *, error: bool = False) -> None:
+    def _set_update_status(
+        self, text: str, *, error: bool = False, with_headline: bool = False
+    ) -> None:
         """Show an update check / download status and voice it on the
         buttons the focus sits on: Check now, and Cancel download while a
         download runs. The line itself is never read out by a screen reader,
@@ -6278,12 +6376,21 @@ class SettingsWindow(QDialog):
         _on_update_progress: they fire per 256 KB chunk and would flood a
         screen reader, so the description keeps the "Downloading …" line
         that started the transfer until its outcome replaces it — they never
-        follow an error, so they need no style reset of their own."""
-        self.update_status.setText(text)
+        follow an error, so they need no style reset of their own.
+
+        The headline is set first: a line that would only repeat it is hidden.
+        `with_headline` reads both out where the line alone says too little."""
+        self._show_update_status(text)
         set_status_error(self.update_status, error)
+        if with_headline:
+            text = f"{self.update_banner_title.text()}. {text}"
         self.update_check_button.setAccessibleDescription(text)
         downloading = not self.update_cancel_button.isHidden()
         self.update_cancel_button.setAccessibleDescription(text if downloading else "")
+
+    def _show_update_status(self, text: str) -> None:
+        self.update_status.setText(text)
+        self.update_status.setVisible(text != self.update_banner_title.text())
 
     def _end_update_check(self) -> None:
         """Hand the check button back to the user (both check outcomes)."""
@@ -6296,8 +6403,10 @@ class SettingsWindow(QDialog):
         It starts disabled and is disabled again on every outcome that offers
         nothing to install. Without a reason on the control itself a greyed-out
         accent button just reads as broken — same contract as the History
-        page's export button.
+        page's export button. While no newer release is known it is not there
+        at all: no row of the list could enable it.
         """
+        self.update_button.setVisible(self._releases_newer_count > 0)
         self.update_button.setEnabled(False)
         self.update_button.setToolTip(reason)
 
@@ -6349,6 +6458,7 @@ class SettingsWindow(QDialog):
             self.update_button.setToolTip("Open this release on GitHub to download it manually.")
             self._update_platform_note.setVisible(True)
         self.update_button.setEnabled(True)
+        self.update_button.show()
 
     def _open_repo(self) -> None:
         """Open the GitHub project page (footer button, bottom left)."""
@@ -6544,7 +6654,7 @@ class SettingsWindow(QDialog):
         if not self._update_downloading:
             return
         self.update_progress.setRange(0, 0)
-        self._set_update_banner_headline("Verifying download…")
+        self._set_update_banner_headline(f"Verifying {self._update_download_label}…")
         self._set_update_status(f"Verifying {self._update_download_label}…")
 
     def _cancel_update_download(self) -> None:
@@ -6581,7 +6691,7 @@ class SettingsWindow(QDialog):
         # progress_cb fires per 256 KB chunk — several hundred times for the
         # portable build. Relabel only when the text actually changed.
         if text != self.update_status.text():
-            self.update_status.setText(text)
+            self._show_update_status(text)
         # …and onto the floating icon, so a several-hundred-MB update is
         # visible after the settings window has been minimized (#110). Already
         # on the main thread (this is a signal slot), but App.progress only
@@ -6817,7 +6927,7 @@ class SettingsWindow(QDialog):
                 "No transcripts yet — the text of your next dictation shows up here."
                 if self.cfg["history_enabled"]
                 else "History is off — new transcripts are not stored. Turn on "
-                "“Keep a history of transcribed text” above to collect them."
+                "“Keep a history of transcribed text” in the settings above to collect them."
             ))
             self._insert_history_rows(1, [])
             return True
@@ -6942,34 +7052,25 @@ class SettingsWindow(QDialog):
         until when. str() everywhere: the store normalizes its entries, but
         they come from a hand-editable directory."""
         from .failed_takes_text import STATUS_FAILED, STATUS_OK, describe, row_status
-        from .history import entry_timestamp
 
+        row = _HistoryRow(entry)
+        header, rv = row.header, row.lines
         take_id = str(entry.get("id", ""))
-        stamp = entry_timestamp(entry)
-        which = f"from {stamp}" if stamp else "in this row"
+        which = f"from {row.stamp}" if row.stamp else "in this row"
         failed = entry.get("status") == STATUS_FAILED
         retranscribe = entry.get("status") == STATUS_OK
         text, role, detail = row_status(
             entry, transcribing=bool(take_id) and take_id == self._transcribing_take
         )
-        row = QGroupBox()
-        row.setProperty("compact", True)
-        rv = QVBoxLayout(row)
-        rv.setContentsMargins(10, 6, 10, 8)
-        rv.setSpacing(2)
-
-        header = QHBoxLayout()
-        stamp_label = QLabel(stamp)
-        stamp_label.setProperty("role", "hint")
-        header.addWidget(stamp_label)
         # Text, not only a colour: the row has no transcript, and this is
         # what says why.
         status = QLabel(text)
         status.setProperty("role", role)
+        header.addSpacing(8)
         header.addWidget(status)
         header.addStretch(1)
         header.addWidget(self._play_button(take_id, which, describe(entry)))
-        retry_btn = QPushButton(_RETRANSCRIBE_LABEL if retranscribe else _RETRY_LABEL)
+        retry_btn = quiet_button(*(_RETRANSCRIBE_LABELS if retranscribe else _RETRY_LABELS))
         retry_btn.setAutoDefault(False)
         retry_btn.clicked.connect(
             lambda _checked=False, t=take_id, b=retry_btn, r=retranscribe: (
@@ -6977,7 +7078,7 @@ class SettingsWindow(QDialog):
             )
         )
         header.addWidget(retry_btn)
-        delete_btn = QPushButton("Delete…")
+        delete_btn = quiet_button("Delete…")
         delete_btn.setProperty("destructive", True)
         # Named per row, like a transcript row's buttons (see _history_row).
         noun = "failed recording" if failed else "recording"
@@ -6990,7 +7091,6 @@ class SettingsWindow(QDialog):
             lambda _checked=False, e=entry, r=row: self._delete_recording(e, r)
         )
         header.addWidget(delete_btn)
-        rv.addLayout(header)
         if retranscribe:
             name = f"Transcribe the recording {which} again"
         else:
@@ -7035,11 +7135,7 @@ class SettingsWindow(QDialog):
         retrying = take_id and getattr(self.app, "retrying_take", None) == take_id
         idle = getattr(self.app, "state", "idle") == "idle"
         transcribing = not idle and bool(take_id) and take_id == self._transcribing_take
-        label, busy = (
-            (_RETRANSCRIBE_LABEL, _RETRANSCRIBING_LABEL)
-            if retranscribe
-            else (_RETRY_LABEL, _RETRYING_LABEL)
-        )
+        label, busy = _RETRANSCRIBE_LABELS if retranscribe else _RETRY_LABELS
         retry_btn.setAccessibleName(name)
         delete_btn.setEnabled(not (retrying or transcribing))
         if retrying:
@@ -7095,7 +7191,7 @@ class SettingsWindow(QDialog):
         """A row's Play button for its kept recording — "Stop" while that one
         plays (`_toggle_playback`). `detail` (`failed_takes_text.describe`)
         goes into its tooltip."""
-        button = QPushButton(_PLAY_LABEL)
+        button = quiet_button(_PLAY_LABEL, _STOP_PLAY_LABEL)
         button.setAutoDefault(False)
         button.clicked.connect(lambda _checked=False, t=take_id: self._toggle_playback(t))
         self._play_buttons.append((button, take_id, which, detail))
@@ -7232,33 +7328,17 @@ class SettingsWindow(QDialog):
         # str(): the store normalizes this, but the value is untrusted input and
         # a non-string would raise inside QLabel — mirrors HomePage._recent_row.
         text = str(entry.get("text", ""))
-        row = QGroupBox()
-        row.setProperty("compact", True)
-        rv = QVBoxLayout(row)
-        rv.setContentsMargins(10, 6, 10, 8)
-        rv.setSpacing(2)
-
-        header = QHBoxLayout()
-        stamp = ""
-        when = entry.get("time")
-        if when:
-            # TypeError/OverflowError included: a corrupt history timestamp
-            # must only lose the stamp, never the page (see home_page.py).
-            try:
-                stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(when)))
-            except (TypeError, ValueError, OverflowError, OSError):
-                stamp = ""
-        stamp_label = QLabel(stamp)
-        stamp_label.setProperty("role", "hint")
-        header.addWidget(stamp_label)
+        row = _HistoryRow(entry)
+        header, rv = row.header, row.lines
         header.addStretch(1)
         # Every row repeats the same two labels, so a screen reader reads
         # "Copy button, Delete button" once per transcript with nothing to tell
         # them apart — and Delete is destructive. The timestamp beside them is
         # a sibling label, not a real label relation, so the row has to be
-        # named on the buttons themselves (same reasoning as HomePage's cards).
-        which = f"from {stamp}" if stamp else "in this row"
-        copy_btn = QPushButton("Copy")
+        # named on the buttons themselves (same reasoning as HomePage's cards) —
+        # with the full stamp, which stays true when the label's "Today" does not.
+        which = f"from {row.stamp}" if row.stamp else "in this row"
+        copy_btn = quiet_button("Copy")
         copy_btn.setToolTip("Put the full transcript back on the clipboard.")
         copy_btn.setAccessibleName(f"Copy the transcript {which}")
         copy_btn.clicked.connect(lambda _checked=False, t=text, b=copy_btn: self._copy_history(t, b))
@@ -7272,7 +7352,7 @@ class SettingsWindow(QDialog):
             from .failed_takes_text import describe
 
             header.addWidget(self._play_button(take_id, which, describe(recording)))
-            retranscribe_btn = QPushButton(_RETRANSCRIBE_LABEL)
+            retranscribe_btn = quiet_button(*_RETRANSCRIBE_LABELS)
             retranscribe_btn.setAutoDefault(False)
             retranscribe_btn.clicked.connect(
                 lambda _checked=False, t=take_id, b=retranscribe_btn: (
@@ -7280,7 +7360,7 @@ class SettingsWindow(QDialog):
                 )
             )
             header.addWidget(retranscribe_btn)
-        delete_btn = QPushButton("Delete…")
+        delete_btn = quiet_button("Delete…")
         delete_btn.setProperty("destructive", True)
         delete_btn.setAccessibleName(f"Delete the transcript {which}")
         delete_btn.setToolTip(
@@ -7292,7 +7372,6 @@ class SettingsWindow(QDialog):
             lambda _checked=False, e=entry, r=row: self._delete_history_entry(e, r)
         )
         header.addWidget(delete_btn)
-        rv.addLayout(header)
         if retranscribe_btn is not None:
             name = f"Transcribe the recording of the transcript {which} again"
             self._retry_buttons.append((retranscribe_btn, delete_btn, take_id, name, True))
@@ -7338,7 +7417,7 @@ class SettingsWindow(QDialog):
         rv.addWidget(body)
         if truncated:
             more_row = QHBoxLayout()
-            more_btn = QPushButton(_HISTORY_MORE_LABEL)
+            more_btn = quiet_button(_HISTORY_MORE_LABEL, _HISTORY_LESS_LABEL)
             more_btn.setAutoDefault(False)
             # Named per row for the reason Copy and Delete are: a screen reader
             # otherwise reads "Show more button" once per collapsed transcript
@@ -7730,7 +7809,7 @@ class SettingsWindow(QDialog):
         """The rendered History rows, top to bottom (the notes left out)."""
         layout = self._history_layout
         widgets = (layout.itemAt(i).widget() for i in range(layout.count()))
-        return [w for w in widgets if isinstance(w, QGroupBox)]
+        return [w for w in widgets if isinstance(w, _HistoryRow)]
 
     def _history_row_index(self, row: QWidget | None) -> int | None:
         """Where `row` sits among the rendered History rows, or None."""

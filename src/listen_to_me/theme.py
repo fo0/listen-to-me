@@ -731,6 +731,34 @@ def _qss(t: dict) -> str:
     QPushButton:focus {{ border: 1px solid {ACCENT}; }}
     QPushButton[accent="true"]:focus {{ border: 1px solid {t["on_accent"]}; }}
     QPushButton[destructive="true"]:focus {{ border: 1px solid {t["danger"]}; }}
+    /* Actions inside a list row (Copy, Play, Delete… — qtutil.quiet_button):
+       plain labels at rest, because a frame around each of them, on every row,
+       outweighs the text the list is there for. Delete… shows its red once it
+       is pointed at or focused. The transparent border reserves the ring's
+       space. After the disabled and focus rules, which would frame them. */
+    QPushButton[quiet="true"] {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 3px 8px;
+    }}
+    QPushButton[quiet="true"]:hover {{ background: {t["hover"]}; }}
+    QPushButton[quiet="true"]:pressed {{ background: {t["alt"]}; }}
+    QPushButton[quiet="true"]:focus {{ border-color: {ACCENT}; }}
+    QPushButton[quiet="true"][destructive="true"] {{ color: {t["muted"]}; }}
+    QPushButton[quiet="true"][destructive="true"]:hover {{
+        background: {t["danger_hover"]};
+        color: {t["danger"]};
+    }}
+    QPushButton[quiet="true"][destructive="true"]:focus {{
+        border-color: {t["danger"]};
+        color: {t["danger"]};
+    }}
+    QPushButton[quiet="true"]:disabled, QPushButton[quiet="true"][destructive="true"]:disabled {{
+        background: transparent;
+        border-color: transparent;
+        color: {t["disabled"]};
+    }}
     /* Hero buttons sit on the accent gradient, where the accent ring would
        disappear — ring them in the button's own foreground colour instead. */
     QPushButton#recordBtn:focus {{ border: 2px solid {ACCENT_DOWN}; padding: 9px 22px; }}

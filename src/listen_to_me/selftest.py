@@ -2119,6 +2119,33 @@ def _history_search_matches_the_date():
     assert filter_entries([{"time": "junk", "text": "kept"}], "kept")[0]["text"] == "kept"
 
 
+def _history_search_matches_the_day_names():
+    """"today" and "yesterday" find the rows that say so, as whole words only:
+    "day" or "to" typed on the way to another word must not list a whole day."""
+    import time as _time
+
+    from listen_to_me.history import filter_entries
+
+    now = _time.mktime((2026, 5, 13, 12, 0, 0, 0, 0, -1))
+    entries = [
+        {"time": now - 3600, "text": "first"},
+        {"time": now - 86400, "text": "second"},
+        {"time": now - 3 * 86400, "text": "third, said yesterday"},
+        {"time": "junk", "text": "undated"},
+    ]
+
+    def texts(query, at=now):
+        return [e["text"].split(",")[0] for e in filter_entries(entries, query, at)]
+
+    assert texts("today") == ["first"]
+    assert texts("Yesterday") == ["second", "third"]  # the text still counts
+    assert texts("yesterday 12: -said") == ["second"]
+    assert texts("-today") == ["second", "third", "undated"]
+    assert texts("day") == ["third"] and texts("toda") == [] == texts("to")
+    assert texts("2026-05-13") == ["first"]  # the date goes on working
+    assert texts("today", now + 86400) == [], "the day is not that of the search"
+
+
 def _history_search_takes_phrases_and_exclusions():
     """The History search's two operators: a "quoted phrase" matches those
     words in that order, and a leading "-" leaves out what contains the term.
@@ -21172,7 +21199,7 @@ def _history_page_joins_recordings_to_transcripts():
     apply_theme(app)
 
     from PySide6.QtCore import QPoint
-    from PySide6.QtWidgets import QGroupBox, QLabel, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton
 
     class _YesBox:
         StandardButton = QMessageBox.StandardButton
@@ -21212,7 +21239,7 @@ def _history_page_joins_recordings_to_transcripts():
             def row(text: str) -> tuple[list[str], dict]:
                 """The one row showing `text`: its labels, its buttons by text."""
                 found = []
-                for box in window._history_inner.findChildren(QGroupBox):
+                for box in window._history_inner.findChildren(_settings_module._HistoryRow):
                     labels = [label.text() for label in box.findChildren(QLabel)]
                     if text in labels:
                         found.append((labels, {b.text(): b for b in box.findChildren(QPushButton)}))
@@ -21530,6 +21557,269 @@ def _history_page_joins_recordings_to_transcripts():
         finally:
             again.force_close()
             again.deleteLater()
+
+
+def _history_page_belongs_to_the_transcripts():
+    """Settings → History opens on the transcripts: its settings are folded
+    into one line that says what applies, and at the window's default size at
+    least five one-line transcripts are in view. Folded they are still the
+    page's settings: saved, and found by "Find a setting", which opens them."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QCheckBox
+
+    from listen_to_me.config import Config
+    from listen_to_me.settings_search import build_index
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _themed_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        for number in range(12):
+            stub.history.add(f"Entry {number}")
+        window = SettingsWindow(stub)
+        window._screen_clamped = True  # the default size, whatever this screen offers
+        try:
+            window.show()
+            window._show_page("History")
+            for _ in range(5):
+                app.processEvents()
+            section, scroll = window.history_settings, window._history_scroll
+            assert not section.is_expanded() and not window.chk_history_enabled.isVisible()
+
+            def in_view() -> int:
+                port = scroll.viewport()
+                tops = [(r.mapTo(port, QPoint(0, 0)).y(), r) for r in window._history_rows()]
+                return sum(0 <= top and top + r.height() <= port.height() for top, r in tops)
+
+            assert in_view() >= 5, in_view()
+
+            summary = lambda: section._summary  # noqa: E731
+            assert summary() == "On · 200 transcripts · recordings 1 day", summary()
+            window.history_max_spin.setValue(50)
+            window.history_days_spin.setValue(30)
+            window.recording_days_spin.setValue(2)
+            assert summary() == (
+                "On · 50 transcripts · deleted after 30 days · recordings 2 days"
+            ), summary()
+            window.chk_history_enabled.setChecked(False)
+            assert summary() == "Off", summary()
+            window._validate = lambda _values: True  # needs pynput
+            assert window._apply_values() and not section.is_expanded()
+            saved = Config(path=stub.cfg.path)
+            keys = ("history_enabled", "history_max", "history_days", "recording_retention_days")
+            assert [saved[key] for key in keys] == [False, 50, 30, 2], [saved[k] for k in keys]
+
+            index = build_index([("History", window.stack.widget(window._history_index))])
+            assert "Keep recordings for — History" in index, sorted(index)
+            assert section.findChildren(QCheckBox)[0] is window.chk_history_enabled
+            window._go_to_setting(*index["Keep a history of transcribed text — History"])
+            assert section.is_expanded() and window.focusWidget() is window.chk_history_enabled
+        finally:
+            window.hide()
+            _delete_now(app, window)
+
+
+def _history_days_follow_the_calendar():
+    """A History row says "Today 11:59", keeps the full date in its tooltip
+    and its buttons' names, and does not say "Today" the next morning in a
+    window left open. A list searched for "today" follows as well."""
+    import time
+
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    real_time = time.time
+    offset = 0.0
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.history.clear()
+        # Noon: neither the run's own time of day nor a clock change moves an
+        # entry over midnight.
+        day = time.localtime()
+        noon = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 12, 0, 0, 0, 0, -1))
+        offset = noon - real_time()
+        time.time = lambda: real_time() + offset
+        window = None
+        try:
+            stub.history.add("Said the day before.", timestamp=noon - 60 - 86400)
+            stub.history.add("Said today.", timestamp=noon - 60)
+            window = SettingsWindow(stub)
+            timer = window._history_midnight_timer
+            window.show()
+            assert not timer.isActive(), "the clock runs for a page nobody sees"
+            window._show_page("History")
+
+            def stamps() -> list[str]:
+                return [row.findChildren(QLabel)[0].text() for row in window._history_rows()]
+
+            assert stamps() == ["Today 11:59", "Yesterday 11:59"], stamps()
+            full = time.strftime("%Y-%m-%d %H:%M", time.localtime(noon - 60))
+            row = window._history_rows()[0]
+            assert row.findChildren(QLabel)[0].toolTip() == full
+            names = [button.accessibleName() for button in row.findChildren(QPushButton)]
+            assert names == [f"{verb} the transcript from {full}" for verb in ("Copy", "Delete")]
+
+            assert timer.isActive() and timer.isSingleShot()
+            due = time.time() + timer.remainingTime() / 1000 - (noon + 12 * 3600)
+            assert abs(due) < 3700, due  # midnight, give or take a clock change
+            offset += 86400
+            timer.timeout.emit()
+            assert stamps() == ["Yesterday 11:59", stamps()[1]] and stamps()[1][:4].isdigit()
+            assert window._history_rows()[0] is row, "the row was rebuilt under its user"
+            assert timer.isActive(), "only the first midnight is caught"
+
+            # A suspend stops that timer's clock: activating the window asks.
+            # The list found by "yesterday" is another one by then.
+            window.history_filter_edit.setText("yesterday")
+            window._refresh_history()
+            assert stamps() == ["Yesterday 11:59"], stamps()
+            offset += 86400
+            app.sendEvent(window, QEvent(QEvent.Type.WindowActivate))
+            assert stamps() == [], stamps()
+            window.history_filter_edit.setText(full[:10])
+            window._refresh_history()
+            assert stamps() == [full], stamps()
+
+            window._show_page("Home")
+            assert not timer.isActive()
+        finally:
+            time.time = real_time
+            if window is not None:
+                window.hide()
+                _delete_now(app, window)
+
+
+def _row_actions_are_quiet():
+    """The actions in the rows of History and Home paint nothing but their
+    label at rest, a surface under the pointer and a ring with the focus;
+    Delete… turns red only then. They stay 24 px high at least, readable in
+    both schemes, and one that changes its label moves no neighbour."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from listen_to_me import qtutil, theme
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.failed_takes import FailedTakes
+    from listen_to_me.settings_ui import _RETRANSCRIBE_LABEL, SettingsWindow
+
+    for name, colors in (("light", theme._LIGHT), ("dark", theme._DARK)):
+        for text, ground in (
+            ("text", "base"), ("text", "hover"), ("muted", "base"),
+            ("danger", "base"), ("danger", "danger_hover"),
+        ):
+            ratio = _contrast(colors[text], colors[ground])
+            assert ratio >= 4.5, f"{name} {text} on {ground}: {ratio:.2f}:1"
+
+    app = _themed_qapp()
+    real_copy = qtutil.copy_to_clipboard
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.history.clear()
+        stub.failed_takes = store = FailedTakes(Path(tmp) / "failed-takes")
+        stub.retrying_take = None
+        stub.player = _FakePlayer()
+        take = store.keep([0.1] * 16000, SOURCE_MIC, status="ok")
+        stub.history.add("Wide enough to wrap when it loses room. " * 5, timestamp=take["time"])
+        window = SettingsWindow(stub)
+        try:
+            window.show()
+
+            def settle() -> None:
+                for _ in range(3):
+                    app.processEvents()
+
+            def edge(button) -> tuple:
+                """Border and fill, sampled off the label."""
+                image = button.grab().toImage()
+                x = image.width() // 2
+                return image.pixelColor(x, 0).name(), image.pixelColor(x, 3).name()
+
+            def drawn(button) -> set:
+                image = button.grab().toImage()
+                return {
+                    image.pixelColor(x, y).name()
+                    for x in range(image.width()) for y in range(image.height())
+                }
+
+            def buttons(root) -> dict:
+                return {b.text(): b for b in root.findChildren(QPushButton)}
+
+            t = theme.tokens()
+            red = QColor(t["danger"]).name()
+            window._show_page("History")
+            window.history_filter_edit.setFocus()
+            settle()
+            [row] = window._history_rows()
+            actions = buttons(row)
+            assert list(actions) == ["Copy", "Play", _RETRANSCRIBE_LABEL, "Delete…"], list(actions)
+            window._show_page("Home")
+            settle()
+            home_copy = buttons(window.home._recent_frame)["Copy"]
+            for button in (home_copy, *actions.values()):
+                assert button.property("quiet") is True and button.height() >= 24, button.text()
+
+            # Ground and edge are the parent's own, so nothing is painted there.
+            window._show_page("History")
+            settle()
+            blank = drawn(actions["Copy"])
+            for button in actions.values():
+                border, fill = edge(button)
+                assert border == fill, f"{button.text()} is framed at rest"
+            delete, copy = actions["Delete…"], actions["Copy"]
+            assert red not in drawn(delete), "Delete… is red at rest"
+            for button, ring in ((copy, theme.ACCENT), (delete, red)):
+                rest = edge(button)
+                button.setFocus(Qt.FocusReason.TabFocusReason)
+                settle()
+                assert edge(button)[0] == QColor(ring).name(), (button.text(), edge(button))
+                window.history_filter_edit.setFocus()
+                button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+                QTest.mouseMove(button)
+                assert edge(button)[1] != rest[1], f"{button.text()} has no hover surface"
+                button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+                QTest.mouseMove(window.history_filter_edit)
+            copy.setEnabled(False)
+            disabled = drawn(copy)
+            assert disabled != blank and QColor(t["text"]).name() not in disabled
+            copy.setEnabled(True)
+
+            def places(root) -> list:
+                kinds = root.findChildren(QPushButton) + root.findChildren(QLabel)
+                return [w.geometry() for w in kinds if w is not copy and w is not home_copy]
+
+            for ok in (True, False):
+                qtutil.copy_to_clipboard = lambda _text, ok=ok: ok
+                for page, button, root in (
+                    ("History", copy, row), ("Home", home_copy, window.home._recent_frame),
+                ):
+                    window._show_page(page)
+                    settle()
+                    if page == "Home":  # showing it builds its rows anew
+                        button = home_copy = buttons(root)["Copy"]
+                    before = places(root)
+                    button.click()
+                    settle()
+                    assert button.text() == ("Copied ✓" if ok else "Copy failed"), button.text()
+                    assert places(root) == before, f"{button.text()} moved a neighbour on {page}"
+                    assert button.width() >= button.sizeHint().width(), "the outcome is cut off"
+                    button.setText("Copy")
+                    settle()
+            window._show_page("History")
+            settle()
+            before = [w.geometry() for w in actions.values()]
+            actions["Play"].click()
+            settle()
+            assert actions["Play"].text() == "Stop"
+            assert [w.geometry() for w in actions.values()] == before, "Play/Stop moves the row"
+        finally:
+            qtutil.copy_to_clipboard = real_copy
+            window.hide()
+            _delete_now(app, window)
 
 
 def _history_delete_takes_the_recording_only_with_the_transcript():
@@ -26087,11 +26377,12 @@ def _gui_construction():
         window._on_update_check_failed("the server did not answer in time.")
         failed = window.update_status.text()
         assert re.fullmatch(
-            r"Update check failed at \d{2}:\d{2}: the server did not answer in time\.",
-            failed,
+            r"Tried at \d{2}:\d{2}: the server did not answer in time\.", failed,
         ), failed
         assert window.update_status.property("role") == "error"
-        assert window.update_check_button.accessibleDescription() == failed
+        # Read out with the headline, which says what was tried.
+        voiced = window.update_check_button.accessibleDescription()
+        assert voiced == f"Update check failed. {failed}", voiced
 
         # Idle guard: a hotkey press still queued in App is applied before the
         # state is read, so a test can't take the microphone/listener while a
@@ -27751,8 +28042,7 @@ def _settings_updates_lists_the_release_history():
             )
             updater.can_self_update = lambda: False
             assert window.update_list.accessibleName() == "Release history"
-            assert not window.update_more_button.isEnabled()
-            assert window.update_more_button.toolTip()
+            assert window.update_more_button.isHidden()
 
             def labels():
                 return [lst.item(row).text() for row in range(lst.count())]
@@ -27767,7 +28057,7 @@ def _settings_updates_lists_the_release_history():
             assert marked() == [3], labels()
             assert _update_verdict(window.update_status.text()) == "3 newer releases available."
             assert window.update_more_hint.text() == f"Showing {step} of 30 releases."
-            assert window.update_more_button.isEnabled()
+            assert not window.update_more_button.isHidden()
             # The latest is preselected and installable.
             assert lst.currentRow() == 0
             assert "v2026.07.30.1" in window.update_changelog.toPlainText()
@@ -27824,7 +28114,7 @@ def _settings_updates_lists_the_release_history():
             assert "v2026.07.25.1" in window.update_changelog.toPlainText()
             assert window.update_more_hint.text() == f"Showing {2 * step} of 30 releases."
             assert marked() == [3]
-            # The last step greys the button out: keyboard focus goes to the
+            # The last step takes the button away: keyboard focus goes to the
             # list the rows went into, not to whatever follows in Tab order.
             window.show()
             window.update_more_button.setFocus()
@@ -27833,17 +28123,16 @@ def _settings_updates_lists_the_release_history():
             assert lst.count() == 30
             assert window.focusWidget() is lst, window.focusWidget()
             assert lst.currentRow() == 5, "focus moved the selection"
-            # Everything listed: no more to show, and the button says so.
+            # Everything listed: no more to show, and no button for it.
             assert window.update_more_hint.text() == "Showing all 30 releases."
-            assert not window.update_more_button.isEnabled()
-            assert window.update_more_button.toolTip()
+            assert window.update_more_button.isHidden()
             window._show_more_releases()
             assert lst.count() == 30
 
             # A check empties the list and says why the button is out; its
             # result starts over at the default window.
             window._check_updates()
-            assert lst.count() == 0 and not window.update_more_button.isEnabled()
+            assert lst.count() == 0 and window.update_more_button.isHidden()
             assert not button.isEnabled() and button.toolTip() == _INSTALL_CHECKING_TIP
             window._on_update_check_done(releases)
             assert lst.count() == step and lst.currentRow() == 0
@@ -27855,13 +28144,16 @@ def _settings_updates_lists_the_release_history():
             window.update_more_button.click()
             window.update_more_button.click()
             assert window.update_more_hint.text() == "Showing the latest 30 releases."
-            assert not window.update_more_button.isEnabled()
-            assert "releases page" in window.update_more_button.toolTip()
+            assert window.update_more_button.isHidden()
+            assert "releases page" in window.update_more_hint.toolTip()
 
             # Nothing newer: the running build is preselected, changelog shown.
             running(30)
             window._on_update_check_done(releases)
-            assert _update_verdict(window.update_status.text()) == "You're on the latest version."
+            assert _update_verdict(window.update_check_button.accessibleDescription()) == (
+                "Up to date."
+            )
+            assert window.update_status.text().startswith("Checked at ")
             assert lst.count() == step and marked() == [0]
             assert lst.currentRow() == 0
             assert "v2026.07.30.1" in window.update_changelog.toPlainText()
@@ -27880,7 +28172,7 @@ def _settings_updates_lists_the_release_history():
             window._on_update_check_done(releases)
             assert lst.count() == 30 and not marked()
             assert _update_verdict(window.update_status.text()) == "30 newer releases available."
-            assert not window.update_more_button.isEnabled()
+            assert window.update_more_button.isHidden()
 
             # Running a build the list does not carry, nothing newer: older
             # rows only, none marked, the first one shown but not installable.
@@ -27894,13 +28186,143 @@ def _settings_updates_lists_the_release_history():
             # Nothing published at all.
             window._on_update_check_done([])
             assert lst.count() == 0 and window.update_more_hint.isHidden()
-            assert not window.update_more_button.isEnabled()
+            assert window.update_more_button.isHidden()
             assert not button.isEnabled() and "nothing to install" in button.toolTip()
         finally:
             updater.current_version, updater.can_self_update = real_current, real_self_update
             _settings_module.threading = real_threading
             window.deleteLater()
             app.processEvents()
+
+
+def _updates_page_says_each_thing_once():
+    """Settings → Updates: the line under the headline is hidden where it would
+    repeat it, the release history says in one line why it is empty instead of
+    showing an empty box, and the install button is only there once a newer
+    release is known. The installed version sits level with its label."""
+    import threading
+    import types
+
+    from PySide6.QtCore import QPoint
+
+    from listen_to_me import settings_ui as _settings_module
+    from listen_to_me import updater
+    from listen_to_me.settings_ui import SettingsWindow
+
+    class _Unstarted:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    def mk(day):
+        tag = f"v2026.07.{day:02d}.1"
+        return updater.Release(
+            tag=tag, name=tag, body="- One\n- Two\n- Three\n- Four\n- Five\n- Six",
+            published_at=f"2026-07-{day:02d}T00:00:00Z", html_url="https://github.com/x",
+            prerelease=False, asset_url="https://github.com/a.exe", asset_name="a.exe",
+            asset_size=2 * 1024 * 1024,
+        )
+
+    app = _themed_qapp()
+    releases = [mk(day) for day in range(30, 0, -1)]
+    real_current, real_self_update = updater.current_version, updater.can_self_update
+    real_threading = _settings_module.threading
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            _settings_module.threading = types.SimpleNamespace(
+                Thread=_Unstarted, Event=threading.Event
+            )
+            updater.can_self_update = lambda: True
+            updater.current_version = lambda: (2026, 7, 27, 1)
+            headline, line = window.update_banner_title, window.update_status
+            why, lst = window.update_empty_hint, window.update_list
+            assert why.text() == "Not checked yet." and window.update_button.isHidden()
+            window.show()
+            window._show_page("Updates")  # starts a check, which never answers here
+
+            def settle() -> None:
+                for _ in range(4):
+                    app.processEvents()
+
+            def empty(reason: str) -> None:
+                settle()
+                assert not lst.isVisible() and not window.update_more_button.isVisible()
+                assert why.isVisible() and reason in why.text(), why.text()
+                assert window._release_box.height() < 5 * why.fontMetrics().height(), (
+                    window._release_box.height()
+                )
+                assert window.update_button.isHidden(), "an install button with nothing to install"
+
+            def baseline(widget) -> int:
+                middle = widget.mapTo(window, QPoint(0, 0)).y() * 2 + widget.height()
+                return round(middle / 2)
+
+            assert headline.text() == "Checking for updates…" and not line.isVisible()
+            # The hidden line is still what the focused button reads out.
+            assert window.update_check_button.accessibleDescription() == headline.text()
+            empty("Waiting")
+            value = window.update_current_label
+            [label] = [
+                w for w in value.parentWidget().parentWidget().findChildren(type(value))
+                if w.text() == "Installed:"
+            ]
+            for other in (label, window.update_check_button):
+                assert abs(baseline(value) - baseline(other)) <= 1, (
+                    baseline(value), baseline(other),
+                )
+
+            window._on_update_check_failed("no connection")
+            assert line.isVisible() and headline.text() not in line.text()
+            assert line.text().endswith("no connection"), line.text()
+            empty("failed")
+
+            # An update: as many bullets as there may be, one action.
+            window._check_updates()
+            window._on_update_check_done(releases)
+            settle()
+            assert headline.text() == "Update available: v2026.07.30.1 (2.0 MB)", headline.text()
+            assert line.isVisible() and line.text().startswith("3 newer releases available. ")
+            assert window._update_bullets_label.text().count("<li>") == 5
+            button = window.update_button
+            assert button.isVisible() and button.isEnabled()
+            assert button.text() == "Download && install…"
+            assert lst.isVisible() and lst.height() >= lst.minimumHeight() and not why.isVisible()
+            more = window.update_more_button
+            assert more.isVisible() and more.width() <= more.sizeHint().width(), more.width()
+            # An older row cannot be installed; the button stays and says why.
+            lst.setCurrentRow(5)
+            assert button.isVisible() and not button.isEnabled() and button.toolTip()
+            lst.setCurrentRow(0)
+
+            # The download's own line, too, and its progress once there is one.
+            window._update_download_label = "v2026.07.30.1"
+            window._set_update_banner_headline("Downloading v2026.07.30.1…")
+            window._set_update_status("Downloading v2026.07.30.1…")
+            assert not line.isVisible()
+            window._on_update_progress(1024 * 1024, 2 * 1024 * 1024)
+            assert line.isVisible() and "1.0 MB of 2.0 MB" in line.text(), line.text()
+
+            # A failed check after one that worked keeps the list and its offer.
+            window._check_updates()
+            empty("Waiting")
+            window._on_update_check_failed("no connection")
+            settle()
+            assert lst.isVisible() and lst.count() and not why.isVisible()
+            assert button.isVisible() and button.isEnabled()
+
+            updater.current_version = lambda: (2026, 7, 30, 1)
+            window._on_update_check_done(releases)
+            assert button.isHidden() and headline.text() == "Up to date"
+            window._on_update_check_done([])
+            empty("No releases found.")
+        finally:
+            updater.current_version, updater.can_self_update = real_current, real_self_update
+            _settings_module.threading = real_threading
+            window.hide()
+            _delete_now(app, window)
 
 
 def _home_stat_cards_are_buttons():
@@ -30362,6 +30784,7 @@ _LIGHT_CHECKS = [
      _copy_last_transcript_says_why_there_is_nothing),
     ("history search matching", _history_search_matching),
     ("history search matches the date", _history_search_matches_the_date),
+    ("history search matches the day names", _history_search_matches_the_day_names),
     ("history search takes phrases and exclusions", _history_search_takes_phrases_and_exclusions),
     ("history preview cuts long transcripts", _history_preview_cuts_long_transcripts),
     ("history deletes one entry", _history_delete_one_entry),
@@ -30610,6 +31033,9 @@ _LIGHT_CHECKS = [
     ("surfaces name an unreadable history", _surfaces_name_an_unreadable_history),
     ("history page lists a failed take", _history_page_lists_a_failed_take),
     ("history page joins recordings to transcripts", _history_page_joins_recordings_to_transcripts),
+    ("history page belongs to the transcripts", _history_page_belongs_to_the_transcripts),
+    ("history days follow the calendar", _history_days_follow_the_calendar),
+    ("row actions are quiet", _row_actions_are_quiet),
     ("history delete takes the recording only with the transcript",
      _history_delete_takes_the_recording_only_with_the_transcript),
     ("playback plays a kept recording", _playback_plays_a_kept_recording),
@@ -30643,6 +31069,7 @@ _LIGHT_CHECKS = [
     ("saved empty prompt shows what was stored", _saved_empty_prompt_shows_what_was_stored),
     ("settings updates lists the release history",
      _settings_updates_lists_the_release_history),
+    ("updates page says each thing once", _updates_page_says_each_thing_once),
     ("elastic hint in a form is as tall as its text",
      _elastic_hint_in_a_form_is_as_tall_as_its_text),
     ("selectable hint in a form comes to rest", _selectable_hint_in_a_form_comes_to_rest),

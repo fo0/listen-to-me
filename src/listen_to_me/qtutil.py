@@ -427,6 +427,49 @@ def busy_cursor() -> Iterator[None]:
         QApplication.restoreOverrideCursor()
 
 
+def width_for(button, *labels: str) -> int:
+    """How wide `button` is with the widest of `labels` on it. Measured through
+    the real size hint (style, padding and font all count) rather than by
+    comparing string lengths."""
+    original = button.text()
+    widest = 0
+    for label in labels:
+        button.setText(label)
+        widest = max(widest, button.sizeHint().width())
+    button.setText(original)
+    return widest
+
+
+def pin_width(button, *labels: str) -> None:
+    """Stop `button` from resizing when its label is swapped at runtime.
+
+    A control that changes width while the user is pressing it can move out
+    from under the cursor, so the release lands nowhere and the click is
+    lost — the very failure the Updates page was already reported for.
+    """
+    button.setMinimumWidth(width_for(button, *labels))
+
+
+def quiet_button(*labels: str):
+    """An action inside a list row, in the quiet look of theme.py, reading
+    `labels[0]`. Name every label it can show: it is wide enough for each of
+    them, so none that changes moves its neighbours. A Copy button is the
+    first of its group instead and grows into the free space on its left
+    (`copy_with_feedback`): as wide as its rare "Copy failed" it would stand
+    apart from the others all the time."""
+    from PySide6.QtWidgets import QPushButton
+
+    button = QPushButton(labels[0])
+    button.setProperty("quiet", True)  # before the width is measured
+    if len(labels) > 1:
+        pin_width(button, *labels)
+    return button
+
+
+# What a Copy button reads after a click: it worked, it did not.
+COPY_OUTCOMES = ("Copied ✓", "Copy failed")
+
+
 def copy_to_clipboard(text: str) -> bool:
     """Put `text` on the system clipboard; True when it got there.
 
@@ -499,22 +542,18 @@ def copy_with_feedback(text: str, button, *, label: str = "Copy") -> bool:
         return False
     # Pin the width across every label this button can show, once. Without it
     # the button (and in a transcript row, the text beside it) reflows as the
-    # label changes and again when it changes back — same trick as
-    # SettingsWindow._pin_width, applied where the labels are known.
+    # label changes and again when it changes back. A quiet one has room of its
+    # own to grow into, see `quiet_button`.
     if not button.property("copyWidthPinned"):
         button.setProperty("copyWidthPinned", True)
+        if not button.property("quiet"):
+            pin_width(button, label, *COPY_OUTCOMES)
         # Captured in the same one-shot branch, because `restore` below puts it
         # back: reading it at every call would let a second click while the
         # first flash is still pending "restore" that flash's own outcome.
         button.setProperty("copyBaseDescription", button.accessibleDescription())
-        widest = 0
-        for candidate in (label, "Copied ✓", "Copy failed"):
-            button.setText(candidate)
-            widest = max(widest, button.sizeHint().width())
-        button.setText(label)
-        button.setMinimumWidth(widest)
     ok = copy_to_clipboard(text)
-    outcome = "Copied ✓" if ok else "Copy failed"
+    outcome = COPY_OUTCOMES[0] if ok else COPY_OUTCOMES[1]
     button.setText(outcome)
     # The swapped label is the whole report, and Qt reads an explicit
     # accessible name *instead of* a button's text (QAccessibleButton::text) —
