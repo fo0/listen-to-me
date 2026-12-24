@@ -21942,6 +21942,12 @@ def _microphone_test_widget():
         assert widget.button.text() == "Test microphone (3 s)"
         assert "the level bar should move" in widget.button.toolTip()
         assert not widget.cancel_button.isEnabled() and widget.level_bar.value() == 0
+        # At rest it is one button: Cancel and the bar join it in its own row
+        # while a test runs, and that row keeps its height.
+        run_controls = (widget.cancel_button, widget.level_bar)
+        assert all(control.isHidden() for control in run_controls)
+        assert widget.level_bar.accessibleName() == "Microphone level"
+        resting = widget.layout().itemAt(0).sizeHint().height()
 
         for verdict, peak, text in (
             ("ok", 0.5, "Microphone works ✓ — peak level 50 %."),
@@ -21966,6 +21972,8 @@ def _microphone_test_widget():
             assert widget.is_running() and events == ["started"], events
             assert widget.status.text() == mtw.RECORDING_TEXT
             assert not widget.button.isEnabled() and widget.cancel_button.isEnabled()
+            assert not any(control.isHidden() for control in run_controls)
+            assert widget.layout().itemAt(0).sizeHint().height() == resting
             assert not widget.start(), "a second start while one records"
             assert _process_events_until(app, lambda: widget.level_bar.value() == 42), (
                 widget.level_bar.value()
@@ -21977,6 +21985,7 @@ def _microphone_test_widget():
             assert widget.button.accessibleDescription() == text, verdict
             assert events == ["started", mtw.DONE], events
             assert widget.button.isEnabled() and not widget.cancel_button.isEnabled()
+            assert all(control.isHidden() for control in run_controls)
             widget._worker.join(5)
         # The device is read when the test starts, the recording runs off the
         # main thread.
@@ -22016,9 +22025,11 @@ def _microphone_test_widget():
         answer.clear()
         answer.update(peak=0.5, rms=0.1, seconds=3.0, verdict="ok")
         events.clear()
+        widget.button.setFocus()
         assert widget.start()
         cancel = widget._cancel_event
         widget.cancel_button.click()
+        assert all(control.isHidden() for control in run_controls)
         assert cancel.is_set() and not widget.is_running()
         assert widget.status.text() == mtw.CANCELLED_TEXT and widget.level_bar.value() == 0
         assert events == ["started", mtw.CANCELLED], events
@@ -22030,6 +22041,8 @@ def _microphone_test_widget():
         assert widget.level_bar.value() == 0
         assert not widget.cancel(), "cancelling an idle test"
         assert _process_events_until(app, widget.button.isEnabled, seconds=2.0)
+        # Cancel vanished under the focus: it is back where the next run starts.
+        assert widget.focusWidget() is widget.button, widget.focusWidget()
 
         # can_start: a reason is shown and nothing starts; "" refuses quietly.
         refusal = [mtw.APP_BUSY_TEXT]
@@ -22171,6 +22184,20 @@ def _settings_audio_tests_the_microphone_through_the_widget():
             assert window.focusWidget() is window.tx_test_button, window.focusWidget()
             window._diag = engine
             window._show_page("Audio")
+            # The microphone test's own Cancel, which is hidden afterwards.
+            entered.clear()
+            gate.clear()
+            window._diag = _Engine()
+            window.mic_test_button.setFocus()
+            window.mic_test_button.click()
+            assert window.focusWidget() is window.mic_cancel_button, window.focusWidget()
+            assert entered.wait(5)
+            window.mic_cancel_button.click()
+            assert not window.mic_cancel_button.isVisible()
+            window.mic_test._worker.join(5)
+            window._diag_cooldown_timer.stop()
+            window._end_diag_cooldown()
+            assert window.focusWidget() is window.mic_test_button, window.focusWidget()
             window.hide()
 
             # Not while the app records — a press still queued counts.
@@ -23580,7 +23607,9 @@ def _picked_system_device_is_honoured_by_name():
             load([mic, mixer])
             assert "would be refused" in window._sys_audio_hint.text()
             pick(f"1: {mixer}")
-            assert "would be refused" not in window._sys_audio_hint.text()
+            assert window._sys_audio_hint.text() == (
+                "No loopback device found — the device above is recorded, whatever it captures."
+            ), window._sys_audio_hint.text()
             saved = window._collect()["system_audio"]
             assert (saved["device"], saved["device_name"]) == (1, mixer), saved
             assert not resolved(saved["device"], saved["device_name"], [mic, mixer]).refuse
@@ -23622,8 +23651,9 @@ def _picked_system_device_is_honoured_by_name():
 
 def _system_audio_hint_names_the_outputs_it_cannot_record():
     """The sentence the report was actually missing (#195): the card names the
-    outputs this machine has, says that none of them can be recorded directly,
-    and gives the platform's fix — in the order the user acts in.
+    outputs that cannot be recorded directly and gives the platform's fix — in
+    the order the user acts in, as a warning only while the source is in use,
+    and with no line at all once every output has its loopback device.
 
     A dropdown that can only ever offer input devices is not wrong, but on its
     own it is unusable: someone looking for "Speakers (Realtek)" has to read
@@ -23690,20 +23720,29 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
                 "win32",
             )
             assert "Stereo Mix" in help_text, help_text  # the platform took effect
-            hint = window._sys_audio_hint.text()
+            label, warning = window._sys_audio_hint, window._sys_audio_warning
+            hint = label.text()
             assert window._sys_candidates == 0
-            assert "⚠ No loopback device was found" in hint, hint
+            refused = "No loopback device found — a recording would be refused."
+            # The source is off (no hotkey): a fact, not an alarm.
+            assert warning.isHidden() and not warning.text(), warning.text()
+            assert hint.startswith(refused) and label.property("role") == "hint", hint
             assert (
-                "Your outputs are “Speakers (Realtek(R) Audio)” and “Jabra SPEAK 410 USB” "
-                "— none of them can be recorded directly on this build." in hint
+                "Not recordable directly: “Speakers (Realtek(R) Audio)” and "
+                "“Jabra SPEAK 410 USB”." in hint
             ), hint
             assert help_text in hint, hint
             # The order the user acts in: what is missing, then how to get it,
             # then the Refresh that picks it up without a restart.
-            assert hint.index("Your outputs are") < hint.index(help_text) < hint.index(
+            assert hint.index("Not recordable") < hint.index(help_text) < hint.index(
                 "Then press “Refresh”"
             ), hint
-            assert "no restart needed" in hint, hint
+            # In use, the refusal is a warning of its own, said once.
+            window.sys_hotkey_edit.setText("<ctrl>+<alt>+<shift>+<space>")
+            assert warning.text() == f"⚠ {refused}" and not warning.isHidden(), warning.text()
+            assert warning.property("role") == "warning"
+            assert refused not in label.text() and "Then press “Refresh”" in label.text()
+            assert label.property("role") == "hint"
 
             # --- shape 2: every output twinned (#194) — nothing to complain --
             help_text = _load_faked_system_devices(
@@ -23716,15 +23755,11 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
                 ["Speakers (Realtek(R) Audio)", "Jabra SPEAK 410 USB"],
                 "win32",
             )
-            hint = window._sys_audio_hint.text()
             assert window._sys_candidates == 2
-            assert "⚠" not in hint, hint
-            assert "Your outputs are" not in hint and "cannot be recorded" not in hint, hint
-            assert "Then press “Refresh”" not in hint, hint
-            # The platform's fix stays on screen even so: picking the monitor
-            # that belongs to the output actually in use is the part users get
-            # wrong.
-            assert help_text in hint, hint
+            assert label.isHidden() and not label.text(), label.text()
+            assert warning.isHidden() and not warning.text(), warning.text()
+            window.sys_hotkey_edit.setText("")
+            assert label.isHidden() and warning.isHidden()
 
             # --- shape 3: Linux monitors, one output without one ------------
             help_text = _load_faked_system_devices(
@@ -23736,14 +23771,10 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             hint = window._sys_audio_hint.text()
             assert "Monitor of" in help_text and "PipeWire" in help_text, help_text
             assert window._sys_candidates == 1
-            assert "⚠" not in hint, hint
-            # Named, and in the singular: there is a loopback device, just not
-            # for this output.
-            assert (
-                "No loopback device was found for “USB Speaker” — that output cannot "
-                "be recorded directly on this build." in hint
-            ), hint
-            assert help_text in hint, hint
+            # Only this output is named: there is a loopback device, just not
+            # for it, so nothing would be refused.
+            assert hint == f"Not recordable directly: “USB Speaker”. {help_text}", hint
+            assert warning.isHidden()
 
             # --- shape 4: one soundcard, four host APIs (the filter) --------
             # PortAudio lists every endpoint once per host API, plus two
@@ -23758,10 +23789,7 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             hint = window._sys_audio_hint.text()
             assert window._sys_candidates == 1, window._sys_candidates
             assert window._sys_missing_outputs == [], window._sys_missing_outputs
-            assert "cannot be recorded" not in hint and "Your outputs are" not in hint, hint
-            for phantom in _WINDOWS_PHANTOMS:
-                assert phantom not in hint, (phantom, hint)
-            assert help_text in hint, hint
+            assert not hint, hint
 
             # …and with no twin, the reported machine: ONE output named, the
             # one that exists, not six entries for one speaker.
@@ -23771,10 +23799,8 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             hint = window._sys_audio_hint.text()
             assert window._sys_candidates == 0
             assert window._sys_missing_outputs == [_ONE_SPEAKER], window._sys_missing_outputs
-            assert (
-                f"Your outputs are “{_ONE_SPEAKER}” — none of them can be recorded "
-                "directly on this build." in hint
-            ), hint
+            assert f"Not recordable directly: “{_ONE_SPEAKER}”." in hint, hint
+            assert help_text in hint, hint
             for phantom in _WINDOWS_PHANTOMS:
                 assert phantom not in hint, (phantom, hint)
             assert "and 3 more" not in hint, hint  # the bound spent on duplicates
@@ -27905,6 +27931,258 @@ def _tested_hotkey_operates_no_control():
             _delete_now(app, window)
 
 
+def _duration_field_reads_and_takes_durations():
+    """The two "Max recording length" fields hold seconds and speak in
+    durations. Whatever is typed counts at once — Ctrl+S saves mid-word — and a
+    bare number keeps the unit the field showed before the typing. An odd value
+    nobody touches stays what it is."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+
+    from listen_to_me.duration_spin import DurationSpinBox
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    host, field, elsewhere = QWidget(), DurationSpinBox(), QPushButton()
+    field.setRange(10, 3600)
+    layout = QVBoxLayout(host)
+    layout.addWidget(field)
+    layout.addWidget(elsewhere)
+    host.show()
+    host.activateWindow()
+    try:
+        assert _process_events_until(app, host.isActiveWindow)
+        for start, typed, seconds, shown in (
+            (300, "10", 600, "10 min"),
+            (45, "30", 30, "30 s"),
+            (300, "0.5", 30, "30 s"),  # a value below a minute on the way changes no unit
+            (3600, "20", 1200, "20 min"),
+            (300, "90 s", 90, "1 min 30 s"),
+            (300, "1 min 30 s", 90, "1 min 30 s"),
+            (300, "1:30", 90, "1 min 30 s"),
+            (300, "1 h", 3600, "1 h"),
+            (300, "1.5 min", 90, "1 min 30 s"),
+            (300, "1,5 min", 90, "1 min 30 s"),
+            (300, "7 cats", 300, "5 min"),
+            (300, "-", 300, "5 min"),
+            (300, "90", 3600, "1 h"),
+            (300, "2 s", 10, "10 s"),
+            (300, "9" * 400, 3600, "1 h"),
+        ):
+            field.setValue(start)
+            field.selectAll()
+            QTest.keyClicks(field, typed)
+            assert field.value() == seconds, (typed[:12], field.value())
+            QTest.keyClick(field, Qt.Key.Key_Return)
+            assert (field.value(), field.text()) == (seconds, shown), (typed[:12], field.text())
+            # Leaving the field does what Return does.
+            field.setValue(start)
+            field.setFocus()
+            field.selectAll()
+            QTest.keyClicks(field, typed)
+            elsewhere.setFocus()
+            assert (field.value(), field.text()) == (seconds, shown), (typed[:12], field.text())
+        for value, up, down in (
+            (60, 70, 50), (110, 120, 100), (120, 180, 110), (150, 180, 120),
+            (95, 100, 90), (10, 20, 10), (3600, 3600, 3540),
+        ):
+            for key, after in ((Qt.Key.Key_Up, up), (Qt.Key.Key_Down, down)):
+                field.setValue(value)
+                QTest.keyClick(field, key)
+                assert field.value() == after, (value, key, field.value())
+        # Wide enough for every text, not only for the two limits Qt measures.
+        field.setValue(59 * 60 + 50)
+        room = field.sizeHint().width() - field.fontMetrics().horizontalAdvance(field.text())
+        field.setRange(3590, 3590)
+        assert room >= field.sizeHint().width() - field.fontMetrics().horizontalAdvance(
+            field.text()
+        ), "the longest duration does not fit"
+    finally:
+        _delete_now(app, host)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["max_seconds"] = 95
+        window = SettingsWindow(stub)
+        try:
+            assert window.max_seconds_spin.text() == "1 min 35 s"
+            assert window.sys_max_seconds_spin.text() == "15 min"
+            assert window._collect()["max_seconds"] == 95
+            assert window._collect()["system_audio"]["max_seconds"] == 900
+            window.auto_stop_spin.setValue(4)
+            assert window.auto_stop_spin.text() == "4 s"
+        finally:
+            _delete_now(app, window)
+
+
+def _general_lines_show_only_when_they_say_something():
+    """Settings → General: the hotkey is tested from its own row, whose status
+    line exists only while it has text — also once a success has faded — and
+    the SSL warning only while the box is ticked, saved or not."""
+    from PySide6.QtWidgets import QLabel
+
+    from listen_to_me import qtutil
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        window = SettingsWindow(stub)
+        try:
+            row = window.hotkey_edit.parentWidget()
+            assert window.hotkey_test_button.parentWidget() is row
+            form, status = window._general_form, window.hotkey_test_status
+            assert not form.isRowVisible(status) and status.isHidden()
+            window._set_hotkey_test_status("Press Ctrl+Alt+Space now…")
+            assert form.isRowVisible(status) and not status.isHidden()
+            fade = []
+            real, qtutil.QTimer = qtutil.QTimer, type(
+                "_Now", (), {"singleShot": staticmethod(lambda _ms, slot: fade.append(slot))}
+            )
+            try:
+                window._set_hotkey_test_status("Hotkey works ✓", success=True)
+            finally:
+                qtutil.QTimer = real
+            assert form.isRowVisible(status) and len(fade) == 1
+            fade[0]()
+            assert not form.isRowVisible(status), "an empty status row stays"
+
+            network = window.chk_insecure_ssl.parentWidget().parentWidget()
+            (warning,) = [
+                label for label in network.findChildren(QLabel) if label.text().startswith("⚠")
+            ]
+            assert warning.isHidden(), "the warning shows while the option is off"
+            window.chk_insecure_ssl.setChecked(True)
+            assert not warning.isHidden() and warning.property("role") == "warning"
+            window.chk_insecure_ssl.setChecked(False)
+            assert warning.isHidden()
+        finally:
+            _delete_now(app, window)
+
+        stub.cfg["insecure_ssl"] = True
+        window = SettingsWindow(stub)
+        try:
+            shown = [
+                label.text() for label in window.findChildren(QLabel)
+                if label.text().startswith("⚠ Disables TLS") and not label.isHidden()
+            ]
+            assert shown, "a saved insecure_ssl opens without its warning"
+        finally:
+            _delete_now(app, window)
+
+
+def _footer_says_what_is_not_saved():
+    """The footer reads "Unsaved changes" exactly while the window holds
+    something Save would write: after an edit on any page, on an app row added
+    later too, gone once the value is back or a tray choice moved the config
+    under the open window. A confirmation or an error keeps the line."""
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.qtutil import set_status_feedback
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        window = SettingsWindow(stub)
+        note, timer = window.footer_status, window._unsaved_timer
+        note_text = "Unsaved changes"
+
+        def shown() -> str:
+            """The note once the debounce has run — by hand, not by the clock.
+            An edit that did not arm it leaves the old text."""
+            if timer.isActive():
+                timer.stop()
+                timer.timeout.emit()
+            return note.text()
+
+        try:
+            assert timer.isSingleShot() and 100 <= timer.interval() <= 500
+            assert shown() == "", "a fresh window claims an edit"
+            spin, line, box = window.max_seconds_spin, window.a_url_edit, window.chk_beep
+            prompt, slider = window.initial_prompt_edit, window.beep_volume_slider
+            combo, days = window.clipboard_combo, window.history_days_spin
+            temperature = window.a_temp_spin
+            for name, edit, undo in (
+                ("spin box", lambda: spin.setValue(600), lambda: spin.setValue(300)),
+                ("text field", lambda: line.setText("x"),
+                 lambda: line.setText(window.cfg["assistant"]["base_url"])),
+                ("check box", box.toggle, box.toggle),
+                ("radio button", lambda: window.rb_hold.setChecked(True),
+                 lambda: window.rb_toggle.setChecked(True)),
+                ("long text", lambda: prompt.setPlainText("x"), lambda: prompt.setPlainText("")),
+                ("slider", lambda: slider.setValue(slider.value() - 5),
+                 lambda: slider.setValue(slider.value() + 5)),
+                ("dropdown", lambda: combo.setCurrentIndex(2),
+                 lambda: combo.setCurrentText(window._saved_label)),
+                ("day count", lambda: days.setValue(days.value() + 1),
+                 lambda: days.setValue(days.value() - 1)),
+                ("decimal", lambda: temperature.setValue(temperature.value() + 0.1),
+                 lambda: temperature.setValue(window.cfg["assistant"]["temperature"])),
+            ):
+                window._saved_label = combo.currentText()
+                edit()
+                assert timer.isActive(), f"{name}: the edit is not noticed"
+                assert shown() == note_text, name
+                assert note.property("role") == "hint", name
+                undo()
+                assert shown() == "", f"{name}: the note outlives the undone edit"
+
+            # An app row added while the window is open, edited and removed.
+            rows = len(window._target_rows)
+            window._add_target_row({"name": "", "enabled": False, "mode": "hold", "hotkey": ""})
+            assert shown() == note_text
+            added = window._target_rows[-1]
+            window._saved_snapshot = window._collect()
+            window._on_edited()
+            assert shown() == ""
+            added.chk_enabled.setChecked(True)
+            assert shown() == note_text, "a new row's editors are not watched"
+            added.chk_enabled.setChecked(False)
+            assert shown() == ""
+            window._remove_target_row(added)
+            assert len(window._target_rows) == rows and shown() == note_text
+            window._saved_snapshot = window._collect()
+            window._on_edited()
+            assert shown() == ""
+
+            # The tray writes the same keys: no edit, no note — and an unsaved
+            # choice the tray then makes too is none any more.
+            stub.cfg["language"] = "de"
+            window.sync_language()
+            assert shown() == ""
+            window.chk_o_enabled.toggle()
+            assert shown() == note_text
+            stub.cfg["overlay"]["enabled"] = window.chk_o_enabled.isChecked()
+            window.sync_overlay()
+            assert shown() == "", "the tray's choice left the note behind"
+            stub.cfg["assistant"]["enabled"] = not stub.cfg["assistant"]["enabled"]
+            window.sync_assistant()
+            assert shown() == ""
+            # A device known by its index alone: the late scan is no edit.
+            stub.cfg["input_device"] = 3
+            window.sync_input_device()
+            window._show_page("Audio")
+            assert shown() == "", "opening the Audio page reads as an edit"
+
+            # A confirmation has the line, then the truth has it again.
+            spin.setValue(600)
+            set_status_feedback(note, "Settings applied ✓", success=True)
+            assert shown() == "Settings applied ✓"
+            window._footer_status_timer.timeout.emit()
+            assert note.text() == note_text and note.property("role") == "hint"
+            spin.setValue(300)
+            assert shown() == ""
+            set_status_feedback(note, "Could not open your browser", error=True)
+            spin.setValue(600)
+            assert shown() == "Could not open your browser"
+            window._footer_status_timer.timeout.emit()
+            assert note.property("role") == "error"
+        finally:
+            _delete_now(app, window)
+
+
 def _settings_search_popup_and_disambiguation():
     """SettingsSearch widens its completer popup to >= 400 px and disambiguates
     duplicate labels on the same page so neither Audio max-length setting is
@@ -27925,7 +28203,7 @@ def _settings_search_popup_and_disambiguation():
             audio_max = [
                 key
                 for key in window.settings_search._index
-                if "Max recording length (s)" in key and key.endswith("Audio")
+                if "Max recording length" in key and key.endswith("Audio")
             ]
             assert len(audio_max) == 2, f"expected 2 Audio max-length entries, got {audio_max}"
             lowered = [k.lower() for k in audio_max]
@@ -29255,6 +29533,7 @@ _LIGHT_CHECKS = [
     ("settings names a prompt beyond the window", _settings_prompt_window_hint),
     ("settings engine auto-configures for this PC",
      _settings_engine_auto_configures_for_this_pc),
+    ("duration field reads and takes durations", _duration_field_reads_and_takes_durations),
     ("microphone test widget", _microphone_test_widget),
     ("settings audio tests the microphone through the widget",
      _settings_audio_tests_the_microphone_through_the_widget),
@@ -29290,6 +29569,9 @@ _LIGHT_CHECKS = [
     ("hotkey dialog guides without resizing", _hotkey_dialog_guides_without_resizing),
     ("own hotkey operates no control", _own_hotkey_operates_no_control),
     ("tested hotkey operates no control", _tested_hotkey_operates_no_control),
+    ("general lines show only when they say something",
+     _general_lines_show_only_when_they_say_something),
+    ("footer says what is not saved", _footer_says_what_is_not_saved),
     ("settings search popup and duplicate disambiguation",
      _settings_search_popup_and_disambiguation),
     ("home what's new and persistent update state",

@@ -58,7 +58,7 @@ def build_index(pages) -> dict[str, tuple[str, QWidget]]:
     `pages`, (title, page) pairs in sidebar order; hidden rows are left out.
 
     Duplicate labels on the same page (e.g. Audio's Microphone vs System audio
-    "Max recording length (s)") are disambiguated with their enclosing
+    "Max recording length") are disambiguated with their enclosing
     QGroupBox title so neither setting is dropped."""
     index: dict[str, tuple[str, QWidget]] = {}
     for title, page in pages:

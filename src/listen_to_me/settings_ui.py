@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QTextDocument,
 )
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QAbstractSpinBox,
     QApplication,
     QButtonGroup,
@@ -125,6 +126,7 @@ from .config import (
 )
 from .device_picks import Pick
 from .diagnostics import DiagnosticsEngine, model_cache_status
+from .duration_spin import DurationSpinBox
 from .failed_takes_text import (
     MAX_RETENTION_DAYS,
     MIN_RETENTION_DAYS,
@@ -137,7 +139,7 @@ from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .integrations import modifier_hold_target, own_hotkey_fired
 from .keymap import hotkey_label, readable_keys
-from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, app_busy
+from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, StatusLabel, app_busy
 from .mute_target_row import MuteTargetRow
 # The transcript-bubble anchor's vocabulary lives with the placement that
 # reads it, so the dropdown can never offer a value overlay.py cannot place
@@ -297,6 +299,9 @@ _INSTALL_BUSY_TIP = "A download is running — cancel it to pick a different rel
 # Appended to the running build's row in the release history.
 _RELEASE_INSTALLED_MARK = "   (installed)"
 
+# Footer: shown while the window holds something neither Apply nor Save wrote.
+_UNSAVED_NOTE = "Unsaved changes"
+
 # History page: the folder the last successful "Export…" wrote to, for the rest
 # of this run — the next export's save dialog opens there (history.
 # export_start_path). Module level, not on the window: the settings window is
@@ -364,14 +369,16 @@ _SYS_GROUP_UNCONFIRMED = "Selected earlier — not used until you pick it again 
 # to "where are my outputs?", in the list itself. Without it the group would
 # be empty and the microphones below it would read as the answer.
 _SYS_NO_LOOPBACK_ROW = "None found — nothing here can record the computer's output"
-# What the feature does, in the one place both the hint and the tooltips point
-# at. Kept short: the platform-specific instruction that follows it
-# (system_audio_help) is the part the user has to act on.
+# What the feature does: the (i) beside its hotkey. The line under the card is
+# left to what is wrong on this machine (_refresh_system_audio_hint).
 _SYSTEM_AUDIO_NOTE = (
-    "Records what the computer plays — a call, a meeting, a video — instead of the "
-    "microphone, transcribes it and inserts the text at the cursor. Leave the hotkey "
-    "empty to switch this second source off entirely."
+    "Records what the computer plays — a call, a meeting, a video — through a loopback "
+    "input device instead of the microphone, transcribes it and inserts the text at the "
+    "cursor. An empty hotkey switches this source off — you can still start a "
+    "system-audio recording from the tray menu."
 )
+# Without a loopback device: with the hotkey set as a warning, else as a hint.
+_SYS_REFUSED = "No loopback device found — a recording would be refused."
 
 # The config sections _collect returns as nested dicts. Named once so the flat
 # copy loop in _apply_values and the merge below can never disagree about which
@@ -629,6 +636,11 @@ class SettingsWindow(QDialog):
         self._history_filter_timer.setSingleShot(True)
         self._history_filter_timer.setInterval(200)
         self._history_filter_timer.timeout.connect(self._refresh_history)
+        # The same for the footer's "Unsaved changes" (see _watch_edits).
+        self._unsaved_timer = QTimer(self)
+        self._unsaved_timer.setSingleShot(True)
+        self._unsaved_timer.setInterval(200)
+        self._unsaved_timer.timeout.connect(self._refresh_unsaved_note)
 
         # The sidebar groups the pages into sections: the Home hub (no header),
         # the settings proper, and the "around the app" pages
@@ -789,6 +801,11 @@ class SettingsWindow(QDialog):
         self.footer_status = QLabel("")
         self.footer_status.setProperty("role", "hint")
         elastic_label(self.footer_status, min_chars=12)
+        # elastic_label anchors to the top, for form rows; this one is a line
+        # among buttons.
+        self.footer_status.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         footer.addWidget(self.footer_status, 1)
         # "Close", not "Cancel": this is the app's main window, and the app
         # keeps running in the tray afterwards — "Cancel" reads like undoing
@@ -922,6 +939,7 @@ class SettingsWindow(QDialog):
         # Baseline for the unsaved-changes guard — taken after every page is
         # built, so "dirty" means the user actually changed something.
         self._saved_snapshot = self._collect()
+        self._watch_edits(self.stack)
 
     # ------------------------------------------------------ page helpers
 
@@ -949,6 +967,34 @@ class SettingsWindow(QDialog):
         """Clear transient footer feedback while leaving errors/warnings sticky."""
         if self.footer_status.property("role") not in ("error", "warning"):
             set_status_feedback(self.footer_status, "")
+            self._refresh_unsaved_note()
+
+    def _watch_edits(self, root: QWidget) -> None:
+        """Have every editor inside `root` re-check the footer's note. By kind,
+        not by name: an option added later needs no line here."""
+        for kind, signals in (
+            (QLineEdit, ("textChanged",)),
+            (QPlainTextEdit, ("textChanged",)),
+            # Both: the custom model's row is renamed without an index change.
+            (QComboBox, ("currentIndexChanged", "currentTextChanged")),
+            (QAbstractButton, ("toggled",)),
+            (QSpinBox, ("valueChanged",)),
+            (QDoubleSpinBox, ("valueChanged",)),
+            (QSlider, ("valueChanged",)),
+        ):
+            for widget in root.findChildren(kind):
+                for signal in signals:
+                    getattr(widget, signal).connect(self._on_edited)
+
+    def _on_edited(self, *_args) -> None:
+        self._unsaved_timer.start()
+
+    def _refresh_unsaved_note(self) -> None:
+        """Say in the footer whether something waits for Apply or Save. A
+        confirmation or an error on that line has priority — the confirmation's
+        own end comes back here."""
+        if self.footer_status.text() in ("", _UNSAVED_NOTE):
+            set_status_feedback(self.footer_status, _UNSAVED_NOTE if self._is_dirty() else "")
 
     def set_available_update(
         self,
@@ -1052,6 +1098,7 @@ class SettingsWindow(QDialog):
         """
         self._select_combo(self.language_combo, language_label(self.cfg["language"]))
         self._saved_snapshot["language"] = self._selected_language()
+        self._on_edited()  # an unsaved pick may equal the config now
         # The Home hub prints the language on a stat card; it is the surface
         # the user is most likely looking at when the tray menu closes.
         self.home.refresh()
@@ -1072,6 +1119,7 @@ class SettingsWindow(QDialog):
             pick = device_picks.stored(self.cfg, SOURCE_MIC)
             fill_microphone_combo(self.input_combo, pick, input_device_choices(pick.index)[0])
         self._saved_snapshot.update(self._microphone_values())
+        self._on_edited()
         # The Home hub names the microphone on a stat card.
         self.home.refresh()
 
@@ -1084,6 +1132,7 @@ class SettingsWindow(QDialog):
         on = assistant_profile(self.cfg["assistant"], SOURCE_MIC)["enabled"]
         self.chk_a_enabled.setChecked(on)
         self._saved_snapshot["assistant"]["enabled"] = self.chk_a_enabled.isChecked()
+        self._on_edited()
         # The Home hub lists "Assistant: On" among the active features.
         self.home.refresh()
 
@@ -1098,6 +1147,7 @@ class SettingsWindow(QDialog):
         """
         self.chk_o_enabled.setChecked(bool(self.cfg["overlay"]["enabled"]))
         self._saved_snapshot["overlay"]["enabled"] = self.chk_o_enabled.isChecked()
+        self._on_edited()
         # "Reset position" follows the applied setting: there is an icon to
         # move back again, or there no longer is one.
         self._refresh_overlay_reset_button()
@@ -1361,6 +1411,14 @@ class SettingsWindow(QDialog):
         pick.setToolTip("Records the next key combination you press — no typing needed.")
         pick.clicked.connect(self._pick_hotkey)
         hk.addWidget(pick)
+        self.hotkey_test_button = QPushButton("Test hotkey")
+        self.hotkey_test_button.setAutoDefault(False)
+        self.hotkey_test_button.setToolTip(
+            "Listen for the combination on the left for 10 seconds and confirm it "
+            "arrives — recording stays paused during the test, nothing is transcribed."
+        )
+        self.hotkey_test_button.clicked.connect(self._test_hotkey)
+        hk.addWidget(self.hotkey_test_button)
         form.addRow(
             make_label_with_info(
                 "Global hotkey:",
@@ -1379,6 +1437,8 @@ class SettingsWindow(QDialog):
         self._general_form = form
         self.hotkey_edit.textChanged.connect(self._refresh_hotkey_error)
         self._refresh_hotkey_error()
+        self.hotkey_test_status = StatusLabel()
+        self.hotkey_test_status.add_to_form(form)
 
         modes = QWidget()
         mv = QVBoxLayout(modes)
@@ -1396,22 +1456,6 @@ class SettingsWindow(QDialog):
         mv.addWidget(self.rb_hold)
         form.addRow("Hotkey mode:", modes)
 
-        hotkey_test = QWidget()
-        ht = QHBoxLayout(hotkey_test)
-        ht.setContentsMargins(0, 0, 0, 0)
-        ht.setSpacing(8)
-        self.hotkey_test_button = QPushButton("Test hotkey")
-        self.hotkey_test_button.setAutoDefault(False)
-        self.hotkey_test_button.setToolTip(
-            "Listen for the combination above for 10 seconds and confirm it "
-            "arrives — recording stays paused during the test, nothing is transcribed."
-        )
-        self.hotkey_test_button.clicked.connect(self._test_hotkey)
-        ht.addWidget(self.hotkey_test_button)
-        self.hotkey_test_status = self._hint("", elastic=True, selectable=True)
-        ht.addWidget(self.hotkey_test_status, 1)
-        form.addRow("", hotkey_test)
-
         insert = QWidget()
         iv = QVBoxLayout(insert)
         iv.setContentsMargins(0, 0, 0, 0)
@@ -1426,6 +1470,7 @@ class SettingsWindow(QDialog):
         (self.rb_type if self.cfg["injection_mode"] == "type" else self.rb_paste).setChecked(True)
         iv.addWidget(self.rb_paste)
         iv.addWidget(self.rb_type)
+        iv.addSpacing(8)  # how it is inserted above, what is inserted below
         self.chk_append_space = self._checkbox(
             "Add a space after each transcript",
             self.cfg["append_space"],
@@ -1602,6 +1647,8 @@ class SettingsWindow(QDialog):
             "⚠ Disables TLS certificate verification for all connections, including updates.",
             warning=True,
         )
+        ssl_warn.setVisible(self.chk_insecure_ssl.isChecked())
+        self.chk_insecure_ssl.toggled.connect(ssl_warn.setVisible)
         nv.addWidget(ssl_warn)
         layout.addWidget(network)
 
@@ -2320,19 +2367,19 @@ class SettingsWindow(QDialog):
         # back the device that is stored.
         self.input_combo.addItem(SYSTEM_DEFAULT_DEVICE)
 
-        self.max_seconds_spin = QSpinBox()
+        self.max_seconds_spin = DurationSpinBox()
         self.max_seconds_spin.setRange(10, 3600)
-        self.max_seconds_spin.setSingleStep(10)
         self.max_seconds_spin.setValue(self._to_int(self.cfg["max_seconds"], 300))
         self.max_seconds_spin.setToolTip(
             "Safety cap for a single recording — it stops automatically when the limit is reached."
         )
-        self.max_seconds_spin.setAccessibleName("Microphone max recording length (s)")
-        form.addRow("Max recording length (s):", self.max_seconds_spin)
+        self.max_seconds_spin.setAccessibleName("Microphone max recording length")
+        form.addRow("Max recording length:", self.max_seconds_spin)
 
         self.auto_stop_spin = QSpinBox()
         self.auto_stop_spin.setRange(0, 30)
         self.auto_stop_spin.setSpecialValueText("Off")
+        self.auto_stop_spin.setSuffix(" s")
         self.auto_stop_spin.setValue(
             min(30, max(0, self._to_int(self.cfg["auto_stop_silence"], 0)))
         )
@@ -2341,8 +2388,8 @@ class SettingsWindow(QDialog):
             "once the microphone has been quiet for this many seconds after you spoke. "
             "Off keeps recording until you press the hotkey again."
         )
-        self.auto_stop_spin.setAccessibleName("Stop after silence, in seconds")
-        form.addRow("Stop after silence (s):", self.auto_stop_spin)
+        self.auto_stop_spin.setAccessibleName("Stop after silence")
+        form.addRow("Stop after silence:", self.auto_stop_spin)
         # Greyed out under a hold hotkey, where releasing the key is the stop
         # (app.auto_stop_seconds ignores the value there). The General page is
         # built first, so its mode buttons exist by now.
@@ -2419,9 +2466,7 @@ class SettingsWindow(QDialog):
         sys_form.addRow(
             make_label_with_info(
                 "System audio hotkey:",
-                "Records what your computer plays (calls, meetings, videos) using a "
-                "loopback input device. Leave empty to disable the hotkey — you can "
-                "still start system-audio recording from the tray menu.",
+                _SYSTEM_AUDIO_NOTE,
                 buddy=self.sys_hotkey_edit,
             ),
             sys_hotkey_row,
@@ -2509,9 +2554,8 @@ class SettingsWindow(QDialog):
         # device that is stored instead of "Automatic".
         self.sys_device_combo.addItem(_SYSTEM_AUDIO_AUTO)
 
-        self.sys_max_seconds_spin = QSpinBox()
+        self.sys_max_seconds_spin = DurationSpinBox()
         self.sys_max_seconds_spin.setRange(10, 3600)
-        self.sys_max_seconds_spin.setSingleStep(10)
         self.sys_max_seconds_spin.setValue(
             self._to_int(self.cfg["system_audio"]["max_seconds"], 900)
         )
@@ -2521,8 +2565,8 @@ class SettingsWindow(QDialog):
             "recorded meeting is not a dictation; the whole take is held in memory and "
             "transcribed in one go, so a very long cap costs RAM and a long wait at the end."
         )
-        self.sys_max_seconds_spin.setAccessibleName("System audio max recording length (s)")
-        sys_form.addRow("Max recording length (s):", self.sys_max_seconds_spin)
+        self.sys_max_seconds_spin.setAccessibleName("System audio max recording length")
+        sys_form.addRow("Max recording length:", self.sys_max_seconds_spin)
         self.chk_sys_insert = self._checkbox(
             "Insert the transcript at the cursor",
             self.cfg["system_audio"]["insert_at_cursor"],
@@ -2533,13 +2577,16 @@ class SettingsWindow(QDialog):
         )
         sys_form.addRow("", self.chk_sys_insert)
 
-        # Visible, not a tooltip: on a machine with no loopback device this
-        # hint is the only thing between the user and a feature that looks
+        # Visible, not a tooltip: on a machine with no loopback device these
+        # lines are the only thing between the user and a feature that looks
         # broken — every take would be refused with nothing recorded. Text and
         # visibility are owned by _refresh_system_audio_hint.
-        self._sys_audio_hint = self._hint("", elastic=True)
-        self._refresh_system_audio_hint()
-        sys_form.addRow("", self._sys_audio_hint)
+        self._sys_audio_warning = StatusLabel()
+        self._sys_audio_warning.add_to_form(sys_form)
+        self._sys_audio_hint = StatusLabel()
+        self._sys_audio_hint.add_to_form(sys_form)
+        # An empty hotkey is the off switch, and that decides the tone.
+        self.sys_hotkey_edit.textChanged.connect(self._refresh_system_audio_hint)
         layout.addWidget(sys_card)
 
         layout.addStretch(1)
@@ -2779,6 +2826,8 @@ class SettingsWindow(QDialog):
         row = MuteTargetRow(data, self._capture_hotkey, self._remove_target_row)
         self._target_rows.append(row)
         self._targets_layout.addWidget(row)
+        self._watch_edits(row)
+        self._on_edited()
 
     def _remove_target_row(self, row: MuteTargetRow) -> None:
         """Take one app off the mute list, asking first when it holds anything.
@@ -2817,6 +2866,7 @@ class SettingsWindow(QDialog):
             self._target_rows.remove(row)
         self._targets_layout.removeWidget(row)
         row.deleteLater()
+        self._on_edited()
 
     def _build_assistant(self, title: str) -> QWidget:
         page, layout = self._page(title)
@@ -4007,66 +4057,50 @@ class SettingsWindow(QDialog):
         self.sys_hotkey_edit.setAccessibleDescription(reason)
         self._sys_form.setRowVisible(self._sys_hotkey_error, bool(reason))
 
-    def _refresh_system_audio_hint(self) -> None:
-        """The note under the System audio card: what the feature does, which
-        of this machine's outputs no loopback device covers, the platform's own
-        way to get one — and, when there is none at all, the Refresh press that
-        finishes the job.
+    def _refresh_system_audio_hint(self, *_args) -> None:
+        """The two lines under the System audio card: nothing while every
+        output has its loopback device, else what is missing and how to get it.
 
-        The help sentence stays on screen even when candidates were found —
-        picking the monitor that belongs to the output actually in use is the
-        part users get wrong. A scan that found nothing prepends the warning:
-        every take would then be refused with nothing recorded, and nothing
-        else on this page would say why. Unless a listed device is picked by
-        hand: that one is recorded from, whatever its name says.
+        The warning is for the state that needs one — a take would be refused
+        and the source is in use, i.e. its hotkey is set. With the source off
+        the hint states the same fact. A listed device picked by hand is
+        recorded from whatever its name says, so nothing is refused then.
 
         Naming the outputs is the half #195 was reported for: the dropdown can
         only ever offer input devices, so a user looking for "Speakers
-        (Realtek)" needs to read that their outputs exist, that none of them
-        can be recorded directly on this build, and what to do about it — in
-        that order, because that is the order they act in. `system_audio_help`
-        stays the single source of the platform instruction; the same sentence
-        goes into the notification that refuses a take, and two drifting copies
-        are how a user follows the one that no longer fits their system.
+        (Realtek)" needs to read that it cannot be recorded directly, and what
+        to do about it — in that order, because that is the order they act in.
+        `system_audio_help` stays the single source of the platform
+        instruction; the notification that refuses a take carries it too.
 
         Bounded on purpose (`output_list_phrase`): fifteen outputs must not
         turn this into a paragraph.
         """
-        parts = [_SYSTEM_AUDIO_NOTE]
         none_found = self._sys_candidates == 0
         picked = none_found and bool(
             self._selected_system_pick().name
             and self.sys_device_combo.currentIndex() != self._sys_absent_row
         )
+        warning, parts = "", []
         if picked:
-            parts.insert(0, "No loopback device was found on this system — a recording "
-                            "uses the input device selected above, whatever it captures.")
-        elif none_found:
-            parts.insert(0, "⚠ No loopback device was found on this system, so a "
-                            "recording would be refused with nothing captured.")
-        missing = self._sys_missing_outputs
-        if missing:
-            named = output_list_phrase(missing)
-            if none_found:
-                parts.append(
-                    f"Your outputs are {named} — none of them can be recorded "
-                    "directly on this build."
-                )
-            else:
-                subject = "that output" if len(missing) == 1 else "those outputs"
-                parts.append(
-                    f"No loopback device was found for {named} — {subject} cannot "
-                    "be recorded directly on this build."
-                )
-        parts.append(system_audio_help())
-        if none_found:
             parts.append(
-                "Then press “Refresh” next to the list — the new device shows up "
-                "there and “Automatic” picks it, no restart needed."
+                "No loopback device found — the device above is recorded, whatever it captures."
             )
-        set_status_feedback(
-            self._sys_audio_hint, " ".join(parts), warning=none_found and not picked
-        )
+        else:
+            if none_found:
+                if self.sys_hotkey_edit.text().strip():
+                    warning = f"⚠ {_SYS_REFUSED}"
+                else:
+                    parts.append(_SYS_REFUSED)
+            if self._sys_missing_outputs:
+                named = output_list_phrase(self._sys_missing_outputs)
+                parts.append(f"Not recordable directly: {named}.")
+            if none_found or self._sys_missing_outputs:
+                parts.append(system_audio_help())
+            if none_found:
+                parts.append("Then press “Refresh”.")
+        set_status_feedback(self._sys_audio_warning, warning, warning=bool(warning))
+        set_status_feedback(self._sys_audio_hint, " ".join(parts))
 
     def _refresh_hotkey_error(self) -> None:
         """Show or clear the inline reason under the hotkey field. The modal in
@@ -4201,6 +4235,7 @@ class SettingsWindow(QDialog):
         }
         saved.update(self._microphone_values(in_config[SOURCE_MIC]))
         saved["system_audio"].update(self._system_device_values(in_config[SOURCE_SYSTEM]))
+        self._on_edited()
         # The Home hub names the microphone on a stat card.
         self.home.refresh()
 
@@ -5233,7 +5268,7 @@ class SettingsWindow(QDialog):
     ) -> None:
         """Show the hotkey test's status and voice it on its button, where
         the focus comes back when the test ends (see _finish_hotkey_test) —
-        the label beside it is never read out."""
+        the label below it is never read out."""
         set_status_feedback(
             self.hotkey_test_status,
             text,
@@ -8661,6 +8696,7 @@ class SettingsWindow(QDialog):
         self.app.apply_settings()
         self._show_stored_prompts()
         previous, self._saved_snapshot = self._saved_snapshot, self._collect()
+        self._on_edited()
         # A saved device/precision/model change invalidates the loaded model
         # (or swapped the transcriber), so the "Running on" line changes too.
         self._refresh_runtime_status()

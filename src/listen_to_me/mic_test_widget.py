@@ -1,9 +1,9 @@
 """The three-second microphone level test, as one widget for two hosts.
 
 Settings → Audio and the first-run wizard's Microphone page both show it: a
-"Test microphone (3 s)" button with its Cancel, a level bar that moves while
-the clip records, and a status line that ends on a verdict — works, too quiet
-or no signal at all (the `diagnostics.clip_stats` verdicts).
+"Test microphone (3 s)" button, joined by a Cancel button and a moving level
+bar while the clip records, and a status line that ends on a verdict — works,
+too quiet or no signal at all (the `diagnostics.clip_stats` verdicts).
 
 The widget owns everything one test run needs: the worker thread, the signal
 bridge that brings its results back onto the Qt main thread, a generation
@@ -21,7 +21,7 @@ recording loop polls. What differs between the hosts is injected:
 `started` and `finished(outcome)` let the host fold the test into its own
 rules — Settings runs one diagnostic at a time and pauses the global hotkey
 while one records; the wizard pauses the hotkey too. Both hosts place it with
-`add_to_form`, so its "Level:" label lines up with the form's other labels.
+`add_to_form`.
 """
 
 from __future__ import annotations
@@ -121,17 +121,28 @@ _START_TOOLTIP = (
 _START_RUNNING_TOOLTIP = "A microphone test is already running."
 _START_COOLDOWN_TOOLTIP = "Releasing the microphone after cancelling — ready in a moment."
 _CANCEL_TOOLTIP = "Stop the running microphone test."
-_CANCEL_IDLE_TOOLTIP = "No microphone test is running."
 
 
-class _StatusLabel(QLabel):
-    """Status label that hides itself (and its form row, if any) when empty so
-    the idle state wastes no vertical space."""
+class StatusLabel(QLabel):
+    """A status line in hint style that hides itself (and its form row, if any)
+    while empty, so the idle state wastes no vertical space.
 
-    def __init__(self, text: str = "", parent=None):
-        super().__init__(text, parent)
+    Elastic and selectable: a failure carries e.g. PortAudio's message, often
+    with a long device name — it must neither widen the page nor be impossible
+    to copy into a search."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self._form: QFormLayout | None = None
-        self.setVisible(bool(text))
+        self.setProperty("role", "hint")
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        elastic_label(self)
+        self.setVisible(False)
+
+    def add_to_form(self, form: QFormLayout) -> None:
+        form.addRow("", self)
+        self._form = form
+        form.setRowVisible(self, bool(self.text()))
 
     def setText(self, text: str) -> None:  # noqa: N802 (Qt naming)
         super().setText(text)
@@ -152,10 +163,11 @@ class _MicSignals(QObject):
 
 
 class MicTestWidget(QWidget):
-    """Test button + Cancel, level bar and status line; see the module
-    docstring for the injected callables. The parts are public — `button`,
-    `cancel_button`, `level_bar`, `status` — because Settings' one-diagnostic
-    rule enables and disables the button alongside its other tests.
+    """Test button, Cancel and level bar in one row, status line below; see
+    the module docstring for the injected callables. The parts are public —
+    `button`, `cancel_button`, `level_bar`, `status` — because Settings'
+    one-diagnostic rule enables and disables the button alongside its other
+    tests.
 
     `cooldown_ms` is how long `button` stays disabled after a Cancel; pass 0
     when the host runs a cool-down of its own over all its start buttons."""
@@ -191,67 +203,46 @@ class MicTestWidget(QWidget):
         self._cooldown.setSingleShot(True)
         self._cooldown.setInterval(self._cooldown_ms or 1)
         self._cooldown.timeout.connect(self._end_cooldown)
+        # (button, where Qt moved the focus) while the cool-down disables it.
+        self._cooldown_refocus: tuple[QWidget, QWidget | None] | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        buttons = QHBoxLayout()
-        buttons.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
         self.button = QPushButton("Test microphone (3 s)")
         self.button.setAutoDefault(False)
         self.button.clicked.connect(self.start)
-        buttons.addWidget(self.button)
+        row.addWidget(self.button)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setAutoDefault(False)
-        self.cancel_button.setEnabled(False)
+        self.cancel_button.setToolTip(_CANCEL_TOOLTIP)
         self.cancel_button.clicked.connect(self.cancel)
-        buttons.addWidget(self.cancel_button)
-        buttons.addStretch(1)
-        layout.addLayout(buttons)
-        self._sync_button_tooltips()
-
-        self._level_row = level_row = QHBoxLayout()
-        level_row.setContentsMargins(0, 0, 0, 0)
-        self.level_label = level_label = QLabel("Level:")
-        level_row.addWidget(level_label)
+        row.addWidget(self.cancel_button)
         self.level_bar = QProgressBar()
         self.level_bar.setRange(0, 100)
         self.level_bar.setValue(0)
         self.level_bar.setTextVisible(False)
         self.level_bar.setToolTip("Input level while the microphone test records.")
         self.level_bar.setAccessibleName("Microphone level")
-        level_label.setBuddy(self.level_bar)
-        level_row.addWidget(self.level_bar, 1)
-        layout.addLayout(level_row)
+        row.addWidget(self.level_bar, 1)
+        # Without a stretch factor: it takes the room only while the bar, which
+        # has one, is hidden.
+        row.addStretch()
+        layout.addLayout(row)
+        self._show_run_controls(False)
+        self._sync_button_tooltips()
 
-        # Elastic and selectable: a failure carries PortAudio's message, often
-        # with a long device name — it must neither widen the page nor be
-        # impossible to copy into a search. Hidden while empty so idle forms
-        # waste no blank row.
-        self.status = _StatusLabel("")
-        self.status.setProperty("role", "hint")
-        self.status.setWordWrap(True)
-        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        elastic_label(self.status)
+        self.status = StatusLabel()
         layout.addWidget(self.status)
 
     def add_to_form(self, form: QFormLayout) -> None:
-        """Lay the test out as three rows of the host's form.
-
-        Inline, the "Level:" label sits in the field column — the one row
-        label out of line with the form around it. Here it moves into the
-        form's label column beside the bar, while the buttons (this widget)
-        and the status line take the field column. The widget still owns the
-        worker, the signals and the cancel state; only the layout changes."""
-        self._level_row.removeWidget(self.level_label)
-        self._level_row.removeWidget(self.level_bar)
-        self.layout().removeItem(self._level_row)
+        """Lay the test out in the field column of the host's form: this widget
+        with the buttons, and the status line as a row of its own."""
         self.layout().removeWidget(self.status)
         form.addRow("", self)
-        form.addRow(self.level_label, self.level_bar)
-        form.addRow("", self.status)
-        self.status._form = form
-        form.setRowVisible(self.status, bool(self.status.text()))
+        self.status.add_to_form(form)
 
     # -------------------------------------------------------------- control
 
@@ -281,10 +272,10 @@ class MicTestWidget(QWidget):
         self._running = True
         self._cooldown.stop()
         # Cancel takes the keyboard focus before the button it sat on is
-        # disabled: Qt would move it on past the still-disabled Cancel, and a
+        # disabled: Qt would move it on past the still-hidden Cancel, and a
         # keyboard user would have to hunt for the way to stop the test.
         refocus = self.window().focusWidget() is self.button
-        self.cancel_button.setEnabled(True)
+        self._show_run_controls(True)
         if refocus:
             self.cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self.button.setEnabled(False)
@@ -322,15 +313,15 @@ class MicTestWidget(QWidget):
         self._gen += 1
         if self._cancel_event is not None:
             self._cancel_event.set()
-        self._running = False
-        self.cancel_button.setEnabled(False)
+        refocus = self._end_run()
         self.level_bar.setValue(0)
         self._say(CANCELLED_TEXT)
         if self._cooldown_ms:
             self.button.setEnabled(False)
+            self._cooldown_refocus = (
+                (self.button, self.window().focusWidget()) if refocus else None
+            )
             self._cooldown.start()
-        else:
-            self.button.setEnabled(True)
         self._sync_button_tooltips()
         self.finished.emit(CANCELLED)
         return True
@@ -343,16 +334,13 @@ class MicTestWidget(QWidget):
             self.button.setToolTip(_START_COOLDOWN_TOOLTIP)
         else:
             self.button.setToolTip(_START_TOOLTIP)
-        self.cancel_button.setToolTip(
-            _CANCEL_TOOLTIP if self.cancel_button.isEnabled() else _CANCEL_IDLE_TOOLTIP
-        )
 
     def _say(self, text: str, *, error: bool = False) -> None:
         """Show `text` on the status line and voice it on the test button.
 
         The verdict is the whole point of the test, but a status label is
         never read out — focus sits on the button the user pressed (or comes
-        back to it, see _settle). The button's accessible description is the
+        back to it, see _end_run). The button's accessible description is the
         channel that reaches assistive tech, as for the settings window's
         field statuses. While the clip records, focus is on Cancel (see
         start), so "speak now" is voiced there too. `error` styles the line
@@ -362,21 +350,34 @@ class MicTestWidget(QWidget):
         self.button.setAccessibleDescription(text)
         self.cancel_button.setAccessibleDescription(text if self._running else "")
 
-    def _end_cooldown(self) -> None:
-        if not self._running:
-            self.button.setEnabled(True)
-            self._sync_button_tooltips()
+    def _show_run_controls(self, shown: bool) -> None:
+        """Cancel and the level bar exist on screen only while a test runs."""
+        self.cancel_button.setEnabled(shown)
+        self.cancel_button.setVisible(shown)
+        self.level_bar.setVisible(shown)
 
-    def _settle(self) -> None:
+    def _end_cooldown(self) -> None:
+        refocus, self._cooldown_refocus = self._cooldown_refocus, None
+        if self._running:
+            return
+        self.button.setEnabled(True)
+        self._sync_button_tooltips()
+        # Only while the focus still sits where Qt put it: a user who moved on
+        # during the cool-down keeps their place.
+        if refocus is not None and self.window().focusWidget() is refocus[1]:
+            refocus[0].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _end_run(self) -> bool:
+        """The way back from start(): focus returns to the test button, where
+        the next run starts, before Cancel disappears under it. True when it did."""
         self._running = False
-        # The way back from start(): focus returns to the test button, where
-        # the next run starts, instead of skipping on from a disabled Cancel.
         refocus = self.window().focusWidget() is self.cancel_button
         self.button.setEnabled(True)
         if refocus:
             self.button.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.cancel_button.setEnabled(False)
+        self._show_run_controls(False)
         self._sync_button_tooltips()
+        return refocus
 
     # ------------------------------------------------------------- results
 
@@ -388,13 +389,13 @@ class MicTestWidget(QWidget):
     def _on_done(self, gen: int, result) -> None:
         if gen != self._gen or not self._running:
             return
-        self._settle()
+        self._end_run()
         self._say(verdict_text(result))
         self.finished.emit(DONE)
 
     def _on_failed(self, gen: int, message: str) -> None:
         if gen != self._gen or not self._running:
             return
-        self._settle()
+        self._end_run()
         self._say(f"Microphone test failed: {message}", error=True)
         self.finished.emit(FAILED)
