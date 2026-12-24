@@ -17744,6 +17744,60 @@ def _the_poll_ticks_the_cursor_preview():
             app.overlay.destroy()
 
 
+def _overlay_page_is_two_cards():
+    """Settings → Overlay: one card for the icon, one for the bubble, the fields
+    of a card in one column, and dropdowns no wider than what they offer.
+
+    Resetting the position sits with the icon it moves and says that it acts
+    at once — it is the one thing on the page that does not wait for Save."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QGroupBox, QLabel
+
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+    from listen_to_me.widgets import InfoButton
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            window.show()
+            window._show_page("Overlay")
+            app.processEvents()
+            page = window.stack.currentWidget()
+            icon, bubble = page.findChildren(QGroupBox)
+            assert (icon.title(), bubble.title()) == ("Floating icon", "Transcript bubble")
+            size, reset = window.icon_size_combo, window.overlay_reset_button
+            seconds, place = window.preview_seconds_spin, window.preview_anchor_combo
+            for card, widgets in (
+                (icon, (window.chk_o_enabled, window.chk_o_on_top, window.chk_o_fade, size, reset)),
+                (bubble, (window.chk_o_preview, seconds, window.chk_o_live, place)),
+            ):
+                for widget in widgets:
+                    assert card.isAncestorOf(widget), (card.title(), widget)
+
+            def left(widget) -> int:
+                return widget.mapTo(page, QPoint(0, 0)).x()
+
+            assert left(seconds) == left(place), (left(seconds), left(place))
+            for combo in (size, place):
+                assert combo.width() < icon.width() // 3, (combo.currentText(), combo.width())
+            level = [w.mapTo(page, w.rect().center()).y() for w in (size, reset)]
+            assert abs(level[0] - level[1]) <= 1, level
+            assert left(reset) > icon.width() // 2, "not at the right of its row"
+            assert seconds.text() == "6 s", seconds.text()
+
+            hints = [w.text() for w in page.findChildren(QLabel) if w.property("role") == "hint"]
+            assert not hints, hints
+            tips = {b.accessibleName(): b.toolTip() for b in page.findChildren(InfoButton)}
+            assert "right-click" in tips["About the floating icon"], tips
+            for tip in (tips["About resetting icon position"], reset.toolTip()):
+                assert "immediately" in tip and "no Save" in tip, tip
+        finally:
+            _delete_now(app, window)
+
+
 def _the_take_starts_the_preview_its_anchor_needs():
     """Something has to *fill* the live-preview bubble — and which anchor is
     set decides whether anything does.
@@ -24771,11 +24825,7 @@ def _gui_construction():
         # without touching the network, and (c) report BOTH outcomes and hand
         # the button back either way. Driven through the slots, never through
         # the worker: a check may not make a request or wait on a thread.
-        from listen_to_me.settings_ui import (
-            _A_TEST_IDLE,
-            _A_TEST_LABEL,
-            _A_TESTING_LABEL,
-        )
+        from listen_to_me.settings_ui import _A_TEST_LABEL, _A_TESTING_LABEL
 
         idle_width = _laid_out_width(window.a_test_button)
         window.a_test_button.setText(_A_TESTING_LABEL)
@@ -24856,7 +24906,7 @@ def _gui_construction():
             window._assistant_busy = True
             window.a_test_button.setEnabled(False)
             window.a_test_button.setText(_A_TESTING_LABEL)
-            window.a_test_cancel_button.setEnabled(True)
+            window._show_assistant_cancel(True)
             window.a_test_source_combo.setEnabled(False)
             drive()
             assert not window._assistant_busy
@@ -24880,7 +24930,7 @@ def _gui_construction():
         window._assistant_busy = True
         window.a_test_button.setEnabled(False)
         window.a_test_button.setText(_A_TESTING_LABEL)
-        window.a_test_cancel_button.setEnabled(True)
+        window._show_assistant_cancel(True)
         stale = window._assistant_gen
         # Cancel gives the keyboard focus back to Test connection instead of
         # letting Qt move it on to an unrelated control as Cancel disables.
@@ -24905,9 +24955,9 @@ def _gui_construction():
 
         # Cancel with nothing running is a no-op, not a status line claiming a
         # test was called off (the window-close path calls it unconditionally).
-        window.a_test_status.setText(_A_TEST_IDLE)
+        window.a_test_status.setText("")
         window._cancel_assistant_test()
-        assert window.a_test_status.text() == _A_TEST_IDLE, window.a_test_status.text()
+        assert window.a_test_status.text() == "", window.a_test_status.text()
 
         # "Reset to default…" asks before discarding an edited system prompt.
         # It is free text with no second copy anywhere, setPlainText drops the
@@ -27135,6 +27185,170 @@ def _assistant_connection_fields_show_their_shape():
             app.processEvents()
 
 
+def _assistant_page_folds_its_details():
+    """Settings → Assistant opens with its rarely changed values folded away.
+
+    What is folded still counts: it is saved as stored, the header names it and
+    follows edits and a reset, "Find a setting" opens the section around it —
+    and an opened prompt box shows the whole built-in prompt. The line that
+    names where system audio is sent is never one of the folded things."""
+    from PySide6.QtWidgets import QScrollArea
+
+    from listen_to_me.collapsible import Collapsible
+    from listen_to_me.config import DEFAULT_ASSISTANT_PROMPT, DEFAULT_SYSTEM_AUDIO_PROMPT
+    from listen_to_me.settings_search import SEPARATOR
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stored = stub.cfg["assistant"]
+        stored.update(temperature=0.55, timeout=45, system_prompt="answer in rhyme")
+        window = SettingsWindow(stub)
+        try:
+            window.show()
+            window._show_page("Assistant")
+            app.processEvents()
+            page = window.stack.currentWidget()
+            advanced, mic, system = page.findChildren(Collapsible)
+            sections = (advanced, mic, system)
+            titles = [section.title() for section in sections]
+            assert titles == ["Advanced", "Instructions", "Instructions"], titles
+            assert not any(section.is_expanded() for section in sections)
+            assert window._a_destination_hint.isVisible()
+
+            def summary(section) -> str:
+                return section.header.accessibleDescription().split(", ", 1)[1]
+
+            # Folded values are the stored ones, and saved unchanged.
+            assert summary(advanced) == "Temperature 0.55 · timeout 45 s", summary(advanced)
+            assert (summary(mic), summary(system)) == ("Customized", "Default")
+            collected = window._collect()["assistant"]
+            for key in ("temperature", "timeout", "system_prompt"):
+                assert collected[key] == stored[key], (key, collected[key])
+            assert collected["system_audio"] == stored["system_audio"]
+
+            window.a_temp_spin.setValue(1)
+            window.a_timeout_spin.setValue(90)
+            assert summary(advanced) == "Temperature 1.00 · timeout 90 s", summary(advanced)
+            window.a_sys_prompt_edit.setPlainText("write the minutes")
+            assert summary(system) == "Customized" and summary(mic) == "Customized"
+            window.a_sys_prompt_edit.setPlainText("  ")  # saved as the default
+            assert summary(system) == "Default"
+            window.a_prompt_edit.setPlainText(DEFAULT_ASSISTANT_PROMPT + " And rhyme.")
+            assert summary(mic) == "Customized"
+            window.a_prompt_edit.setPlainText(DEFAULT_ASSISTANT_PROMPT)
+            window._reset_prompt()
+            assert summary(mic) == "Default"
+
+            search = window.settings_search
+            search.refresh()
+            target = next(
+                widget for key, (title, widget) in search._index.items()
+                if title == "Assistant" and "timeout" in key.rsplit(SEPARATOR, 1)[0].lower()
+            )
+            window._show_page("General")
+            window._go_to_setting("Assistant", target)
+            assert advanced.is_expanded() and window.a_timeout_spin.isVisible()
+            assert window.focusWidget() is window.a_timeout_spin, window.focusWidget()
+            assert not mic.is_expanded() and not system.is_expanded()
+            advanced.set_expanded(False)
+
+            window.a_sys_prompt_edit.setPlainText(DEFAULT_SYSTEM_AUDIO_PROMPT)
+            assert (window.width(), window.height()) == (980, 720), window.size()
+            for section, edit in (
+                (mic, window.a_prompt_edit), (system, window.a_sys_prompt_edit),
+            ):
+                section.set_expanded(True)
+                app.processEvents()
+                last = edit.document().lastBlock()
+                bottom = edit.blockBoundingGeometry(last).translated(edit.contentOffset()).bottom()
+                assert edit.verticalScrollBar().maximum() == 0, "the built-in prompt scrolls"
+                assert bottom <= edit.viewport().height(), (bottom, edit.viewport().height())
+                section.set_expanded(False)
+
+            # The height a large window has left goes to the prompt that is
+            # open, and to none of the cards while all are folded.
+            window.resize(980, 1400)
+            app.processEvents()
+            room = page.findChild(QScrollArea).viewport().height()
+            for section, edit in (
+                (mic, window.a_prompt_edit), (system, window.a_sys_prompt_edit),
+            ):
+                card = section.parentWidget()
+                folded = card.height()
+                assert folded < room // 4, (folded, room)
+                section.set_expanded(True)
+                app.processEvents()
+                assert edit.height() > room // 3, (edit.height(), room)
+                section.set_expanded(False)
+                for _ in range(3):  # the card's new size hint, then the page's layout
+                    app.processEvents()
+                assert card.height() == folded, (card.height(), folded)
+        finally:
+            _delete_now(app, window)
+
+
+def _assistant_test_offers_cancel_while_it_runs():
+    """The connection test's Cancel is on screen only while a test runs, and the
+    keyboard focus is handed over before a button goes: to Cancel at the start,
+    back to Test connection at every end."""
+    import threading
+
+    from listen_to_me import assistant
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    answer = threading.Event()
+
+    def wait_for_answer(*_args, **_kwargs):
+        answer.wait(20)
+        return "Too late."
+
+    real_refine, before = assistant.refine, set(threading.enumerate())
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        test, cancel, status = window.a_test_button, window.a_test_cancel_button, window.a_test_status
+        try:
+            assistant.refine = wait_for_answer
+            window.show()
+            window._show_page("Assistant")
+            app.processEvents()
+            assert not cancel.isVisible() and not cancel.isEnabled()
+            assert not status.isVisible(), "an empty status line takes a row"
+            for end in (
+                window._cancel_assistant_test,
+                lambda: window._on_assistant_tested(window._assistant_gen, "Fine."),
+                lambda: window._on_assistant_test_failed(window._assistant_gen, "refused"),
+            ):
+                test.setFocus()
+                test.click()
+                assert window._assistant_busy
+                assert cancel.isVisible() and cancel.isEnabled()
+                assert window.focusWidget() is cancel, window.focusWidget()
+                assert status.isVisible() and "waiting up to" in status.text(), status.text()
+                end()
+                assert not window._assistant_busy
+                assert not cancel.isVisible() and not cancel.isEnabled()
+                assert window.focusWidget() is test, window.focusWidget()
+                assert status.isVisible()
+            # Somebody who moved on keeps their place.
+            test.click()
+            window.a_url_edit.setFocus()
+            window._cancel_assistant_test()
+            assert window.focusWidget() is window.a_url_edit, window.focusWidget()
+        finally:
+            answer.set()
+            for thread in set(threading.enumerate()) - before:
+                thread.join(5)
+            assistant.refine = real_refine
+            _delete_now(app, window)
+
+
 def _saved_empty_prompt_shows_what_was_stored():
     """BR-06 (#489): a prompt field saved empty shows the built-in prompt the
     save stored for it.
@@ -27188,6 +27402,7 @@ def _save_refuses_an_assistant_profile_with_no_prompt():
     the new options`: the real parser imports pynput, which needs an X display
     the CI runner has not got, and a modal box would hang this run."""
     from listen_to_me import settings_ui as _settings_module
+    from listen_to_me.collapsible import Collapsible
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
 
@@ -27243,6 +27458,8 @@ def _save_refuses_an_assistant_profile_with_no_prompt():
 
             def _refused(broken, named, reason, field):
                 _FakeCriticalBox.shown.clear()
+                for section in window.findChildren(Collapsible):
+                    section.set_expanded(False)
                 collected = window._collect()
                 collected["assistant"] = broken
                 assert window._validate(collected) is False, (named, reason)
@@ -27252,6 +27469,7 @@ def _save_refuses_an_assistant_profile_with_no_prompt():
                 # The page the field is on, and the field itself: focus is
                 # what scrolls it into view and what a screen reader reads.
                 assert window.focusWidget() is field, (named, reason)
+                assert field.isVisibleTo(window), f"{named}: {reason} — the field is folded away"
 
             good = values["assistant"]
             # A blank prompt, per profile — and never the other profile's box.
@@ -30237,6 +30455,8 @@ _LIGHT_CHECKS = [
     ("assistant API key can be shown", _assistant_api_key_can_be_shown),
     ("assistant connection fields show their shape",
      _assistant_connection_fields_show_their_shape),
+    ("assistant page folds its details", _assistant_page_folds_its_details),
+    ("assistant test offers Cancel while it runs", _assistant_test_offers_cancel_while_it_runs),
     ("recorder start failure resets", _recorder_start_failure_resets),
     ("injector paste fallback", _injector_paste_falls_back_to_typing),
     ("injector clipboard policy", _injector_clipboard_policy),
@@ -30357,6 +30577,7 @@ _LIGHT_CHECKS = [
     ("the poll ticks the cursor preview", _the_poll_ticks_the_cursor_preview),
     ("the take starts the preview its anchor needs", _the_take_starts_the_preview_its_anchor_needs),
     ("overlay preview anchor round-trips", _overlay_preview_anchor_round_trips),
+    ("overlay page is two cards", _overlay_page_is_two_cards),
     ("overlay counts the recording time", _overlay_counts_the_recording_time),
     ("overlay lists recent transcripts", _overlay_lists_recent_transcripts),
     ("overlay menu follows the state", _overlay_menu_follows_the_state),

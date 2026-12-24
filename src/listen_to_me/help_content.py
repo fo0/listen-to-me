@@ -371,14 +371,14 @@ off by default.</p>
 <ul>
 <li><b>Shared connection, two independent profiles:</b> configure the API base
 URL (default <code>http://localhost:11434/v1</code>), model, API key,
-temperature, and <b>request timeout</b> (default 120&nbsp;s) once under
-<b>Settings → Assistant → Connection</b>. Then enable and customize
-<b>Microphone dictation</b> and <b>System audio</b> independently &mdash; each
-has its own switch and editable system prompt (with <b>Reset to default…</b>),
-and <b>System audio</b> also accepts an optional <b>model override</b>.</li>
+and, behind <b>Advanced</b>, temperature and <b>request timeout</b> (default
+120&nbsp;s) once under <b>Settings → Assistant → Connection</b>. Then enable and
+customize <b>Microphone dictation</b> and <b>System audio</b> independently &mdash; each
+has its own switch and, behind <b>Instructions</b>, an editable system prompt
+(with <b>Reset to default…</b>), and <b>System audio</b> also accepts an optional <b>model override</b>.</li>
 <li><b>Verify before dictating:</b> pick a profile next to <b>Test connection</b>
-to send a sample sentence and inspect the reply. A running test can be stopped
-at any time with <b>Cancel</b>.</li>
+to send a sample sentence and inspect the reply. <b>Cancel</b> appears while a
+test runs and stops it at any time.</li>
 <li><b>From the tray:</b> <b>Tray menu → Assistant post-processing</b> turns the
 <b>Microphone dictation</b> profile on or off; when the assistant rewrote the
 newest transcript, <b>Copy last transcript without the assistant</b> copies the
@@ -457,7 +457,7 @@ it back if Windows hides it behind another window.</li>
 <b>Tray menu → More</b> or the icon&rsquo;s right-click menu, or reset it on the
 Overlay page.</li>
 <li><b>Transcript bubble at the mouse pointer:</b> set <b>Settings → Overlay →
-Show the transcript at</b> to <b>Mouse pointer</b> so the post-take flash and
+Show the transcript at</b> to <b>The mouse pointer</b> so the post-take flash and
 experimental live preview follow your cursor across monitors. This works even
 with the floating icon switched off, and clicks pass straight through the bubble.</li>
 </ul>

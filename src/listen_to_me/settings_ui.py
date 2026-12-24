@@ -266,12 +266,11 @@ _HOTKEY_TEST_LINGER_MS = 1000
 _DIAG_STATUS_IDLE = "Both buttons use the values currently entered — no Save needed."
 _DIAG_CANCEL_ACTIVE_TIP = "Stop the running model download / transcription test."
 _DIAG_CANCEL_IDLE_TIP = "No model download or transcription test is currently running."
-_A_CANCEL_ACTIVE_TIP = (
+_A_CANCEL_TIP = (
     "Stop waiting for the endpoint's answer and hand the button back. "
     "The request itself cannot be recalled once sent — it is left to "
     "run out on its own and its answer is discarded."
 )
-_A_CANCEL_IDLE_TIP = "No connection test is currently running."
 # Shown on the page that is NOT running the diagnostic: its test buttons are
 # disabled meanwhile, and a greyed-out button with no reason reads as broken.
 _DIAG_BUSY_NOTE = "Another test is still running — it has to finish first."
@@ -315,9 +314,6 @@ _last_export_dir: str | None = None
 # to the wider of the two for the same reason as the update check button.
 _A_TEST_LABEL = "Test connection"
 _A_TESTING_LABEL = "Testing…"
-# Status line under the button while nothing runs — the same promise the
-# Engine page's diagnostics make.
-_A_TEST_IDLE = "Uses the values entered above — no Save needed."
 # The API key's reveal toggle, both labels — the button is pinned to the
 # wider one so it does not move under the cursor when it flips.
 _A_KEY_SHOW_LABEL = "Show"
@@ -325,7 +321,7 @@ _A_KEY_HIDE_LABEL = "Hide"
 # One constant because the flash restores this label after "Reset ✓" — spelled
 # out in two places, the two would drift apart. Carries the "…" for the same
 # reason the other destructive buttons do: it asks first, whenever the prompt
-# below is not already the default one. Shared by both assistant profiles.
+# is not already the default one. Shared by both assistant profiles.
 _A_PROMPT_RESET_LABEL = "Reset to default…"
 # Engine page: the filler phrase list's reset button. Same contract as the
 # prompt reset above — the "…" promises the question an edited list gets.
@@ -1322,6 +1318,14 @@ class SettingsWindow(QDialog):
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
         return box, form
+
+    @staticmethod
+    def _centre_label(form: QFormLayout, field: QWidget) -> QWidget:
+        """Put a row's label level with its field, and return it: a QFormLayout
+        sets the label of a field taller than a text line a few pixels high."""
+        label = form.labelForField(field)
+        label.setMinimumHeight(field.sizeHint().height())
+        return label
 
     @staticmethod
     def _pin_width(button: QPushButton, *labels: str) -> None:
@@ -2609,16 +2613,27 @@ class SettingsWindow(QDialog):
         page, layout = self._page(title)
         ocfg = self.cfg["overlay"]
 
-        card = QGroupBox("Floating icon")
-        cv = QVBoxLayout(card)
-        cv.setSpacing(4)
-        self.chk_o_enabled = self._checkbox(
-            "Show floating microphone icon",
-            ocfg["enabled"],
-            "A small round icon that shows the recording state and doubles as a start/stop button.",
+        def add_card(name: str) -> QFormLayout:
+            box, form = self._card(name)
+            # Left, unlike the other pages: most rows here are check boxes over
+            # the full width, and the labels start where those do.
+            form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            layout.addWidget(box)
+            return form
+
+        form = add_card("Floating icon")
+        icon_tip = (
+            "A small round icon that shows the recording state. Click it to start or stop, "
+            "drag it to move it (the position is saved), right-click it for a menu."
         )
-        cv.addWidget(self.chk_o_enabled)
-        cv.addWidget(self._hint("Click = start/stop • drag = move (position is saved) • right-click = menu."))
+        self.chk_o_enabled = self._checkbox(
+            "Show floating microphone icon", ocfg["enabled"], icon_tip
+        )
+        form.addRow(
+            self._with_info(
+                self.chk_o_enabled, icon_tip, accessible_name="About the floating icon"
+            )
+        )
         self.chk_o_on_top = self._checkbox(
             "Keep the icon above all other windows",
             ocfg.get("always_on_top", True),
@@ -2626,13 +2641,19 @@ class SettingsWindow(QDialog):
             "the always-on-top state away (explorer restarts, fullscreen apps), which makes the "
             "icon look like it vanished when it is only buried. Turn off to let windows cover it.",
         )
-        cv.addWidget(self.chk_o_on_top)
+        form.addRow(self.chk_o_on_top)
+        self.chk_o_fade = self._checkbox(
+            "Fade the icon while idle",
+            ocfg.get("fade_when_idle", False),
+            "Draws the icon see-through while nothing is happening, so it no longer covers "
+            "what is underneath. It turns solid while you record, while a transcript is "
+            "being made and whenever the pointer is on it.",
+        )
+        form.addRow(self.chk_o_fade)
         size_row = QWidget()
         sr = QHBoxLayout(size_row)
         sr.setContentsMargins(0, 0, 0, 0)
         sr.setSpacing(8)
-        size_label = QLabel("Icon size:")
-        sr.addWidget(size_label)
         self.icon_size_combo = QComboBox()
         for value, label in ICON_SIZES:
             self.icon_size_combo.addItem(label, value)
@@ -2649,29 +2670,46 @@ class SettingsWindow(QDialog):
             "How big the floating icon is drawn. Small leaves more of the screen free, "
             "Large is easier to see and to hit. It stays where you parked it."
         )
-        elastic_combo(self.icon_size_combo)
-        size_label.setBuddy(self.icon_size_combo)
-        sr.addWidget(self.icon_size_combo, 1)
-        cv.addWidget(size_row)
-        self.chk_o_fade = self._checkbox(
-            "Fade the icon while idle",
-            ocfg.get("fade_when_idle", False),
-            "Draws the icon see-through while nothing is happening, so it no longer covers "
-            "what is underneath. It turns solid while you record, while a transcript is "
-            "being made and whenever the pointer is on it.",
+        sr.addWidget(self.icon_size_combo)
+        sr.addStretch(1)
+        self.overlay_reset_button = QPushButton("Reset position")
+        self.overlay_reset_button.setAutoDefault(False)
+        self.overlay_reset_button.clicked.connect(self._reset_overlay_position)
+        self._refresh_overlay_reset_button()
+        sr.addWidget(self.overlay_reset_button)
+        sr.addWidget(
+            InfoButton(
+                "The floating icon remembers which monitor you dragged it to across restarts. "
+                "Use this if it landed off-screen or on a disconnected monitor. "
+                "Applies immediately — no Save needed.",
+                accessible_name="About resetting icon position",
+                parent=size_row,
+            )
         )
-        cv.addWidget(self.chk_o_fade)
-        # Neither of these two says *where* the text appears: "Show the
-        # transcript at" below owns that, and with it set to the mouse pointer
-        # a label promising "next to the icon" describes the wrong place — the
+        size_label = QLabel("Icon size:")
+        size_label.setBuddy(self.icon_size_combo)
+        form.addRow(size_label, size_row)
+        self._centre_label(form, size_row)
+
+        form = add_card("Transcript bubble")
+        # Neither of the two check boxes says *where* the text appears: "Show
+        # the transcript at" owns that, and with it set to the mouse pointer a
+        # label promising "next to the icon" describes the wrong place — the
         # more so as the row that overrules it sits directly underneath.
         self.chk_o_preview = self._checkbox(
             "Show the transcribed text after each recording",
             ocfg["show_preview"],
-            "After a recording, the text pops up in a small bubble for a few seconds — "
+            "After a recording, the text pops up in a small bubble for the display time — "
             "“Show the transcript at” below decides where.",
         )
-        cv.addWidget(self.chk_o_preview)
+        form.addRow(self.chk_o_preview)
+        self.preview_seconds_spin = QSpinBox()
+        self.preview_seconds_spin.setRange(2, 60)
+        self.preview_seconds_spin.setSuffix(" s")
+        self.preview_seconds_spin.setValue(self._to_int(ocfg["preview_seconds"], 6))
+        self.preview_seconds_spin.setToolTip("How long the finished transcript bubble stays visible.")
+        form.addRow("Display time:", self.preview_seconds_spin)
+        self._centre_label(form, self.preview_seconds_spin)
         live_preview_tip = (
             "A rolling preview of the recognized text while you speak, in the same bubble. "
             "Transcribes in parallel while recording — works best on a fast machine or with "
@@ -2682,19 +2720,13 @@ class SettingsWindow(QDialog):
             ocfg["live_preview"],
             live_preview_tip,
         )
-        cv.addWidget(
+        form.addRow(
             self._with_beta_badge(
                 self.chk_o_live,
                 info_tooltip=live_preview_tip,
                 info_name="About the live transcript preview",
             )
         )
-        # With the two previews above rather than in a card of its own: it
-        # says where their text appears, and it governs both of them.
-        anchor_row = QWidget()
-        ar = QHBoxLayout(anchor_row)
-        ar.setContentsMargins(0, 0, 0, 0)
-        ar.setSpacing(8)
         anchor_tip = (
             "Where both transcript previews above are drawn. “The floating icon” keeps "
             "them beside the icon. “The mouse pointer” follows your pointer across "
@@ -2710,52 +2742,12 @@ class SettingsWindow(QDialog):
             self.preview_anchor_combo.findData(preview_anchor(ocfg.get("preview_anchor")))
         )
         self.preview_anchor_combo.setToolTip(anchor_tip)
-        elastic_combo(self.preview_anchor_combo)
-        ar.addWidget(
+        form.addRow(
             make_label_with_info(
-                "Show the transcript at:",
-                anchor_tip,
-                buddy=self.preview_anchor_combo,
-                parent=anchor_row,
-            )
+                "Show the transcript at:", anchor_tip, buddy=self.preview_anchor_combo
+            ),
+            self.preview_anchor_combo,
         )
-        ar.addWidget(self.preview_anchor_combo, 1)
-        cv.addWidget(anchor_row)
-        layout.addWidget(card)
-
-        position, pform = self._card("Position")
-        reset_row = QWidget()
-        rh = QHBoxLayout(reset_row)
-        rh.setContentsMargins(0, 0, 0, 0)
-        rh.setSpacing(8)
-        self.overlay_reset_button = QPushButton("Reset position")
-        self.overlay_reset_button.setAutoDefault(False)
-        self.overlay_reset_button.setToolTip(
-            "Move the floating icon back to the bottom right of the main screen."
-        )
-        self.overlay_reset_button.clicked.connect(self._reset_overlay_position)
-        rh.addWidget(self.overlay_reset_button)
-        rh.addWidget(
-            InfoButton(
-                "The floating icon remembers which monitor you dragged it to across restarts. "
-                "Use this if it landed off-screen or on a disconnected monitor. Applies immediately.",
-                accessible_name="About resetting icon position",
-                parent=reset_row,
-            )
-        )
-        rh.addStretch(1)
-        pform.addRow("", reset_row)
-        pform.addRow(self._hint("Moves the icon back to the primary screen immediately — no Save needed."))
-        self._refresh_overlay_reset_button()
-        layout.addWidget(position)
-
-        timing, form = self._card("Timing")
-        self.preview_seconds_spin = QSpinBox()
-        self.preview_seconds_spin.setRange(2, 60)
-        self.preview_seconds_spin.setValue(self._to_int(ocfg["preview_seconds"], 6))
-        self.preview_seconds_spin.setToolTip("How long the finished transcript bubble stays visible.")
-        form.addRow("Preview display time (s):", self.preview_seconds_spin)
-        layout.addWidget(timing)
 
         layout.addStretch(1)
         return page
@@ -2891,7 +2883,7 @@ class SettingsWindow(QDialog):
         # microphone one on?") for a feature that is already opt-in twice.
         layout.addWidget(
             self._with_info(
-                self._hint("Optional LLM post-processing via any OpenAI-compatible endpoint (e.g. local Ollama)."),
+                self._hint("Optional LLM cleanup via any OpenAI-compatible endpoint, e.g. Ollama."),
                 "Sends finished transcripts to an OpenAI-compatible /chat/completions API "
                 "(Ollama, LM Studio, llama.cpp, OpenWebUI, or a hosted service). "
                 "One shared connection drives two independent profiles below: "
@@ -2936,16 +2928,22 @@ class SettingsWindow(QDialog):
         kh.addWidget(self.a_key_show_button)
         form.addRow("API key (optional):", key_row)
         self._set_api_key_shown(False)
+        advanced = Collapsible("Advanced")
+        advanced_form = QFormLayout(advanced.content)
+        advanced_form.setContentsMargins(0, 0, 0, 0)
+        advanced_form.setHorizontalSpacing(form.horizontalSpacing())
+        advanced_form.setVerticalSpacing(form.verticalSpacing())
+        advanced_form.setFieldGrowthPolicy(form.fieldGrowthPolicy())
         self.a_temp_spin = QDoubleSpinBox()
         self.a_temp_spin.setRange(0.0, 2.0)
         self.a_temp_spin.setSingleStep(0.1)
         self.a_temp_spin.setDecimals(2)
         self.a_temp_spin.setValue(self._to_float(acfg["temperature"], 0.2))
         self.a_temp_spin.setToolTip("Keep low (0.0–0.3) for faithful cleanup; higher values rewrite more freely.")
-        form.addRow("Temperature:", self.a_temp_spin)
         self.a_timeout_spin = QSpinBox()
         self.a_timeout_spin.setRange(5, 600)
         self.a_timeout_spin.setSingleStep(10)
+        self.a_timeout_spin.setSuffix(" s")
         self.a_timeout_spin.setValue(self._to_int(acfg.get("timeout"), 120))
         self.a_timeout_spin.setToolTip(
             "How long to wait for the endpoint's answer before giving up. The "
@@ -2954,7 +2952,26 @@ class SettingsWindow(QDialog):
             "before the raw text is inserted instead. Raise it for a slow local "
             "model, lower it to fail fast."
         )
-        form.addRow("Request timeout (s):", self.a_timeout_spin)
+        for text, spin in (
+            ("Temperature:", self.a_temp_spin),
+            ("Request timeout:", self.a_timeout_spin),
+        ):
+            advanced_form.addRow(text, spin)
+            # As wide as the label column of the card's own form, so that the
+            # fields stay below one another.
+            label = self._centre_label(advanced_form, spin)
+            label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            label.setMinimumWidth(form.labelForField(key_row).sizeHint().width())
+
+        def summarize(*_args) -> None:
+            advanced.set_summary(
+                f"Temperature {self.a_temp_spin.text()} · timeout {self.a_timeout_spin.text()}"
+            )
+
+        self.a_temp_spin.valueChanged.connect(summarize)
+        self.a_timeout_spin.valueChanged.connect(summarize)
+        summarize()
+        form.addRow(advanced)
 
         test_row = QWidget()
         th = QHBoxLayout(test_row)
@@ -2990,20 +3007,19 @@ class SettingsWindow(QDialog):
         th.addWidget(self.a_test_button)
         # Every other test and download in this window can be called off; this
         # one held the page for the configured request timeout, which goes up
-        # to 600 s. Disabled while nothing is running, like the mic and model
-        # Cancel buttons.
+        # to 600 s. On screen only while a test runs, as in the microphone test.
         self.a_test_cancel_button = QPushButton("Cancel")
         self.a_test_cancel_button.setAutoDefault(False)
-        self.a_test_cancel_button.setEnabled(False)
-        self.a_test_cancel_button.setToolTip(_A_CANCEL_IDLE_TIP)
+        self.a_test_cancel_button.setToolTip(_A_CANCEL_TIP)
         self.a_test_cancel_button.clicked.connect(self._cancel_assistant_test)
         th.addWidget(self.a_test_cancel_button)
+        self._show_assistant_cancel(False)
         th.addStretch(1)
         form.addRow("", test_row)
-        # elastic: the line carries a URL, an endpoint reply or an exception —
-        # all of them unbreakable words that would widen the whole page.
-        self.a_test_status = self._hint(_A_TEST_IDLE, elastic=True, selectable=True)
-        form.addRow("", self.a_test_status)
+        # Empty while idle: that the test uses unsaved values is in the button's
+        # tooltip.
+        self.a_test_status = StatusLabel()
+        self.a_test_status.add_to_form(form)
         layout.addWidget(conn)
 
         # One card per recording source. The switch lives in the card whose
@@ -3019,7 +3035,7 @@ class SettingsWindow(QDialog):
             "exactly as the speech model produced it.",
         )
         mv.addWidget(self.chk_a_enabled)
-        self.a_prompt_edit, self.a_prompt_reset_button = self._add_prompt_editor(
+        self.a_prompt_edit, self.a_prompt_reset_button, instructions = self._add_prompt_editor(
             mv,
             acfg["system_prompt"],
             DEFAULT_ASSISTANT_PROMPT,
@@ -3028,7 +3044,9 @@ class SettingsWindow(QDialog):
             "whatever the model returns is inserted instead of the raw transcript.",
         )
         self.a_prompt_reset_button.setAccessibleName("Reset microphone prompt to default")
-        layout.addWidget(mic, 1)
+        layout.addWidget(mic)
+        # Only a card with its prompt open takes the height the window has left.
+        instructions.toggled.connect(lambda on: layout.setStretchFactor(mic, int(on)))
 
         sacfg = acfg["system_audio"]
         sys_box = QGroupBox("System audio")
@@ -3041,7 +3059,15 @@ class SettingsWindow(QDialog):
             "Independent of the microphone switch above — the connection is shared, "
             "the prompt is not.",
         )
-        sysv.addWidget(self.chk_a_sys_enabled)
+        sysv.addWidget(
+            self._with_info(
+                self.chk_a_sys_enabled,
+                "Applies to transcripts recorded via the system-audio hotkey, never microphone "
+                "dictation. Replace the default cleanup prompt under “Instructions” with "
+                "whatever output format you want (minutes, action items, summary, translation).",
+                accessible_name="About system audio assistant profile",
+            )
+        )
         # Where the recording ends up, in the card that switches it on. The
         # endpoint itself is configured two cards above, so ticking the box
         # above can start sending recorded meetings to a host set months ago
@@ -3073,7 +3099,11 @@ class SettingsWindow(QDialog):
         model_label_widget.setBuddy(self.a_sys_model_edit)
         mrh.addWidget(self.a_sys_model_edit, 1)
         sysv.addWidget(model_row)
-        self.a_sys_prompt_edit, self.a_sys_prompt_reset_button = self._add_prompt_editor(
+        (
+            self.a_sys_prompt_edit,
+            self.a_sys_prompt_reset_button,
+            sys_instructions,
+        ) = self._add_prompt_editor(
             sysv,
             sacfg["system_prompt"],
             DEFAULT_SYSTEM_AUDIO_PROMPT,
@@ -3083,17 +3113,10 @@ class SettingsWindow(QDialog):
             "of the raw transcript.",
         )
         self.a_sys_prompt_reset_button.setAccessibleName("Reset system audio prompt to default")
-        sysv.addWidget(
-            self._with_info(
-                self._hint("Runs only on system-audio recordings — customize for meeting notes or summaries."),
-                "Applies to transcripts recorded via the system-audio hotkey, never microphone "
-                "dictation. Replace the default cleanup prompt with whatever output format you "
-                "want (minutes, action items, summary, translation).",
-                accessible_name="About system audio assistant profile",
-            )
-        )
-        layout.addWidget(sys_box, 1)
+        layout.addWidget(sys_box)
+        sys_instructions.toggled.connect(lambda on: layout.setStretchFactor(sys_box, int(on)))
 
+        layout.addStretch(0)
         return page
 
     def _add_prompt_editor(
@@ -3103,34 +3126,47 @@ class SettingsWindow(QDialog):
         default: str,
         name: str,
         tip: str,
-    ) -> tuple[QPlainTextEdit, QPushButton]:
-        """A system-prompt box with its "Reset to default…" button above it.
+    ) -> tuple[QPlainTextEdit, QPushButton, Collapsible]:
+        """A folded "Instructions" section: a system-prompt box with its "Reset
+        to default…" button below, and whether the prompt was changed as summary.
 
-        Both assistant profiles get the identical pair, and the reset carries a
+        Both assistant profiles get the identical set, and the reset carries a
         confirmation step that was a deliberate fix (see `_reset_prompt`) — one
         builder keeps that behaviour from being half-copied into the second
-        card. Returns (edit, button) so the caller can name them.
+        card. Returns (edit, button, section) so the caller can name them.
         """
-        header = QHBoxLayout()
-        header.addStretch(1)
-        reset = QPushButton(_A_PROMPT_RESET_LABEL)
-        reset.setAutoDefault(False)
-        reset.setToolTip(
-            "Replace the prompt below with the built-in default for this profile. "
-            "Asks first if you have edited it — the replacement cannot be undone."
-        )
-        header.addWidget(reset)
-        layout.addLayout(header)
+        section = Collapsible("Instructions")
+        content = QVBoxLayout(section.content)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(6)
         edit = QPlainTextEdit(text)
         edit.setToolTip(tip)
         edit.setAccessibleName(name)
-        edit.setMinimumHeight(text_rows_height(edit, 8))
-        layout.addWidget(edit)
+        # The whole default prompt: at the window's default width two or three
+        # of its lines wrap, and the box's padding takes most of another one.
+        edit.setMinimumHeight(text_rows_height(edit, default.count("\n") + 5))
+        content.addWidget(edit)
+        reset = QPushButton(_A_PROMPT_RESET_LABEL)
+        reset.setAutoDefault(False)
+        reset.setToolTip(
+            "Replace the prompt above with the built-in default for this profile. "
+            "Asks first if you have edited it — the replacement cannot be undone."
+        )
         # A lambda, not the bound method: `clicked` would hand its `checked`
         # argument to the first parameter, and this way the three arguments are
         # visible at the call site.
         reset.clicked.connect(lambda: self._reset_prompt(edit, default, reset))
-        return edit, reset
+        content.addWidget(reset, 0, Qt.AlignmentFlag.AlignRight)
+
+        def summarize() -> None:
+            # An empty box counts as the default: that is what runs then.
+            current = edit.toPlainText().strip()
+            section.set_summary("Default" if current in ("", default.strip()) else "Customized")
+
+        edit.textChanged.connect(summarize)
+        summarize()
+        layout.addWidget(section)
+        return edit, reset, section
 
     def _set_api_key_shown(self, shown: bool) -> None:
         """Show the API key in clear text or mask it again, and keep the
@@ -4479,7 +4515,8 @@ class SettingsWindow(QDialog):
         enabled = bool(self.cfg["overlay"]["enabled"])
         self.overlay_reset_button.setEnabled(enabled)
         self.overlay_reset_button.setToolTip(
-            "Move the floating icon back to the bottom right of the main screen."
+            "Move the floating icon back to the bottom right of the main screen. "
+            "Applies immediately — no Save needed."
             if enabled
             else "The floating icon is switched off — turn it on above and "
             "apply, then there is a position to reset."
@@ -4556,8 +4593,8 @@ class SettingsWindow(QDialog):
         An edited prompt is asked about first. It is free text the user wrote —
         the one field on this page with no second copy anywhere — and
         `setPlainText` drops the edit history with it, so Ctrl+Z does not bring
-        it back either. The button sits directly above the box, which makes it
-        an easy mis-click on the way to the text.
+        it back either. The button sits directly below the box, which makes it
+        an easy mis-click.
 
         A prompt that already matches the default has nothing to lose, so that
         click still acts at once and only flashes: the question would be
@@ -4674,10 +4711,9 @@ class SettingsWindow(QDialog):
         gen = self._assistant_gen
         # Cancel takes the keyboard focus before the button it sat on is
         # disabled, as in the microphone test: Qt would move it on to an
-        # unrelated control past the still-disabled Cancel.
+        # unrelated control.
         refocus = self.window().focusWidget() is self.a_test_button
-        self.a_test_cancel_button.setEnabled(True)
-        self.a_test_cancel_button.setToolTip(_A_CANCEL_ACTIVE_TIP)
+        self._show_assistant_cancel(True)
         if refocus:
             self.a_test_cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self.a_test_button.setEnabled(False)
@@ -4770,9 +4806,14 @@ class SettingsWindow(QDialog):
         self.a_test_button.setText(_A_TEST_LABEL)
         if refocus:
             self.a_test_button.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.a_test_cancel_button.setEnabled(False)
-        self.a_test_cancel_button.setToolTip(_A_CANCEL_IDLE_TIP)
+        self._show_assistant_cancel(False)
         self.a_test_source_combo.setEnabled(True)
+
+    def _show_assistant_cancel(self, shown: bool) -> None:
+        """Cancel is on screen only while a connection test runs. Whoever hides
+        it moves the keyboard focus off it first (see _end_assistant_test)."""
+        self.a_test_cancel_button.setEnabled(shown)
+        self.a_test_cancel_button.setVisible(shown)
 
     # --------------------------------------------------------- diagnostics
 
@@ -8553,7 +8594,9 @@ class SettingsWindow(QDialog):
                     widget = model_widget
                     if not widget.text().strip():
                         widget = self.a_model_edit
-                widget.setFocus()
+                # Opens the "Instructions" section around a prompt box and
+                # scrolls to the field.
+                self._go_to_setting("Assistant", widget)
                 return False
 
         # Only enabled mute targets need a valid keybind; a disabled row may be
