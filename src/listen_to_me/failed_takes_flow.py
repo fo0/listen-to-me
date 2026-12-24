@@ -102,8 +102,8 @@ def _setting(app, key: str, default):
 class KeptTake:
     """A fresh take's recording in the store, from "pending" to settled (#506).
 
-    Built first thing in the worker, so the audio is on disk before the model
-    is even loaded: a crash, a quit or a hang from here on costs the
+    Built as soon as the worker has the audio, so it is on disk before the
+    model is even loaded: a crash, a quit or a hang from here on costs the
     transcript, never the words. Only with the history on — off promises that
     nothing is stored, and audio least of all — and never for a take too
     short to be transcribed. A recording that could not be kept is logged and
