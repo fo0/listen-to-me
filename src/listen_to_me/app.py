@@ -2770,9 +2770,9 @@ class App:
         except Exception as exc:
             log.exception("processing failed")
             if retry is not None:
-                retry_failed(self, retry, exc)
+                retry_failed(self, retry, exc, engine)
             else:
-                report_failure(self, exc, take)
+                report_failure(self, exc, take, engine)
         finally:
             self.post("done")
 

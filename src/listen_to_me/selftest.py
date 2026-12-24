@@ -27822,9 +27822,10 @@ def _cpu_notices_name_the_fallbacks_own_field():
     onnxruntime, a session that cannot be created, and a failing inference."""
     import types
 
+    from listen_to_me import failed_takes_flow
     from listen_to_me import transcriber_parakeet as pk
     from listen_to_me.config import Config
-    from listen_to_me.engine_fallback import FallbackConfig
+    from listen_to_me.engine_fallback import FallbackConfig, describe_transcriber
     from listen_to_me.transcriber import create_transcriber
 
     said: list[str] = []
@@ -27842,7 +27843,11 @@ def _cpu_notices_name_the_fallbacks_own_field():
         gpu, cpu = "CUDAExecutionProvider", "CPUExecutionProvider"
         for offered in ([cpu], [gpu, cpu]):
             pk._resolve_providers = lambda device, offered=offered: offered
-            create_transcriber(cfg).ensure_loaded(notify=notify)
+            engine = create_transcriber(cfg)
+            engine.ensure_loaded(notify=notify)
+        # The session that could not be created leaves the marker the status
+        # line reads (BACKLOG 104).
+        assert describe_transcriber(engine).endswith("failed, running on the CPU")
         engine = create_transcriber(cfg)
         engine._providers = [gpu, cpu]
         assert engine._recover_on_cpu(RuntimeError("device lost"), notify)
@@ -27881,6 +27886,11 @@ def _cpu_notices_name_the_fallbacks_own_field():
                     if view is cfg:
                         now = "switched to CPU"
                     assert f" — {now} for this session." in said[-1], said
+                    # The take the CPU could not save either.
+                    ran_on = types.SimpleNamespace(transcriber=create_transcriber(view))
+                    lost = RuntimeError("cublas64_12.dll is not found")
+                    text = failed_takes_flow._failure_message(lost, ran_on, "Retry failed")
+                    assert f"Set {field} = CPU in Settings → Engine" in text, text
     finally:
         for name, original in real.items():
             setattr(pk, name, original)

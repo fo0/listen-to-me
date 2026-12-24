@@ -308,6 +308,10 @@ class ParakeetTranscriber:
                 )
             providers = ["CPUExecutionProvider"]
             model = load(providers)
+            # As after a failed inference, so that "for this session" holds
+            # and every line naming the engine says it is on the CPU. Set last:
+            # where the CPU cannot load the model either, no device failed.
+            self._cpu_fallback_for = device
         self._model = model
         self._key = key
         self._providers = providers
