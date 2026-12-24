@@ -40,6 +40,27 @@ def _elided(font: QFont, text: str, width: int) -> str:
     return QFontMetricsF(font).elidedText(text, Qt.TextElideMode.ElideRight, width)
 
 
+def paint_chevron(
+    painter: QPainter, at: QPointF, color: QColor, *, opened: bool,
+    size: float = 4.0, width: float = 1.7,
+) -> None:
+    """The mark of something that opens in place, centred on `at`: it points to
+    the right while closed and down while open. `size` is half its length."""
+    x, y, long, short = at.x(), at.y(), size, size / 2
+    if opened:
+        points = [(x - long, y - short), (x, y + short), (x + long, y - short)]
+    else:
+        points = [(x - short, y - long), (x + short, y), (x - short, y + long)]
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(
+        QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+             Qt.PenJoinStyle.RoundJoin)
+    )
+    painter.drawPolyline([QPointF(*point) for point in points])
+    painter.restore()
+
+
 class Expandable:
     """Mixin for a widget with a part that can be folded away.
 
@@ -147,7 +168,8 @@ class _Header(QToolButton):
         enabled = self.isEnabled()
         text = QColor(colors["text" if enabled else "disabled"])
         muted = QColor(colors["muted" if enabled else "disabled"])
-        self._paint_chevron(painter, muted)
+        at = QPointF(_CHEVRON_X + _CHEVRON_WIDTH / 2, self.height() / 2)
+        paint_chevron(painter, at, muted, opened=self._expanded)
 
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         align |= Qt.TextFlag.TextSingleLine | Qt.TextFlag.TextDontClip
@@ -158,22 +180,6 @@ class _Header(QToolButton):
             painter.setFont(font)
             painter.setPen(color)
             painter.drawText(rect, align, shown)
-
-    def _paint_chevron(self, painter: QPainter, color: QColor) -> None:
-        x, y = _CHEVRON_X + _CHEVRON_WIDTH / 2, self.height() / 2
-        long, short = 4.0, 2.0
-        if self._expanded:
-            points = [(x - long, y - short), (x, y + short), (x + long, y - short)]
-        else:
-            points = [(x - short, y - long), (x + short, y), (x - short, y + long)]
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(
-            QPen(color, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                 Qt.PenJoinStyle.RoundJoin)
-        )
-        painter.drawPolyline([QPointF(*point) for point in points])
-        painter.restore()
 
 
 class Collapsible(QWidget, Expandable):

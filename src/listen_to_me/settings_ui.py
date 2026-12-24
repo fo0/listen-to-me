@@ -461,13 +461,9 @@ class _HistoryRow(QFrame):
         self.show_day()
         self.header.addWidget(self._stamp_label)
 
-    def show_day(self) -> bool:
-        """Say anew whether this was today; True when that changed the label."""
-        text = friendly_time(self._when)
-        if text == self._stamp_label.text():
-            return False
-        self._stamp_label.setText(text)
-        return True
+    def show_day(self) -> None:
+        """Say anew whether this was today."""
+        self._stamp_label.setText(friendly_time(self._when))
 
 
 def _history_key(entry: dict) -> str:
@@ -3085,12 +3081,7 @@ class SettingsWindow(QDialog):
         kh.addWidget(self.a_key_show_button)
         form.addRow("API key (optional):", key_row)
         self._set_api_key_shown(False)
-        advanced = Collapsible("Advanced")
-        advanced_form = QFormLayout(advanced.content)
-        advanced_form.setContentsMargins(0, 0, 0, 0)
-        advanced_form.setHorizontalSpacing(form.horizontalSpacing())
-        advanced_form.setVerticalSpacing(form.verticalSpacing())
-        advanced_form.setFieldGrowthPolicy(form.fieldGrowthPolicy())
+        advanced, advanced_form = self._section("Advanced")
         self.a_temp_spin = QDoubleSpinBox()
         self.a_temp_spin.setRange(0.0, 2.0)
         self.a_temp_spin.setSingleStep(0.1)

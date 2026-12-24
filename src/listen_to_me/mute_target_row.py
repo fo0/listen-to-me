@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .choices import mute_preset_note
-from .collapsible import Expandable
+from .collapsible import Expandable, paint_chevron
 from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .keymap import readable_keys
@@ -195,20 +195,11 @@ class _EditButton(QPushButton):
         option = QStyleOptionButton()
         self.initStyleOption(option)
         painter.drawControl(QStyle.ControlElement.CE_PushButtonBevel, option)
-        x, y = self.width() - self._CHEVRON_ROOM - 0.5, self.height() / 2
+        at = QPointF(self.width() - self._CHEVRON_ROOM - 0.5, self.height() / 2)
         option.rect.adjust(0, 0, -self._CHEVRON_ROOM, 0)
         painter.drawControl(QStyle.ControlElement.CE_PushButtonLabel, option)
-
-        long, short = 3.5, 1.75
-        if self._open:
-            points = [(x - long, y - short), (x, y + short), (x + long, y - short)]
-        else:
-            points = [(x - short, y - long), (x + short, y), (x - short, y + long)]
         color = QColor(theme.tokens()["muted"])
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                            Qt.PenJoinStyle.RoundJoin))
-        painter.drawPolyline([QPointF(*point) for point in points])
+        paint_chevron(painter, at, color, opened=self._open, size=3.5, width=1.5)
 
 
 class MuteTargetRow(QFrame, Expandable):
