@@ -30233,6 +30233,7 @@ def _whats_new_entries_are_complete():
 
     brief = whats_new_dialog._brief
     assert brief("Short. Second sentence.") == "Short."
+    assert brief("Said once. (#541)") == brief("Said once (#532, #534).") == "Said once."
     assert brief('It reads "Failed at 14:02. Try again" now. More.') == (
         'It reads "Failed at 14:02. Try again" now.'
     )
@@ -30249,6 +30250,7 @@ def _whats_new_entries_are_complete():
         text = brief(entry.detail)
         assert not entry.detail or text[-1:] in ".!?…", (entry.title, text)
         assert text.count("(") == text.count(")") and text.count('"') % 2 == 0, text
+        assert "(#" not in text, text
     entries.sort(key=lambda entry: -len(brief(entry.detail)))
 
     class _Screen:

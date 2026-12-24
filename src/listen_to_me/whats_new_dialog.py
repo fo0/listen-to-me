@@ -43,6 +43,8 @@ def _format_tag(tag: str) -> str:
 
 _NO_LIMIT = 16777215  # Qt's QWIDGETSIZE_MAX
 
+# "(#541)", "(#532, #534)": where the work is tracked, nothing to read here.
+_ISSUES = re.compile(r"\s*\(#\d+(?:,\s*#\d+)*\)")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z“\"])")
 # What a sentence longer than _BRIEF_CHARS can do without, in the order it goes:
 # a remark in brackets, a second main clause, an aside between dashes, what a
@@ -71,7 +73,7 @@ def _whole(text: str) -> bool:
 def _brief(detail: str) -> str:
     """One sentence out of a changelog entry's text, as short as it gets while
     it still reads as a sentence — never cut off in the middle."""
-    detail = detail.lstrip(" ,;:—–-").rstrip()
+    detail = _ISSUES.sub("", detail).lstrip(" ,;:—–-").rstrip()
     sentence = detail
     for end in _SENTENCE_END.finditer(detail):
         if _whole(detail[: end.start()]):
