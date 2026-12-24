@@ -62,7 +62,7 @@ from .onboarding_engine import (
     page_height,
 )
 from .qtutil import busy_cursor, elastic_combo, elastic_label, flash_button, guard_wheel
-from .widgets import HotkeyCaptureDialog
+from .widgets import HotkeyCaptureDialog, InfoButton
 
 log = logging.getLogger(__name__)
 
@@ -510,6 +510,7 @@ class OnboardingWizard(QWizard):
             self._past_start = True
         # The last page names the hotkey picked on the first.
         self._next_steps_label.setText(_next_steps(self.hotkey_edit.combo()))
+        InfoButton.fit_text(self._next_steps_label)
         if self.currentPage() is not self._audio_page:
             self.mic_test.cancel()
 

@@ -23925,7 +23925,15 @@ def _setup_wizard_shows_the_way_through():
                     wizard.mic_test._say("Signal is very quiet — move closer. " * 2)
                     same_size("microphone verdict")
                 if last:
-                    assert "Ctrl + Shift + F9" in wizard._next_steps_label.text()
+                    steps = wizard._next_steps_label
+                    assert "Ctrl + Shift + F9" in steps.text()
+                    # A longer hotkey than the one the page was built with.
+                    wizard.hotkey_edit.set_combo("<ctrl>+<alt>+<shift>+<print_screen>")
+                    wizard._on_page_changed(page_id)
+                    app.processEvents()
+                    lines = steps.heightForWidth(steps.width())
+                    assert lines < 2 * steps.fontMetrics().height(), "wrapped with room to spare"
+                    wizard.hotkey_edit.set_combo("<ctrl>+<shift>+<f9>")
                     wizard.chk_start_in_tray.setChecked(True)
                 QTest.keyClick(focus, Qt.Key.Key_Return)
                 app.processEvents()

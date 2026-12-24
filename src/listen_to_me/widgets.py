@@ -85,16 +85,21 @@ class InfoButton(QToolButton):
         A wrapping QLabel's size hint aims at a fixed aspect ratio, so a layout
         that honours it wraps the text at about half the card. The label takes
         all the width there is instead, capped at the length of its text so
-        that the button stays right behind it."""
-        label.setWordWrap(False)
-        natural = label.sizeHint().width()
-        label.setWordWrap(True)
-        label.setMaximumWidth(max(natural, label.minimumWidth()))
+        that the button stays right behind it (`fit_text` after a new text)."""
+        self.fit_text(label)
         label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         label.setContentsMargins(0, max(0, (self.SIZE - label.fontMetrics().height()) // 2), 0, 0)
         row.addWidget(label, 1)
         row.addWidget(self, 0, Qt.AlignmentFlag.AlignTop)
         row.addStretch(0)
+
+    @staticmethod
+    def fit_text(label: QLabel) -> None:
+        """Let `label` be as wide as its text on one line, and no wider."""
+        label.setWordWrap(False)
+        natural = label.sizeHint().width()
+        label.setWordWrap(True)
+        label.setMaximumWidth(max(natural, label.minimumWidth()))
 
     def _show_tooltip(self) -> None:
         text = self.toolTip()
