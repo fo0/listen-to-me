@@ -10040,6 +10040,7 @@ def _integrations_page(targets=None, muting=True):
         if targets is not None:
             stub.cfg["integrations"]["targets"] = targets
         window = SettingsWindow(stub)
+        window._screen_clamped = True  # the default size, whatever this screen offers
         try:
             window.show()
             window._show_page("Integrations")
@@ -28154,6 +28155,7 @@ def _assistant_page_folds_its_details():
         stored = stub.cfg["assistant"]
         stored.update(temperature=0.55, timeout=45, system_prompt="answer in rhyme")
         window = SettingsWindow(stub)
+        window._screen_clamped = True  # the default size, whatever this screen offers
         try:
             window.show()
             window._show_page("Assistant")
@@ -28216,23 +28218,30 @@ def _assistant_page_folds_its_details():
                 assert bottom <= edit.viewport().height(), (bottom, edit.viewport().height())
                 section.set_expanded(False)
 
-            # The height a large window has left goes to the prompt that is
-            # open, and to none of the cards while all are folded.
-            window.resize(980, 1400)
-            app.processEvents()
+            # The height a page has left goes to the prompt that is open, and to
+            # no card while all are folded. With one card alone on the page:
+            # Windows makes no window as high as all three would take.
+            def settle() -> None:
+                for _ in range(3):  # the card's new size hint, then the page's layout
+                    app.processEvents()
+
+            cards = [section.parentWidget() for section in sections]
             room = page.findChild(QScrollArea).viewport().height()
             for section, edit in (
                 (mic, window.a_prompt_edit), (system, window.a_sys_prompt_edit),
             ):
+                for card in cards:
+                    card.setVisible(card is section.parentWidget())
+                settle()
                 card = section.parentWidget()
                 folded = card.height()
-                assert folded < room // 4, (folded, room)
+                assert folded < room // 3, (folded, room)
                 section.set_expanded(True)
-                app.processEvents()
-                assert edit.height() > room // 3, (edit.height(), room)
+                settle()
+                needed = edit.minimumHeight()  # for the whole built-in prompt
+                assert edit.height() > needed + 50, (edit.height(), needed, room)
                 section.set_expanded(False)
-                for _ in range(3):  # the card's new size hint, then the page's layout
-                    app.processEvents()
+                settle()
                 assert card.height() == folded, (card.height(), folded)
         finally:
             _delete_now(app, window)
@@ -29813,7 +29822,7 @@ def _pages_share_their_edges():
     more" begins where the transcript above it does, and so does "Show less"."""
     from PySide6.QtCore import QPoint
     from PySide6.QtGui import QColor
-    from PySide6.QtWidgets import QFrame, QGroupBox, QLabel, QPushButton
+    from PySide6.QtWidgets import QFrame, QGroupBox, QLabel, QPushButton, QScrollArea
 
     from listen_to_me import settings_ui as _settings_module
     from listen_to_me import theme
@@ -29830,9 +29839,6 @@ def _pages_share_their_edges():
         try:
             window._refresh_history()
             window.show()
-            # As high as it takes, so that no page has a scroll bar. After the
-            # first show, which cuts the window down to the screen.
-            window.resize(980, 2600)
             edges = {}
             for name, index in window._page_index.items():
                 window.stack.setCurrentIndex(index)
@@ -29842,10 +29848,20 @@ def _pages_share_their_edges():
                 cards = page.findChildren(QGroupBox) + page.findChildren(QFrame, "hero")
                 if name == "History":
                     cards += [f for f in page.findChildren(QFrame) if f.property("card") == "row"]
+                areas = [
+                    area for area in page.findChildren(QScrollArea)
+                    if area.verticalScrollBar().isVisible()
+                ]
                 for card in cards:
                     if card.isVisible():
                         left = card.mapTo(page, QPoint(0, 0)).x()
-                        edges.setdefault((left, page.width() - left - card.width()), set()).add(name)
+                        # A page that scrolls gives its bar the room at the edge.
+                        bars = sum(
+                            area.width() - area.viewport().width()
+                            for area in areas if area.isAncestorOf(card)
+                        )
+                        right = page.width() - left - card.width() - bars
+                        edges.setdefault((left, right), set()).add(name)
             assert len(edges) == 1, edges
             assert {"Home", "Engine", "History"} <= next(iter(edges.values())), edges
 
@@ -30487,7 +30503,9 @@ def _whats_new_entries_are_complete():
     to the screen — then the list scrolls. It opens with the focus on Close.
 
     With the longest entries CHANGELOG.md has, which two lines each were given
-    before. A build without the file is checked with one long entry."""
+    before — two of them where the dialog has to show them whole: with all five
+    at a large font it would be higher than Windows makes a window on a small
+    screen. A build without the file is checked with one long entry."""
     from PySide6.QtCore import QRect
     from PySide6.QtWidgets import QLabel
 
@@ -30526,11 +30544,11 @@ def _whats_new_entries_are_complete():
             return QRect(0, 0, 1920, self._height)
 
     real, real_font = changelog.latest_highlights, app.font()
-    changelog.latest_highlights = lambda limit=5: ("Unreleased", entries[:limit])
     try:
         # Several font sizes: whether the scroll bar of the still low dialog
         # stays behind depends on where the lines break.
-        for height, points in (*((1040, points) for points in range(9, 14)), (400, 10)):
+        for height, points, count in (*((1040, points, 2) for points in range(9, 14)), (400, 10, 5)):
+            changelog.latest_highlights = lambda limit=5, count=count: ("Unreleased", entries[:count])
             font = app.font()
             font.setPointSize(points)
             app.setFont(font)
@@ -30544,7 +30562,7 @@ def _whats_new_entries_are_complete():
                 bullets = [
                     label for label in dialog.findChildren(QLabel) if label.text().startswith("• ")
                 ]
-                assert len(bullets) == min(5, len(entries)), len(bullets)
+                assert len(bullets) == min(count, len(entries)), len(bullets)
                 for label in bullets:
                     need = label.heightForWidth(label.width())
                     assert label.height() >= need, (label.text(), label.height(), need)
