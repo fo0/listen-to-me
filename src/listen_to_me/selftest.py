@@ -10361,6 +10361,8 @@ def _add_app_opens_only_what_is_unfinished():
         assert not entry("Zoom").isEnabled()
         other.name_edit.setText("Mine")
         assert entry("Zoom").isEnabled()
+        # The key as the field will show it, not as config.json stores it.
+        assert entry("Zoom").text() == "Zoom (Alt + A)", entry("Zoom").text()
 
         # Rows added later sit in the Tab order where they are on screen: after
         # the last stored one, before "Add app" — not behind the footer.
