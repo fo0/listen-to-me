@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QPointF, QSize, Qt
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -58,7 +58,12 @@ class _AppCheck(QCheckBox):
 
     Painted here for two things the style cannot do: a long name is cut to the
     room there is instead of widening the page, and `idle` — ticked, but the
-    page's master switch is off — looks secondary without looking disabled."""
+    page's master switch is off — looks secondary without looking disabled: a
+    muted tick in the outline of an empty box, both as visible as a control
+    that works has to be."""
+
+    # In the style's own 16 px box, see theme._MARK_PATHS.
+    _TICK = ((3.8, 8.4), (6.8, 11.4), (12.2, 5.2))
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
@@ -94,12 +99,27 @@ class _AppCheck(QCheckBox):
         self.initStyleOption(option)
         rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxContents, option, self)
         option.text = ""
-        if self._idle and self.isChecked() and not option.state & QStyle.StateFlag.State_MouseOver:
-            option.state &= ~QStyle.StateFlag.State_Enabled  # the grey tick
-        painter.drawControl(QStyle.ControlElement.CE_CheckBox, option)
+        idle = self._idle and self.isChecked()
+        if idle and not option.state & QStyle.StateFlag.State_MouseOver:
+            option.state &= ~QStyle.StateFlag.State_On
+            option.state |= QStyle.StateFlag.State_Off
+            painter.drawControl(QStyle.ControlElement.CE_CheckBox, option)
+            self._paint_tick(painter, option)
+        else:
+            painter.drawControl(QStyle.ControlElement.CE_CheckBox, option)
         painter.setPen(QColor(theme.tokens()["muted" if self._idle else "text"]))
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         painter.drawText(rect, align | Qt.TextFlag.TextDontClip, self.shown_name())
+
+    def _paint_tick(self, painter: QPainter, option: QStyleOptionButton) -> None:
+        box = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+        corner = QRectF(box).center() - QPointF(8, 8)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(theme.tokens()["muted"]), 2.0, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolyline([corner + QPointF(*point) for point in self._TICK])
+        painter.restore()
 
 
 class _Summary(QLabel):

@@ -2929,6 +2929,7 @@ class SettingsWindow(QDialog):
 
         add_menu.aboutToShow.connect(mark_added)
         add_btn.setMenu(add_menu)
+        self._add_app_button = add_btn
         add_row.addWidget(add_btn)
         add_row.addStretch(1)
         bv.addLayout(add_row)
@@ -3017,7 +3018,14 @@ class SettingsWindow(QDialog):
             if confirm != QMessageBox.StandardButton.Yes:
                 return
         if row in self._target_rows:
+            place = self._target_rows.index(row)
             self._target_rows.remove(row)
+            focused = self.window().focusWidget()
+            if focused is not None and row.isAncestorOf(focused):
+                # Gone with the row, the focus would be nowhere (WCAG 2.4.3).
+                after = self._target_rows[place:place + 1] or self._target_rows[-1:]
+                heir = after[0].chk_enabled if after else self._add_app_button
+                heir.setFocus(Qt.FocusReason.OtherFocusReason)
         self._targets_layout.removeWidget(row)
         row.deleteLater()
         self._sync_mute_master()

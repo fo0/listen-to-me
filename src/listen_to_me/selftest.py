@@ -10172,6 +10172,13 @@ def _mute_apps_step_back_without_the_master_switch():
 
         assert "not muted" in hint.text() and "No effect" in box.accessibleDescription()
         assert not filled(), "a tick without effect looks like an active one"
+        # Secondary, yet a control that works: tick and outline clear 3:1.
+        colors = theme.tokens()
+        image = box.grab().toImage()
+        drawn = {image.pixelColor(x, y).name() for x in range(20) for y in range(image.height())}
+        for token in ("muted", "control"):
+            assert QColor(colors[token]).name() in drawn, f"the ticked box has no {token} line"
+            assert _contrast(colors[token], colors["base"]) >= 3, token
         assert box.isEnabled() and zoom.edit_button.isEnabled(), "the list is locked"
         assert not window._target_rows[1].summary_label.text().startswith("???")
         window.chk_mute_enabled.setChecked(True)
@@ -10303,6 +10310,39 @@ def _add_app_opens_only_what_is_unfinished():
 
         assert next_stop(window._target_rows[24].remove_button) is discord.chk_enabled
         assert next_stop(other.change_button) is menu.parentWidget()
+
+
+def _removing_an_app_keeps_the_keyboard_focus():
+    """Remove… on the Integrations page hands the focus to the app that takes
+    the row's place, the last one, or "Add app": deleted along with the row it
+    was nowhere, and Tab started at the top of the window again."""
+    from PySide6.QtCore import QEvent, Qt
+
+    from listen_to_me import settings_ui
+
+    class _Box:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+
+        @classmethod
+        def question(cls, *_args, **_kwargs):
+            return cls.StandardButton.Yes
+
+    real_box = settings_ui.QMessageBox
+    with _integrations_page() as (app, window, _scroll):
+        settings_ui.QMessageBox = _Box
+        try:
+            rows = list(window._target_rows)
+            for gone, heir in (
+                (rows[1], rows[2].chk_enabled), (rows[4], rows[3].chk_enabled),
+                (rows[0], rows[2].chk_enabled), (rows[3], rows[2].chk_enabled),
+                (rows[2], window._add_app_button),
+            ):
+                gone.remove_button.setFocus(Qt.FocusReason.TabFocusReason)
+                gone.remove_button.click()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                assert window.focusWidget() is heir, window.focusWidget()
+        finally:
+            settings_ui.QMessageBox = real_box
 
 
 def _single_instance_guard():
@@ -31447,6 +31487,7 @@ _LIGHT_CHECKS = [
      _mute_apps_step_back_without_the_master_switch),
     ("mute app problem opens its row", _mute_app_problem_opens_its_row),
     ("mute add app opens only what is unfinished", _add_app_opens_only_what_is_unfinished),
+    ("mute app removal keeps the keyboard focus", _removing_an_app_keeps_the_keyboard_focus),
     ("mute targets are validated", _mute_targets_are_validated),
     ("mute keybind hold-mode guard", _mute_keybind_hold_mode_guard),
     ("mute keybind spares the own hotkeys", _mute_keybind_spares_the_own_hotkeys),
