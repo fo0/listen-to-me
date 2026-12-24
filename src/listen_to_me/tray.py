@@ -28,6 +28,7 @@ from .config import inserts_system_audio
 from .engine_fallback import running_config
 from .history import entry_timestamp
 from .keymap import hotkey_label
+from .menu_keys import menu_text
 from .qtutil import busy_cursor, tray_icon
 
 log = logging.getLogger(__name__)
@@ -105,8 +106,25 @@ def _apply_cancel_entry(action, state: str) -> None:
     entry = cancel_entry(state)
     action.setVisible(entry is not None)
     if entry is not None:
-        action.setText(entry[0])
+        action.setText(menu_text("cancel", entry[0]))
         action.setToolTip(entry[1])
+
+
+# Why the entries that would start or pause something are greyed out while App
+# would only refuse the click.
+_RECORDING_TOOLTIP = "Stop the running recording first."
+_PROCESSING_TOOLTIP = "Available again when the running transcription is done."
+_PAUSE_TOOLTIP = (
+    "Stop the global hotkey from firing until you switch it back on — "
+    "for a game or another app that needs the same keys. The "
+    "combination itself is kept, and the pause is forgotten on restart."
+)
+_SYSTEM_TOOLTIP = (
+    "Record what the computer plays (a call, a meeting, a video) instead of "
+    "the microphone, through the device chosen under Settings → Audio "
+    "(automatic by default). No hotkey needed for this entry."
+)
+_COPY_TOOLTIP = "Put the text of the most recent recording back on the clipboard."
 
 
 # The "Dictation language" submenu's own line, which also names the language in
@@ -237,6 +255,79 @@ def current_assistant_original(app) -> tuple[str, str] | None:
     return pair if latest == pair[0] else None
 
 
+def _sync_copy_entry(action, app) -> None:
+    """Grey "Copy last transcript" out while there is nothing to copy, and let
+    its tooltip say why, in the words the refused click has.
+
+    Reads the history file, so only for a menu that is on screen or about to
+    be. A newest transcript that was never stored keeps the entry clickable:
+    it reads like a normal history here, and App's answer explains it (#489).
+    """
+    try:
+        if app.history.latest():
+            action.setEnabled(True)
+            action.setToolTip(_COPY_TOOLTIP)
+            return
+        from .app import nothing_to_copy_message  # app.py builds the tray
+
+        action.setToolTip(
+            nothing_to_copy_message(app.history, bool(app.cfg["history_enabled"]))
+        )
+        action.setEnabled(False)
+    except Exception:
+        log.debug("could not check the history for the menu", exc_info=True)
+        action.setEnabled(True)  # the click names the problem
+
+
+def _apply_updates_entry(action, tag: str | None) -> None:
+    """Name the updates entry after the newer version `tag`, if there is one."""
+    if tag:
+        action.setText(menu_text("updates", f"Update available ({tag})…"))
+        action.setToolTip(f"Version {tag} is ready — open Updates to review and install.")
+    else:
+        action.setText(menu_text("updates", _UPDATES_DEFAULT_LABEL))
+        action.setToolTip(_UPDATES_DEFAULT_TOOLTIP)
+
+
+def sync_shared_entries(surface, state: str, *, opening: bool) -> None:
+    """Bring the entries both menus have in step with the app.
+
+    `surface` is the Tray or the Overlay: one body, so the twins can never
+    describe the same take differently. An entry whose click App would only
+    refuse is greyed out in place — the ones with nothing to act on at all
+    (cancel, the assistant's original) are hidden instead, see `cancel_entry`.
+    `opening`: the menu is about to be shown, which is worth a look at the
+    history file; a mere state change is only while the menu is on screen.
+    """
+    app = surface.app
+    source = surface._source() if state == "recording" else None
+    refused = {"recording": _RECORDING_TOOLTIP, "processing": _PROCESSING_TOOLTIP}.get(state)
+
+    stops = source == SOURCE_MIC
+    label = "Stop recording (insert text)" if stops else "Start recording"
+    tip = "Stop the running recording and insert the transcript."
+    surface._act_toggle.setText(menu_text("toggle", label))
+    surface._act_toggle.setToolTip(tip if stops else refused or "Start a microphone recording.")
+    surface._act_toggle.setEnabled(stops or refused is None)
+
+    stops = source == SOURCE_SYSTEM
+    label = system_stop_label(app.cfg) if stops else _SYSTEM_START_LABEL
+    tip = "Stop the running system-audio recording and transcribe it."
+    surface._act_system.setText(menu_text("system", label))
+    surface._act_system.setToolTip(tip if stops else refused or _SYSTEM_TOOLTIP)
+    surface._act_system.setEnabled(stops or refused is None)
+
+    _apply_cancel_entry(surface._act_cancel, state)
+    surface._act_original.setVisible(current_assistant_original(app) is not None)
+    if opening or surface._menu.isVisible():
+        _sync_copy_entry(surface._act_copy, app)
+    # Re-read rather than left to the click that toggled it: App refuses to
+    # pause during a take, and the tick has to go back where it was.
+    surface._act_pause.setChecked(surface._paused())
+    surface._act_pause.setToolTip(refused or _PAUSE_TOOLTIP)
+    surface._act_pause.setEnabled(refused is None)
+
+
 def add_history_link(menu: QMenu, app) -> None:
     """End a "Recent transcripts" submenu with the way to the full History page.
 
@@ -361,6 +452,7 @@ UNLOAD_MODEL_TOOLTIP = (
     "Free the memory the transcription model occupies. The next recording "
     "loads it back automatically — that one take starts a little slower."
 )
+_RESET_OVERLAY_LABEL = "Reset floating icon position"
 _RESET_OVERLAY_TOOLTIP = (
     "Bring the floating icon back to the bottom right — for when it "
     "was dragged off screen or a monitor change left it somewhere "
@@ -398,6 +490,7 @@ class Tray:
         self._act_toggle = None
         self._act_system = None  # the second source's start/stop entry (#191)
         self._act_cancel = None
+        self._act_copy = None
         self._act_pause = None
         self._act_assistant = None
         self._act_original = None
@@ -407,6 +500,7 @@ class Tray:
         self._act_updates = None
         self._available_update: str | None = None
         self._recent_menu = None
+        self._more_menu = None
         self._language_menu = None
         self._language_group = None
         self._mic_menu = None
@@ -429,13 +523,13 @@ class Tray:
         menu = QMenu()
         self._menu = menu
 
-        self._act_state = QAction(idle_label, menu)
+        self._act_state = QAction(menu)
+        self._show_status(idle_label)
         self._act_state.setEnabled(False)
         menu.addAction(self._act_state)
         menu.addSeparator()
 
-        self._act_toggle = QAction("Start recording", menu)
-        self._act_toggle.setToolTip("Start a microphone recording.")
+        self._act_toggle = QAction(menu)  # named by sync_shared_entries
         self._act_toggle.triggered.connect(lambda: self._post_from_menu("toggle"))
         menu.addAction(self._act_toggle)
 
@@ -444,7 +538,7 @@ class Tray:
         # than a mode switch on the one above, so a click here can never change
         # what the dictation hotkey records.
         #
-        # Deliberately always enabled, never greyed out with "no hotkey set":
+        # Deliberately never greyed out with "no hotkey set":
         # this entry needs neither the hotkey (it posts the toggle itself) nor a
         # configured device (App resolves the loopback device, auto-picks the
         # best candidate and refuses the take with an actionable notification
@@ -452,40 +546,32 @@ class Tray:
         # source behind a setting — while a click that explains what is missing
         # is the discoverable path, and the only one for a user who wants a
         # single recording without giving up a global hotkey for it.
-        self._act_system = QAction(_SYSTEM_START_LABEL, menu)
-        self._act_system.setToolTip(
-            "Record what the computer plays (a call, a meeting, a video) instead of "
-            "the microphone, through the device chosen under Settings → Audio "
-            "(automatic by default). No hotkey needed for this entry."
-        )
+        self._act_system = QAction(menu)
         self._act_system.triggered.connect(
             lambda: self._post_from_menu("toggle", SOURCE_SYSTEM)
         )
         menu.addAction(self._act_system)
 
-        self._act_cancel = QAction(_CANCEL_LABEL, menu)
+        self._act_cancel = QAction(menu_text("cancel", _CANCEL_LABEL), menu)
         self._act_cancel.triggered.connect(lambda: self._post_from_menu("cancel"))
-        self._act_cancel.setVisible(False)
         menu.addAction(self._act_cancel)
 
-        act_copy = QAction("Copy last transcript", menu)
-        act_copy.setToolTip("Put the text of the most recent recording back on the clipboard.")
-        act_copy.triggered.connect(lambda: self._post_from_menu("copy_last"))
-        menu.addAction(act_copy)
+        self._act_copy = QAction(menu_text("copy", "Copy last transcript"), menu)
+        self._act_copy.triggered.connect(lambda: self._post_from_menu("copy_last"))
+        menu.addAction(self._act_copy)
 
         # The words as recognized, when the assistant rewrote the newest
         # transcript — the rewrite is what was inserted and stored. Shown only
         # then, like "Cancel recording" only while there is a take.
-        self._act_original = QAction(_ORIGINAL_LABEL, menu)
+        self._act_original = QAction(menu_text("original", _ORIGINAL_LABEL), menu)
         self._act_original.setToolTip(_ORIGINAL_TOOLTIP)
         self._act_original.triggered.connect(lambda: self._post_from_menu("copy_original"))
-        self._act_original.setVisible(False)
         menu.addAction(self._act_original)
 
         # …and the ones before it. Reaching the second-newest transcript meant
         # opening Settings and walking the sidebar to History — four steps for
         # a dictation that is two minutes old.
-        self._recent_menu = QMenu("Recent transcripts", menu)
+        self._recent_menu = QMenu(menu_text("recent", "Recent transcripts"), menu)
         self._recent_menu.setToolTipsVisible(True)
         # Filled when it opens, not when it is built: the recording worker
         # appends to the history while this menu sits idle, so a list built at
@@ -503,10 +589,10 @@ class Tray:
         # fixed language transcribes more accurately than "Auto-detect", so
         # anyone who dictates in two languages either pays that accuracy for
         # the convenience of leaving it on auto, or opens the settings window
-        # several times a day. Tray-only, like "Check for updates" and "Open
-        # config folder" — the floating icon's menu is deliberately the short
+        # several times a day. Tray-only, like "Open config
+        # folder" — the floating icon's menu is deliberately the short
         # one and carries what a running take needs, not what configures it.
-        self._language_menu = QMenu(_LANGUAGE_TITLE, menu)
+        self._language_menu = QMenu(menu_text("language", _LANGUAGE_TITLE), menu)
         self._language_menu.setToolTipsVisible(True)
         # One long-lived group rather than one per fill: menu.clear() deletes
         # the actions it owns and a destroyed QAction leaves its group by
@@ -537,7 +623,7 @@ class Tray:
         # for a call and comes off after it, a laptop moves to the docking
         # station — and each switch was a walk to Settings → Audio. Same list
         # and spelling as that page's Input device box.
-        self._mic_menu = QMenu(_MIC_TITLE, menu)
+        self._mic_menu = QMenu(menu_text("microphone", _MIC_TITLE), menu)
         self._mic_menu.setToolTipsVisible(True)
         self._mic_group = QActionGroup(self._mic_menu)
         self._mic_group.setExclusive(True)
@@ -563,7 +649,7 @@ class Tray:
         # system-audio one sends recorded meetings to the endpoint, and its
         # switch stays on the Assistant page, next to the line naming where
         # they would go.
-        self._act_assistant = QAction(_ASSISTANT_LABEL, menu)
+        self._act_assistant = QAction(menu_text("assistant", _ASSISTANT_LABEL), menu)
         self._act_assistant.setCheckable(True)
         self._act_assistant.setToolTip(
             "Send microphone dictations through the assistant before they are "
@@ -573,23 +659,39 @@ class Tray:
         self._act_assistant.triggered.connect(lambda: self._post_from_menu("toggle_assistant"))
         menu.addAction(self._act_assistant)
 
-        self._act_pause = QAction("Pause hotkey", menu)
+        self._act_pause = QAction(menu_text("pause", "Pause hotkey"), menu)
         self._act_pause.setCheckable(True)
-        self._act_pause.setChecked(bool(getattr(app, "hotkey_paused", False)))
-        self._act_pause.setToolTip(
-            "Stop the global hotkey from firing until you switch it back on — "
-            "for a game or another app that needs the same keys. The "
-            "combination itself is kept, and the pause is forgotten on restart."
-        )
         self._act_pause.triggered.connect(lambda: self._post_from_menu("toggle_hotkey_pause"))
         menu.addAction(self._act_pause)
 
-        self._act_overlay = QAction("Show floating icon", menu)
+        self._act_overlay = QAction(menu_text("overlay", "Show floating icon"), menu)
         self._act_overlay.setCheckable(True)
         self._act_overlay.setChecked(bool(app.cfg["overlay"]["enabled"]))
         self._act_overlay.setToolTip("Show or hide the always-on-top floating recording icon.")
         self._act_overlay.triggered.connect(lambda: self._post_from_menu("toggle_overlay"))
         menu.addAction(self._act_overlay)
+        menu.addSeparator()
+
+        act_settings = QAction(menu_text("settings", "Settings…"), menu)
+        act_settings.setToolTip("Open the Settings window.")
+        act_settings.triggered.connect(lambda: app.post("settings"))
+        menu.addAction(act_settings)
+
+        self._act_updates = QAction(menu)
+        _apply_updates_entry(self._act_updates, self._available_update)
+        self._act_updates.triggered.connect(lambda: app.post("updates"))
+        menu.addAction(self._act_updates)
+
+        act_help = QAction(menu_text("help", "Help / Troubleshooting"), menu)
+        act_help.setToolTip("Open the in-app help and troubleshooting guide.")
+        act_help.triggered.connect(lambda: app.post("help"))
+        menu.addAction(act_help)
+
+        # What is needed once in a blue moon, off the first level.
+        more = QMenu(menu_text("more", "More"), menu)
+        more.setToolTipsVisible(True)
+        self._more_menu = more
+        menu.addMenu(more)
 
         # The same action the floating icon offers on its own right-click menu —
         # but that one is only reachable while the icon can be found and hit.
@@ -597,60 +699,42 @@ class Tray:
         # another window, or parked on a monitor that has since been
         # rearranged is exactly the case this entry exists for, and the tray is
         # then the only surface still in reach. Disabled while the icon is off.
-        self._act_reset = QAction("Reset floating icon position", menu)
+        self._act_reset = QAction(menu_text("reset", _RESET_OVERLAY_LABEL), more)
         self._act_reset.triggered.connect(lambda: self._post_from_menu("reset_overlay_position"))
-        menu.addAction(self._act_reset)
-        menu.addSeparator()
-
-        act_settings = QAction("Settings…", menu)
-        act_settings.setToolTip("Open the Settings window.")
-        act_settings.triggered.connect(lambda: app.post("settings"))
-        menu.addAction(act_settings)
-
-        self._act_updates = QAction(_UPDATES_DEFAULT_LABEL, menu)
-        self._act_updates.setToolTip(_UPDATES_DEFAULT_TOOLTIP)
-        self._act_updates.triggered.connect(lambda: app.post("updates"))
-        menu.addAction(self._act_updates)
-        if self._available_update:
-            self.set_available_update(self._available_update)
+        more.addAction(self._act_reset)
 
         # Twin of the floating icon's entry, like the reset above: the icon may
         # be switched off, and the memory is just as occupied then.
-        act_unload = QAction("Unload model", menu)
+        act_unload = QAction(menu_text("unload", "Unload model"), more)
         act_unload.setToolTip(UNLOAD_MODEL_TOOLTIP)
         act_unload.triggered.connect(lambda: self._post_from_menu("unload_model"))
-        menu.addAction(act_unload)
+        more.addAction(act_unload)
         self._act_unload = act_unload
 
-        act_config = QAction("Open config folder", menu)
+        act_config = QAction(menu_text("config", "Open config folder"), more)
         act_config.setToolTip("Open the folder containing config.json, history.json, and log files.")
         act_config.triggered.connect(lambda: app.post("open_config"))
-        menu.addAction(act_config)
+        more.addAction(act_config)
 
         # "See the log file." is how a dozen of this app's notifications end,
         # and until now none of them said where that file is: the only route
         # was "Open config folder" above plus knowing the file name. The entry
         # that the sentence sends people looking for now exists.
-        act_log = QAction("Open log file", menu)
+        act_log = QAction(menu_text("log", "Open log file"), more)
         act_log.setToolTip(
             "Open listen-to-me.log — the file every “see the log file” message "
             "means. It lives in the config folder above."
         )
         act_log.triggered.connect(lambda: app.post("open_log"))
-        menu.addAction(act_log)
+        more.addAction(act_log)
 
-        act_project = QAction("Project page", menu)
+        act_project = QAction(menu_text("project", "Project page"), more)
         act_project.setToolTip("Open the GitHub project page in your browser.")
         act_project.triggered.connect(self._open_project_page)
-        menu.addAction(act_project)
-
-        act_help = QAction("Help / Troubleshooting", menu)
-        act_help.setToolTip("Open the in-app help and troubleshooting guide.")
-        act_help.triggered.connect(lambda: app.post("help"))
-        menu.addAction(act_help)
+        more.addAction(act_project)
         menu.addSeparator()
 
-        act_quit = QAction("Quit", menu)
+        act_quit = QAction(menu_text("quit", "Quit"), menu)
         act_quit.setToolTip(f"Exit {APP_NAME}.")
         act_quit.triggered.connect(lambda: app.post("quit_request"))
         menu.addAction(act_quit)
@@ -853,11 +937,11 @@ class Tray:
                 current = language_label(str(self.app.cfg["language"]))
         except Exception:
             log.debug("could not read the dictation language for the tray menu", exc_info=True)
-            menu.setTitle(_LANGUAGE_TITLE)
+            menu.setTitle(menu_text("language", _LANGUAGE_TITLE))
             return
-        # A hand-edited, unlisted code comes back verbatim from language_label,
-        # and a single "&" in a menu title is swallowed as a mnemonic marker.
-        menu.setTitle(f"{_LANGUAGE_TITLE}: {current}".replace("&", "&&"))
+        # A hand-edited, unlisted code comes back verbatim from language_label:
+        # menu_text doubles its "&" as it does a device name's below.
+        menu.setTitle(menu_text("language", f"{_LANGUAGE_TITLE}: {current}"))
 
     def _sync_mic_title(self) -> None:
         """Name the input device in use on the "Microphone" entry itself.
@@ -881,10 +965,9 @@ class Tray:
             log.debug("could not read the input device for the tray menu", exc_info=True)
             name = None
         if not name:
-            menu.setTitle(_MIC_TITLE)
+            menu.setTitle(menu_text("microphone", _MIC_TITLE))
             return
-        # "&&": a single "&" in a menu title is swallowed as a mnemonic marker.
-        menu.setTitle(f"{_MIC_TITLE}: {name}".replace("&", "&&"))
+        menu.setTitle(menu_text("microphone", f"{_MIC_TITLE}: {name}"))
 
     def _open_project_page(self) -> None:
         # The settings footer reports a failed browser launch — the tray entry
@@ -966,16 +1049,8 @@ class Tray:
         """Show or clear an available-update badge on the Updates menu entry."""
         clean = str(tag).strip() if tag else ""
         self._available_update = clean or None
-        if self._act_updates is None:
-            return
-        if self._available_update:
-            self._act_updates.setText(f"Update available ({self._available_update})…")
-            self._act_updates.setToolTip(
-                f"Version {self._available_update} is ready — open Updates to review and install."
-            )
-        else:
-            self._act_updates.setText(_UPDATES_DEFAULT_LABEL)
-            self._act_updates.setToolTip(_UPDATES_DEFAULT_TOOLTIP)
+        if self._act_updates is not None:
+            _apply_updates_entry(self._act_updates, self._available_update)
 
     def refresh_theme(self) -> None:
         """Re-apply the tray icon for the active OS light/dark theme."""
@@ -985,30 +1060,12 @@ class Tray:
         self._icon.setIcon(_state_icon(state, self._source()))
 
     def _sync_menu_state(self, state: str | None = None) -> None:
-        """Keep toggle, pause, overlay and reset actions in step with app state."""
-        if state is None:
+        """Keep the entries in step with the app — the ones the floating icon's
+        menu has too through `sync_shared_entries`."""
+        opening = state is None
+        if opening:
             state = getattr(self.app, "state", "idle")
-        paused = self._paused()
-        recording_source = self._source() if state == "recording" else None
-        if self._act_toggle is not None:
-            if recording_source == SOURCE_MIC:
-                self._act_toggle.setText("Stop recording (insert text)")
-                self._act_toggle.setToolTip("Stop the running recording and insert the transcript.")
-            else:
-                self._act_toggle.setText("Start recording")
-                self._act_toggle.setToolTip("Start a microphone recording.")
-        if self._act_system is not None:
-            self._act_system.setText(
-                system_stop_label(self.app.cfg)
-                if recording_source == SOURCE_SYSTEM
-                else _SYSTEM_START_LABEL
-            )
-        if self._act_cancel is not None:
-            _apply_cancel_entry(self._act_cancel, state)
-        if self._act_pause is not None:
-            self._act_pause.setChecked(paused)
-        if self._act_original is not None:
-            self._act_original.setVisible(current_assistant_original(self.app) is not None)
+        sync_shared_entries(self, state, opening=opening)
         if self._act_assistant is not None:
             # Re-read on every opening: the Assistant page writes the same key.
             # Read the way the worker reads it, so a hand-edited "false"
@@ -1041,8 +1098,13 @@ class Tray:
         # A download outlives the state change that started it (the model is
         # fetched during "processing"), so it keeps the line it is on.
         self._icon.setToolTip(f"{APP_NAME} — {self._progress or label}")
-        self._act_state.setText(self._progress or label)
+        self._show_status(self._progress or label)
         self._sync_menu_state(state)
+
+    def _show_status(self, text: str) -> None:
+        """Put `text` on the menu's status line. No entry, so no access key:
+        an "&" in it (a hotkey, a model name) must not become one."""
+        self._act_state.setText(text.replace("&", "&&"))
 
     def _paused(self) -> bool:
         """Whether the app currently has its global hotkey suspended. getattr:
@@ -1075,7 +1137,7 @@ class Tray:
             source=self._source(),
         )
         self._icon.setToolTip(f"{APP_NAME} — {self._progress or label}")
-        self._act_state.setText(self._progress or label)
+        self._show_status(self._progress or label)
 
     def set_progress(self, text: str | None) -> None:
         """Show a running download in the tooltip and the status line, or drop
@@ -1097,7 +1159,7 @@ class Tray:
             return
         self._icon.setToolTip(f"{APP_NAME} — {self._progress}")
         if self._act_state is not None:
-            self._act_state.setText(self._progress)
+            self._show_status(self._progress)
 
     def notify(self, message: str, force: bool = False) -> None:
         """Show a desktop notification. `force` bypasses the user setting (errors)."""

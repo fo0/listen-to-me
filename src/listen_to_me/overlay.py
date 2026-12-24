@@ -38,6 +38,7 @@ from .audio import SAMPLE_RATE, band_levels
 from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
 from .history import preview_text
 from .keymap import hotkey_label
+from .menu_keys import menu_text
 
 # From the tray on purpose, private constants included: the take clock, the
 # "Recent transcripts" submenu and the second source's two menu labels exist
@@ -49,12 +50,11 @@ from .tray import (
     _CANCEL_LABEL,
     _ORIGINAL_LABEL,
     _ORIGINAL_TOOLTIP,
-    _SYSTEM_START_LABEL,
-    _apply_cancel_entry,
-    current_assistant_original,
+    _RESET_OVERLAY_LABEL,
+    _apply_updates_entry,
     fill_recent_menu,
     format_duration,
-    system_stop_label,
+    sync_shared_entries,
     transcribing_label,
 )
 from .voice_mic_widget import VoiceMicWidget
@@ -587,41 +587,31 @@ class Overlay:
         # as a no-op — an entry that does nothing reads as a broken one. The
         # tray menu has always labelled itself after the state; this is the
         # same treatment for the icon that never leaves the screen, and the
-        # wording is taken from there so the two menus stay in step.
-        self._act_toggle = self._menu.addAction("Start recording", lambda: self.post_toggle())
+        # wording is taken from there so the two menus stay in step
+        # (`tray.sync_shared_entries`, which names these entries).
+        self._act_toggle = self._menu.addAction("", lambda: app.post("toggle"))
         # The second recording source (#191): what the computer plays — a call,
         # a meeting, a video — instead of the microphone. On this menu as well
         # as in the tray for the reason the pause and the recent transcripts
         # below are duplicated: someone working from the floating icon may have
         # the tray icon switched off entirely, and with no hotkey configured for
         # the second source (its documented "off" state) this entry is then the
-        # only way to start such a take at all. Always enabled, exactly like the
-        # tray's — App resolves the loopback device itself and refuses the take
-        # with an actionable notification when the machine has none.
+        # only way to start such a take at all. Never greyed out for a missing
+        # hotkey or device, exactly like the tray's — App resolves the loopback
+        # device itself and refuses the take with an actionable notification
+        # when the machine has none.
         #
-        # Hidden while a take runs rather than re-labelled like the tray's: the
-        # entry above is already the stop entry for whatever is running, so a
-        # second one would only earn App's "a recording is already running"
-        # refusal — and this is a context menu on a 64 px icon.
-        self._act_system = self._menu.addAction(
-            _SYSTEM_START_LABEL, lambda: app.post("toggle", SOURCE_SYSTEM)
-        )
-        self._act_system.setToolTip(
-            "Record what the computer plays (a call, a meeting, a video) instead of "
-            "the microphone, through the device chosen under Settings → Audio "
-            "(automatic by default). No hotkey needed for this entry."
-        )
+        # While a take runs only the entry of its own source is left, as the
+        # stop entry: the other one would only earn App's "a recording is
+        # already running" refusal — and this is a context menu on a 64 px icon.
+        self._act_system = self._menu.addAction("", lambda: app.post("toggle", SOURCE_SYSTEM))
         # "Cancel recording" while a take records, "Don't insert this
         # transcript" while one is transcribed — the tray's entry, same states.
-        self._act_cancel = self._menu.addAction(_CANCEL_LABEL, lambda: app.post("cancel"))
-        # Same wording as the tray's entry: the floating icon's menu is the one
-        # some users have instead of the tray, and its entries left them to
-        # guess from the label alone.
-        self._act_copy = self._menu.addAction(
-            "Copy last transcript", lambda: app.post("copy_last")
+        self._act_cancel = self._menu.addAction(
+            menu_text("cancel", _CANCEL_LABEL), lambda: app.post("cancel")
         )
-        self._act_copy.setToolTip(
-            "Put the text of the most recent recording back on the clipboard."
+        self._act_copy = self._menu.addAction(
+            menu_text("copy", "Copy last transcript"), lambda: app.post("copy_last")
         )
         # The tray's way back from an assistant rewrite, here for the reason
         # the entries below are duplicated: with the tray icon off (or a shell
@@ -629,16 +619,15 @@ class Overlay:
         # words as recognized were otherwise out of reach. Shown only while
         # the newest stored transcript is that rewrite — see _sync_menu_state.
         self._act_original = self._menu.addAction(
-            _ORIGINAL_LABEL, lambda: app.post("copy_original")
+            menu_text("original", _ORIGINAL_LABEL), lambda: app.post("copy_original")
         )
         self._act_original.setToolTip(_ORIGINAL_TOOLTIP)
-        self._act_original.setVisible(False)
         # …and the ones before it, exactly as in the tray menu. Reaching the
         # second-newest transcript from here meant opening Settings and walking
         # the sidebar to History — and someone working from the floating icon
         # is the one user who may have the tray icon switched off entirely, so
         # the shortcut the tray offers has to exist on this menu too.
-        self._recent_menu = QMenu("Recent transcripts", self._menu)
+        self._recent_menu = QMenu(menu_text("recent", "Recent transcripts"), self._menu)
         self._recent_menu.setToolTipsVisible(True)
         # Filled when it opens, not when it is built: a recording appends to
         # the history while this menu sits idle, so a list built at startup
@@ -657,45 +646,46 @@ class Overlay:
         # the only way to free the combination for a game or a remote session
         # was to open Settings and clear the hotkey, then remember what it was.
         self._act_pause = self._menu.addAction(
-            "Pause hotkey", lambda: app.post("toggle_hotkey_pause")
+            menu_text("pause", "Pause hotkey"), lambda: app.post("toggle_hotkey_pause")
         )
         self._act_pause.setCheckable(True)
-        self._act_pause.setToolTip(
-            "Stop the global hotkey from firing until you switch it back on — "
-            "for a game or another app that needs the same keys. The "
-            "combination itself is kept, and the pause is forgotten on restart."
-        )
-        act_settings = self._menu.addAction("Settings…", lambda: app.post("settings"))
-        act_settings.setToolTip("Open the Settings window.")
-        act_updates = self._menu.addAction("Check for updates…", lambda: app.post("updates"))
-        act_updates.setToolTip("Check whether a newer version is available.")
-        act_help = self._menu.addAction("Help / Troubleshooting", lambda: app.post("help"))
-        act_help.setToolTip("Open the in-app help and troubleshooting guide.")
-        self._act_unload = self._menu.addAction(
-            "Unload model", lambda: app.post("unload_model")
-        )
-        self._act_unload.setToolTip(UNLOAD_MODEL_TOOLTIP)
-        # Right here as well as on the Overlay settings page: the icon you want
-        # to move back is the one you are already right-clicking, and reaching
-        # the settings page means finding the icon or the tray first.
-        self._act_reset = self._menu.addAction(
-            "Reset icon position", lambda: app.post("reset_overlay_position")
-        )
-        self._act_reset.setToolTip(
-            "Move this icon back to the bottom right of the main screen — for "
-            "when it sits half off screen or somewhere hard to reach."
-        )
         # Its own event rather than the tray's toggle: hiding is all this entry
         # can mean, and App says where the icon comes back from.
         self._act_hide = self._menu.addAction(
-            "Hide floating icon", lambda: app.post("hide_overlay")
+            menu_text("overlay", "Hide floating icon"), lambda: app.post("hide_overlay")
         )
         self._act_hide.setToolTip(
             "Hide this icon. Bring it back in Settings → Overlay, or with "
             "“Show floating icon” in the tray menu."
         )
         self._menu.addSeparator()
-        act_quit = self._menu.addAction("Quit", lambda: app.post("quit_request"))
+        act_settings = self._menu.addAction(
+            menu_text("settings", "Settings…"), lambda: app.post("settings")
+        )
+        act_settings.setToolTip("Open the Settings window.")
+        self._act_updates = self._menu.addAction("", lambda: app.post("updates"))
+        act_help = self._menu.addAction(
+            menu_text("help", "Help / Troubleshooting"), lambda: app.post("help")
+        )
+        act_help.setToolTip("Open the in-app help and troubleshooting guide.")
+        # On the first level, not under "More" as in the tray: this menu is
+        # short enough. And here as well as on the Overlay page: the icon you want
+        # to move back is the one you are already right-clicking, and reaching
+        # the settings page means finding the icon or the tray first.
+        self._act_reset = self._menu.addAction(
+            menu_text("reset", _RESET_OVERLAY_LABEL),
+            lambda: app.post("reset_overlay_position"),
+        )
+        self._act_reset.setToolTip(
+            "Move this icon back to the bottom right of the main screen — for "
+            "when it sits half off screen or somewhere hard to reach."
+        )
+        self._act_unload = self._menu.addAction(
+            menu_text("unload", "Unload model"), lambda: app.post("unload_model")
+        )
+        self._act_unload.setToolTip(UNLOAD_MODEL_TOOLTIP)
+        self._menu.addSeparator()
+        act_quit = self._menu.addAction(menu_text("quit", "Quit"), lambda: app.post("quit_request"))
         act_quit.setToolTip(f"Exit {APP_NAME}.")
         self._sync_menu_state()
 
@@ -1288,15 +1278,14 @@ class Overlay:
         return getattr(self.app, "recording_source", SOURCE_MIC)
 
     def toggle_source(self) -> str:
-        """The source a click on the icon — or on the menu's toggle entry —
-        posts its toggle for.
+        """The source a click on the icon posts its toggle for.
 
         While a take is running that is the take's own source. App refuses a
         toggle for the *other* source mid-take and never stops the running one,
         so a click that always meant the microphone left the one control that
         never leaves the screen unable to stop the recording it was showing.
         Otherwise the microphone: the icon's click is the dictation control, and
-        the second source has its own entry on the menu to start from.
+        the second source has its own entry on the menu.
 
         Reads the app's state rather than the mirrored one, for the reason
         `_sync_menu_state` does: a click arrives whenever the user gets to it,
@@ -1306,8 +1295,8 @@ class Overlay:
         return SOURCE_MIC
 
     def post_toggle(self) -> None:
-        """Post the toggle a click on the icon — or on the menu's toggle entry —
-        means, for the source `toggle_source` picked.
+        """Post the toggle a click on the icon means, for the source
+        `toggle_source` picked.
 
         Only the second source names itself in the payload: a microphone toggle
         stays the payload-free event every other surface posts (see
@@ -1346,9 +1335,9 @@ class Overlay:
             self.show_live(transcribing_label(seconds))
 
     def _sync_menu_state(self, state: str | None = None) -> None:
-        """Name the toggle entry after what a click on it will do, offer
-        the cancel entry only while there is a take to cancel or a transcript
-        to hold back, and show whether the global hotkey is currently paused.
+        """Bring the entries in step with the app: the ones shared with the
+        tray through `sync_shared_entries`, and of the two recording entries
+        only the running take's own.
 
         `state` is the transition being applied, for the call inside
         `set_state`. Without it the state is read back from the app, which is
@@ -1357,37 +1346,17 @@ class Overlay:
         at the moment they become visible. getattr keeps the self-test's App
         stub (state-only, like the tray's) working.
         """
-        if state is None:
+        opening = state is None
+        if opening:
             state = getattr(self.app, "state", self.state)
         try:
-            # Which "Stop" this entry is depends on the running take's source,
-            # not on the state alone: the click posts a toggle for that source
-            # (see toggle_source), and a label naming the other one would
-            # describe a click App refuses. The system-audio wording comes from
-            # the tray so the two menus can never name one take differently.
+            sync_shared_entries(self, state, opening=opening)
             recording_source = self._source() if state == "recording" else None
-            if recording_source == SOURCE_SYSTEM:
-                toggle_label = system_stop_label(self.app.cfg)
-                toggle_tip = "Stop the running system-audio recording and transcribe it."
-            elif recording_source == SOURCE_MIC:
-                toggle_label = "Stop recording (insert text)"
-                toggle_tip = "Stop the running recording and insert the transcript."
-            else:
-                toggle_label = "Start recording"
-                toggle_tip = "Start a microphone recording."
-            self._act_toggle.setText(toggle_label)
-            self._act_toggle.setToolTip(toggle_tip)
-            # While a take runs the entry above is what ends it; starting the
-            # other source would only be refused, so its entry steps aside.
-            self._act_system.setVisible(recording_source is None)
-            _apply_cancel_entry(self._act_cancel, state)
-            # Re-read rather than left to the click that toggled it: App
-            # refuses to pause during a recording, and the tick has to go back
-            # where it was. getattr keeps the self-test's App stub (state-only,
-            # like the tray's) working — see _paused().
-            self._act_pause.setChecked(self._paused())
-            # Same rule as the tray's entry and the click itself (#493).
-            self._act_original.setVisible(current_assistant_original(self.app) is not None)
+            self._act_toggle.setVisible(recording_source != SOURCE_SYSTEM)
+            self._act_system.setVisible(recording_source != SOURCE_MIC)
+            # App pushes a found update to the tray only; it is read here.
+            release = getattr(self.app, "available_update", None)
+            _apply_updates_entry(self._act_updates, getattr(release, "tag", None))
         except Exception:
             log.debug("could not update the floating icon menu entries", exc_info=True)
 

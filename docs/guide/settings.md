@@ -132,7 +132,7 @@ are worth knowing:
   inserted. In hold mode, keep “Ctrl+Alt+Space” held down while you speak." —
   pressing and releasing the key the way toggle mode works is the usual cause.
 
-Configuration is a plain JSON file (tray → _Open config folder_):
+Configuration is a plain JSON file (tray → More → _Open config folder_):
 `%APPDATA%\ListenToMe\config.json` on Windows,
 `~/.config/listen-to-me/config.json` on Linux,
 `~/Library/Application Support/ListenToMe/config.json` on macOS.

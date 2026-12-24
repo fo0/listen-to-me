@@ -155,12 +155,12 @@ Everything Listen To Me does, in detail. The short version is in the
   changes, explorer restarts) — including re-applying the **always-on-top**
   state that Windows silently takes away, which is the usual reason the icon
   seems to have vanished when it is really just buried behind another window
-  (switchable in Settings → Overlay). **Reset icon position** — in its right-click
-  menu, in the tray menu (**Reset floating icon position**) and on the Overlay
+  (switchable in Settings → Overlay). **Reset floating icon position** — in its
+  right-click menu, in the tray menu under **More** and on the Overlay
   settings page — brings it back from wherever a drag or a rearranged monitor
   left it. The tray entry is the one that still works when the icon itself
   cannot be found or hit any more. **Unload model** — in the same right-click
-  menu and in the tray menu — frees the memory the transcription model occupies,
+  menu and in the tray menu under **More** — frees the memory the transcription model occupies,
   including the copy a Settings test loaded; the next recording loads it back
   automatically, normally from the local cache — it downloads again only if the
   cache was deleted or the model folder changed. While something is
@@ -265,7 +265,9 @@ Everything Listen To Me does, in detail. The short version is in the
   whichever of the two icons you work from, and ends with **Open history…**
   for everything older. The entries are numbered `1`–`5`, newest first: with
   the submenu open, pressing a digit copies that transcript and `H` opens the
-  history, no arrow keys needed. With nothing to copy it says why —
+  history, no arrow keys needed. Every other entry of the two menus has an
+  underlined letter to press, the same one in both. With nothing to copy
+  **Copy last transcript** is greyed out and its tooltip says why —
   no transcript yet, the history switched off (and where to turn it on), or a
   history file that could not be read — instead of promising one is coming.
   If the history file itself ever **cannot be read** — a hand-edit gone wrong,

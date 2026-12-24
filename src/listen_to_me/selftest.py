@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -6913,7 +6914,7 @@ def _quit_asks_while_a_take_would_be_lost():
         tray = tray_module.Tray(stub)
         tray.start()
         try:
-            quit_action = [a for a in tray._menu.actions() if a.text() == "Quit"]
+            quit_action = [a for a in tray._menu.actions() if _shown(a) == "Quit"]
             assert len(quit_action) == 1, [a.text() for a in tray._menu.actions()]
             stub.posts.clear()
             quit_action[0].trigger()
@@ -6922,7 +6923,7 @@ def _quit_asks_while_a_take_would_be_lost():
             tray.stop()
         overlay = Overlay(stub)
         try:
-            quit_action = [a for a in overlay._menu.actions() if a.text() == "Quit"]
+            quit_action = [a for a in overlay._menu.actions() if _shown(a) == "Quit"]
             assert len(quit_action) == 1, [a.text() for a in overlay._menu.actions()]
             stub.posts.clear()
             quit_action[0].trigger()
@@ -9268,7 +9269,7 @@ def _tray_menu_gives_the_front_back():
                             yield action
 
                 for action in entries(tray._icon.contextMenu()):
-                    if action.text() == "Project page":
+                    if _shown(action) == "Project page":
                         continue  # starts the browser itself
                     stub.posts.clear()
                     front = choose(action)
@@ -16386,6 +16387,12 @@ def _download_progress_logic():
     assert not fp32("decoder_joint-model.int8.onnx")
 
 
+def _shown(action) -> str:
+    """What a menu entry reads on screen: its access key's "&" taken out, a
+    doubled one shown as the single one it stands for."""
+    return re.sub(r"&(.)", r"\1", action.text())
+
+
 class _StubApp:
     """Minimal stand-in for App, exposing just what the widgets read on
     construction. Backed by a real Config/TranscriptHistory in a temp dir."""
@@ -18140,26 +18147,26 @@ def _overlay_menu_follows_the_state():
         stub = _StubApp(Path(tmp))
         overlay = Overlay(stub)
         try:
-            assert overlay._act_toggle.text() == "Start recording"
+            assert _shown(overlay._act_toggle) == "Start recording"
             assert not overlay._act_cancel.isVisible()
 
             # App sets its own state before it feeds the overlay — the stub
             # follows the same order.
             stub.state = "recording"
             overlay.set_state("recording")
-            assert overlay._act_toggle.text() == "Stop recording (insert text)"
+            assert _shown(overlay._act_toggle) == "Stop recording (insert text)"
             assert overlay._act_cancel.isVisible()
 
-            assert overlay._act_cancel.text() == "Cancel recording"
+            assert _shown(overlay._act_cancel) == "Cancel recording"
 
             # While the take is transcribed the same entry holds its text back
             # from the cursor instead — the decode cannot be cancelled, the
             # insertion can (App._withhold_transcript).
             stub.state = "processing"
             overlay.set_state("processing")
-            assert overlay._act_toggle.text() == "Start recording"
+            assert _shown(overlay._act_toggle) == "Start recording"
             assert overlay._act_cancel.isVisible()
-            assert overlay._act_cancel.text() == "Don't insert this transcript"
+            assert _shown(overlay._act_cancel) == "Don't insert this transcript"
             assert "History" in overlay._act_cancel.toolTip()
 
             stub.state = "idle"
@@ -18172,7 +18179,7 @@ def _overlay_menu_follows_the_state():
             stub.state = "recording"
             overlay.show_menu(QPoint(0, 0))
             overlay._menu.hide()
-            assert overlay._act_toggle.text() == "Stop recording (insert text)"
+            assert _shown(overlay._act_toggle) == "Stop recording (insert text)"
             assert overlay._act_cancel.isVisible()
 
             # Both entries still post the events they always did.
@@ -18233,7 +18240,7 @@ def _overlay_menu_follows_the_state():
             overlay.show_menu(QPoint(0, 0))
             overlay._menu.hide()
             assert entry.isVisible()
-            assert entry.text() == "Copy last transcript without the assistant"
+            assert _shown(entry) == "Copy last transcript without the assistant"
             assert "before the assistant rewrote it" in entry.toolTip()
             stub.posts.clear()
             entry.trigger()
@@ -18283,6 +18290,146 @@ def _overlay_menu_follows_the_state():
             assert not overlay._act_pause.isChecked()
         finally:
             overlay.destroy()
+
+
+def _menus_give_every_entry_its_own_key():
+    """Every entry of the tray menu and the floating icon's menu has one access
+    key, in every state that swaps labels or brings an entry up (#541).
+
+    A key two entries of one menu share only moves the highlight between them,
+    and a relabelled entry that lost its "&" has none — both are invisible with
+    the mouse. Hidden entries count as well, they can appear. The twins answer
+    to the same letter, and text from outside never becomes a key."""
+    _ensure_qapp()
+    import types
+
+    from listen_to_me import tray as tray_module
+    from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
+    from listen_to_me.menu_keys import MENU_KEYS, menu_text
+    from listen_to_me.overlay import Overlay
+
+    def keys(menu) -> dict[str, str]:
+        """Letter → label of every entry of `menu`, hidden ones included."""
+        found: dict[str, str] = {}
+        for action in menu.actions():
+            if action.isSeparator() or action is tray._act_state:
+                continue
+            letters = re.findall(r"&(.)", action.text().replace("&&", ""))
+            assert len(letters) == 1, f"{action.text()!r} has {len(letters)} access keys"
+            letter = letters[0].upper()
+            assert letter not in found, (letter, found[letter], action.text())
+            found[letter] = _shown(action)
+        return found
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.recording_source = SOURCE_MIC
+        stub.available_update = None
+        tray = tray_module.Tray(stub)
+        tray.start()
+        overlay = Overlay(stub)
+
+        def opened() -> tuple[dict, dict, dict]:
+            """Both menus as they open now; what they share must share its key."""
+            tray._menu.aboutToShow.emit()
+            overlay._sync_menu_state()
+            first, more, icon = keys(tray._menu), keys(tray._more_menu), keys(overlay._menu)
+            at = {label: letter for menu in (first, more) for letter, label in menu.items()}
+            for letter, label in icon.items():
+                if label == "Hide floating icon":
+                    label = "Show floating icon"
+                assert at.get(label) == letter, (label, letter, at.get(label))
+            return first, more, icon
+
+        try:
+            first, more, icon = opened()
+            assert first["S"] == icon["S"] == "Start recording"
+            assert first["Q"] == icon["Q"] == "Quit"
+            assert list(more.values()) == [
+                "Reset floating icon position", "Unload model", "Open config folder",
+                "Open log file", "Project page",
+            ], more
+            # Out of the way, yet still above Quit and its separator.
+            assert [_shown(a) for a in tray._menu.actions()][-3:] == ["More", "", "Quit"]
+            assert tray._more_menu.toolTipsVisible()
+
+            for state, source in (
+                ("recording", SOURCE_MIC),
+                ("recording", SOURCE_SYSTEM),
+                ("processing", SOURCE_MIC),
+                ("idle", SOURCE_MIC),
+            ):
+                stub.state, stub.recording_source = state, source
+                for surface in (tray, overlay):
+                    surface.set_state(state)
+                first, _more, icon = opened()
+                assert ("N" in first) and ("N" in icon), "the cancel entry has no key"
+                if source == SOURCE_SYSTEM:
+                    label = "Stop recording system audio (insert text)"
+                    assert first["A"] == icon["A"] == label
+                elif state == "recording":
+                    assert first["S"] == icon["S"] == "Stop recording (insert text)"
+                # App refuses to start or pause anything during a take: greyed
+                # out where it is, never a click that only earns the refusal.
+                idle = state == "idle"
+                for surface in (tray, overlay):
+                    ran = {SOURCE_MIC: surface._act_toggle, SOURCE_SYSTEM: surface._act_system}
+                    for entry_source, entry in ran.items():
+                        stops = state == "recording" and entry_source == source
+                        assert entry.isEnabled() == (idle or stops), (state, source, entry.text())
+                    assert surface._act_pause.isEnabled() == idle
+                    assert surface._act_cancel.isVisible() != idle
+
+            stub.hotkey_paused = True
+            opened()
+            stub.cfg["overlay"]["enabled"] = False
+            opened()
+            assert not tray._act_reset.isEnabled()
+            stub.history.add("Dear team, hello")
+            stub.assistant_original = ("Dear team, hello", "hello")
+            first, _more, icon = opened()
+            assert tray._act_original.isVisible() and overlay._act_original.isVisible()
+            assert first["W"] == icon["W"] == tray_module._ORIGINAL_LABEL
+
+            # From outside: a version tag, a language, a device, a hotkey.
+            stub.available_update = types.SimpleNamespace(tag="v1&2")
+            tray.set_available_update("v1&2")
+            stub.cfg["language"] = "x&y"
+            real_name = tray_module.microphone_in_use
+            tray_module.microphone_in_use = lambda _cfg: "Line In & Mic"
+            try:
+                first, _more, icon = opened()
+            finally:
+                tray_module.microphone_in_use = real_name
+            assert first["U"] == icon["U"] == "Update available (v1&2)…"
+            assert first["D"] == "Dictation language: x&y"
+            assert first["M"] == "Microphone: Line In & Mic"
+            tray._show_status("Idle — press Ctrl+& to record")
+            assert tray._act_state.text() == "Idle — press Ctrl+&& to record"
+            assert menu_text("log", "A & B: open log") == "A && B: open &log"
+            stub.available_update = None
+            tray.set_available_update(None)
+            assert opened()[0]["U"] == "Check for updates…"
+            assert all(len(key) == 1 for key in MENU_KEYS.values())
+
+            # Nothing to copy: greyed out in place, the reason in the tooltip,
+            # and back as soon as there is something — read when the menu opens.
+            for enabled, reason in ((True, "No transcript"), (False, "history is off")):
+                stub.cfg["history_enabled"] = enabled
+                stub.history.clear()
+                opened()
+                for surface in (tray, overlay):
+                    copy = surface._act_copy
+                    assert copy.isVisible() and not copy.isEnabled()
+                    assert reason in copy.toolTip(), copy.toolTip()
+            stub.history.add("Something to copy")
+            opened()
+            for surface in (tray, overlay):
+                assert surface._act_copy.isEnabled()
+                assert "clipboard" in surface._act_copy.toolTip()
+        finally:
+            overlay.destroy()
+            tray.stop()
 
 
 def _tray_counts_the_recording_time():
@@ -18945,9 +19092,11 @@ def _the_log_file_can_be_reached():
         tray.start()
         try:
             entries = [
-                action for action in tray._menu.actions() if action.text() == "Open log file"
+                action
+                for action in tray._more_menu.actions()
+                if _shown(action) == "Open log file"
             ]
-            assert len(entries) == 1, [action.text() for action in tray._menu.actions()]
+            assert len(entries) == 1, [action.text() for action in tray._more_menu.actions()]
             stub.posts.clear()
             entries[0].trigger()
             assert stub.posts == [("open_log",)], stub.posts
@@ -19076,9 +19225,7 @@ def _tray_switches_the_dictation_language():
             # "Dictation language: …" notification.
             def _title_after_opening() -> str:
                 tray._menu.aboutToShow.emit()
-                title = tray._language_menu.title()
-                assert tray._language_menu.menuAction().text() == title
-                return title
+                return _shown(tray._language_menu.menuAction())
 
             stub.cfg["backend"] = "faster-whisper"
             stub.cfg["language"] = "de"
@@ -19100,7 +19247,8 @@ def _tray_switches_the_dictation_language():
             # so Qt does not swallow it as a mnemonic marker.
             stub.cfg["backend"] = "faster-whisper"
             stub.cfg["language"] = "x&y"
-            assert _title_after_opening() == "Dictation language: x&&y"
+            assert _title_after_opening() == "Dictation language: x&y"
+            assert tray._language_menu.title() == "&Dictation language: x&&y"
             # A config that cannot be read names no language at all.
             real_cfg = stub.cfg
             stub.cfg = {}
@@ -19451,9 +19599,7 @@ def _tray_switches_the_microphone():
 
                 def _mic_title_after_opening() -> str:
                     tray._menu.aboutToShow.emit()
-                    title = tray._mic_menu.title()
-                    assert tray._mic_menu.menuAction().text() == title
-                    return title
+                    return _shown(tray._mic_menu.menuAction())
 
                 audio_module.list_input_devices = _counted_list
                 try:
@@ -19482,7 +19628,8 @@ def _tray_switches_the_microphone():
                     # A hand-edited name is shown as it is, its "&" doubled; a
                     # hand-edited `true` (== 1 in Python) is not device 1.
                     stub.cfg["input_device"] = "Line In & Mic"
-                    assert _mic_title_after_opening() == "Microphone: Line In && Mic"
+                    assert _mic_title_after_opening() == "Microphone: Line In & Mic"
+                    assert tray._mic_menu.title() == "&Microphone: Line In && Mic"
                     stub.cfg["input_device"] = True
                     assert _mic_title_after_opening() == "Microphone"
                     # A config that cannot be read names no device at all.
@@ -19651,35 +19798,42 @@ def _source_aware_controls_stop_their_take():
         tray = tray_module.Tray(stub)
         tray.start()
         try:
-            assert tray._act_toggle.text() == "Start recording"
-            assert tray._act_system.text() == _SYSTEM_START_LABEL
+            assert _shown(tray._act_toggle) == "Start recording"
+            assert _shown(tray._act_system) == _SYSTEM_START_LABEL
 
             # A microphone take turns the first entry into a "Stop" …
             stub.state = "recording"
             stub.recording_source = SOURCE_MIC
             tray.set_state("recording")
-            assert tray._act_toggle.text() == "Stop recording (insert text)"
-            assert tray._act_system.text() == _SYSTEM_START_LABEL
+            assert _shown(tray._act_toggle) == "Stop recording (insert text)"
+            assert _shown(tray._act_system) == _SYSTEM_START_LABEL
             # … a system-audio take the other one, and both name the source:
             # with two start entries in one menu a bare "Stop recording" would
             # not say which of the two takes it ends.
             stub.recording_source = SOURCE_SYSTEM
             tray.set_state("recording")
-            assert tray._act_toggle.text() == "Start recording"
-            assert tray._act_system.text() == _SYSTEM_STOP_LABEL
+            assert _shown(tray._act_toggle) == "Start recording"
+            assert _shown(tray._act_system) == _SYSTEM_STOP_LABEL
             # A transcript bound for the clipboard is not promised to the cursor.
             stub.cfg["system_audio"]["insert_at_cursor"] = False
             tray.set_state("recording")
-            assert tray._act_system.text() == _SYSTEM_STOP_COPY_LABEL
+            assert _shown(tray._act_system) == _SYSTEM_STOP_COPY_LABEL
             stub.cfg["system_audio"]["insert_at_cursor"] = True
             tray.set_state("recording")
             # The entry that says "Stop" is the one whose click App accepts.
             stub.posts.clear()
             tray._act_system.trigger()
             assert stub.posts == [("toggle", SOURCE_SYSTEM)], stub.posts
+            # … and the other one is greyed out: App would only refuse it.
+            assert not tray._act_toggle.isEnabled()
+            stub.recording_source = SOURCE_MIC
+            tray.set_state("recording")
+            assert tray._act_toggle.isEnabled() and not tray._act_system.isEnabled()
             stub.posts.clear()
             tray._act_toggle.trigger()
             assert stub.posts == [("toggle",)], stub.posts
+            stub.recording_source = SOURCE_SYSTEM
+            tray.set_state("recording")
 
             # The status line, and with it the tooltip: the running source's
             # own combination, from system_audio.hotkey.
@@ -19736,16 +19890,19 @@ def _source_aware_controls_stop_their_take():
             stub.state = "recording"
             stub.recording_source = SOURCE_SYSTEM
             overlay.set_state("recording")
-            assert overlay._act_toggle.text() == _SYSTEM_STOP_LABEL
+            assert _shown(overlay._act_system) == _SYSTEM_STOP_LABEL
             stub.cfg["system_audio"]["insert_at_cursor"] = False
             overlay.set_state("recording")
-            assert overlay._act_toggle.text() == _SYSTEM_STOP_COPY_LABEL
+            assert _shown(overlay._act_system) == _SYSTEM_STOP_COPY_LABEL
             stub.cfg["system_audio"]["insert_at_cursor"] = True
             overlay.set_state("recording")
-            # The start entry steps aside while a take runs: the entry above is
-            # already the stop entry, and a second one would only earn App's
-            # refusal — on a context menu hanging off a 64 px icon.
-            assert not overlay._act_system.isVisible()
+            # The other source's start entry steps aside while a take runs: a
+            # click on it would only earn App's refusal — on a context menu
+            # hanging off a 64 px icon.
+            assert not overlay._act_toggle.isVisible() and overlay._act_system.isVisible()
+            stub.posts.clear()
+            overlay._act_system.trigger()
+            assert stub.posts == [("toggle", SOURCE_SYSTEM)], stub.posts
             assert overlay.toggle_source() == SOURCE_SYSTEM
             stub.posts.clear()
             overlay.post_toggle()  # what a click on the icon itself does
@@ -19758,7 +19915,8 @@ def _source_aware_controls_stop_their_take():
             # stays the payload-free toggle every other surface posts.
             stub.recording_source = SOURCE_MIC
             overlay.set_state("recording")
-            assert overlay._act_toggle.text() == "Stop recording (insert text)"
+            assert _shown(overlay._act_toggle) == "Stop recording (insert text)"
+            assert overlay._act_toggle.isVisible() and not overlay._act_system.isVisible()
             assert overlay.toggle_source() == SOURCE_MIC
             stub.posts.clear()
             overlay.post_toggle()
@@ -19773,7 +19931,7 @@ def _source_aware_controls_stop_their_take():
             overlay.set_state("idle")
             assert overlay.toggle_source() == SOURCE_MIC
             assert overlay._act_system.isVisible()
-            assert overlay._act_system.text() == _SYSTEM_START_LABEL
+            assert _shown(overlay._act_system) == _SYSTEM_START_LABEL
             stub.posts.clear()
             overlay._act_system.trigger()
             assert stub.posts == [("toggle", SOURCE_SYSTEM)], stub.posts
@@ -27868,7 +28026,7 @@ def _home_whats_new_and_persistent_update_state():
 
             assert stub.available_update is release, stub.available_update
             assert tray._act_updates is not None
-            assert tray._act_updates.text().startswith(f"Update available ({future_tag})"), (
+            assert _shown(tray._act_updates).startswith(f"Update available ({future_tag})"), (
                 tray._act_updates.text()
             )
             nav_item = window.nav.item(window._nav_row["Updates"])
@@ -28419,7 +28577,8 @@ def _running_engine_is_named():
             stub.check()
             assert "Parakeet" in shown()[0] and shown()[2] == "Auto-detect", shown()
             tray._menu.aboutToShow.emit()
-            assert tray._language_menu.title() == "Dictation language: Auto-detect"
+            title = _shown(tray._language_menu.menuAction())
+            assert title == "Dictation language: Auto-detect", title
             tray._fill_language_menu()
             (note,) = tray._language_menu.actions()
             assert note.text() == tray_module._LANGUAGE_PARAKEET_NOTE
@@ -29061,6 +29220,7 @@ _LIGHT_CHECKS = [
     ("overlay counts the recording time", _overlay_counts_the_recording_time),
     ("overlay lists recent transcripts", _overlay_lists_recent_transcripts),
     ("overlay menu follows the state", _overlay_menu_follows_the_state),
+    ("menus give every entry its own key", _menus_give_every_entry_its_own_key),
     ("tray names the hotkey", _tray_names_the_hotkey),
     ("tray notification click is forwarded", _tray_notification_click_is_forwarded),
     ("settings window reopens as it was left", _settings_window_reopens_as_it_was_left),

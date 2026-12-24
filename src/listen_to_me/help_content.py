@@ -77,12 +77,14 @@ pages.</li>
 <b>Help</b> first; pressing <code>Esc</code> again closes the window.</li>
 <li><code>1</code>&ndash;<code>5</code> &mdash; With the tray or floating icon
 <b>Recent transcripts</b> submenu open, copies that numbered transcript directly.</li>
+<li><b>Tray and floating icon menu:</b> the underlined letter of an entry chooses
+it, the same letter in both menus.</li>
 </ul>
 <p><b>Logs &amp; configuration files</b></p>
 <ul>
-<li><b>Tray menu → Open log file</b> opens <code>listen-to-me.log</code>
+<li><b>Tray menu → More → Open log file</b> opens <code>listen-to-me.log</code>
 directly (the file named in error notifications).</li>
-<li><b>Tray menu → Open config folder</b> opens the directory holding
+<li><b>Tray menu → More → Open config folder</b> opens the directory holding
 <code>config.json</code>, <code>history.json</code>, and the rotating log files.</li>
 <li><b>Clickable notifications:</b> clicking a notification that names a page
 (e.g. <i>Settings → Audio</i>, <i>Settings → History</i>) or the log file opens
@@ -451,8 +453,9 @@ or right-click for quick actions.</p>
 or large (96&nbsp;px) under <b>Settings → Overlay → Icon size</b>. The icon
 remembers which monitor you dragged it to, and an always-on-top watchdog brings
 it back if Windows hides it behind another window.</li>
-<li><b>Lost the icon?</b> Choose <b>Reset icon position</b> from the Overlay
-page, the tray menu, or the icon&rsquo;s right-click menu.</li>
+<li><b>Lost the icon?</b> Choose <b>Reset floating icon position</b> from
+<b>Tray menu → More</b> or the icon&rsquo;s right-click menu, or reset it on the
+Overlay page.</li>
 <li><b>Transcript bubble at the mouse pointer:</b> set <b>Settings → Overlay →
 Show the transcript at</b> to <b>Mouse pointer</b> so the post-take flash and
 experimental live preview follow your cursor across monitors. This works even
@@ -607,7 +610,7 @@ starts the command without your <code>PYTHONPATH</code>.</p>
 <p><b>Moved or replaced the program file?</b> Start {APP_NAME} once from the new
 location and it automatically updates the registered autostart path.</p>
 
-<p><b>Check the log:</b> open <b>Tray menu → Open log file</b> (or click any
+<p><b>Check the log:</b> open <b>Tray menu → More → Open log file</b> (or click any
 &ldquo;see the log file&rdquo; notification) to inspect
 <code>listen-to-me.log</code> directly &mdash; every launch writes a startup
 line there.</p>
