@@ -305,6 +305,9 @@ class HomePage(QWidget):
         self._alert_label = QLabel("")
         self._alert_label.setTextFormat(Qt.TextFormat.PlainText)
         elastic_label(self._alert_label, min_chars=16)
+        self._alert_label.setAlignment(  # level with the button beside it
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         alert_row.addWidget(self._alert_label, 1)
         self._alert_action = QPushButton("")
         self._alert_action.setAutoDefault(False)
@@ -939,10 +942,10 @@ class HomePage(QWidget):
             )
         failed_count = self._failed_takes_count()
         if failed_count > 0:
-            noun = "recording" if failed_count == 1 else "recordings"
+            noun, them = ("recording", "it") if failed_count == 1 else ("recordings", "them")
             return (
                 f"{failed_count} failed {noun} waiting for retry — open History "
-                "to retry or remove them."
+                f"to retry or remove {them}."
             )
         return "No transcripts yet — the text of your next dictation shows up here."
 

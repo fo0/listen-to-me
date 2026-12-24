@@ -33,7 +33,13 @@ from .collapsible import Expandable
 from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .keymap import readable_keys
-from .qtutil import elastic_combo, guard_wheel, quiet_button, set_status_feedback
+from .qtutil import (
+    elastic_combo,
+    guard_wheel,
+    keep_return_in_field,
+    quiet_button,
+    set_status_feedback,
+)
 
 # The settings window's logger, as before the split — the log file prints
 # logger names.
@@ -354,6 +360,8 @@ class MuteTargetRow(QFrame, Expandable):
         details.addWidget(self._preset_note)
         self.name_edit.textChanged.connect(self._sync_preset_note)
         self._sync_preset_note()
+        for edit in (self.name_edit, self.hotkey_edit):
+            keep_return_in_field(edit, self._finish)
         outer.addWidget(self.content)
         self.content.hide()
         self.edit_button.show_open(False)
@@ -388,6 +396,17 @@ class MuteTargetRow(QFrame, Expandable):
         if not self.name_edit.text().strip():
             return self.name_edit
         return None if self.hotkey_edit.combo().strip() else self.hotkey_edit
+
+    def _finish(self) -> None:
+        """Enter in a field: on to what is still missing, else Done. Not Save,
+        which would close the window over a half-entered app."""
+        missing = self.first_empty_field()
+        if missing is not None:
+            missing.setFocus(Qt.FocusReason.OtherFocusReason)
+        elif self._hotkey_error.text():
+            self.hotkey_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self.set_expanded(False)
 
     def set_active(self, on: bool) -> None:
         """Follow the page's master switch: while it is off nothing is sent to

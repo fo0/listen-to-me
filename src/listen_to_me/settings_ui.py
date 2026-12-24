@@ -7318,6 +7318,11 @@ class SettingsWindow(QDialog):
         again. The button says so at once — App only picks the event up on
         its next poll, and a second click in between would queue a second
         retry."""
+        row = next((r for r in self._history_rows() if r.isAncestorOf(button)), None)
+        if row is not None and self.focusWidget() is button:
+            # Qt would pass the focus of the disabled button on to Delete….
+            stops = (w for w in _tab_controls(row) if w.isEnabled() and w is not button)
+            next(stops, self.history_filter_edit).setFocus(Qt.FocusReason.OtherFocusReason)
         button.setText(_RETRANSCRIBING_LABEL if retranscribe else _RETRYING_LABEL)
         button.setEnabled(False)
         self.app.post("retry_take", take_id)

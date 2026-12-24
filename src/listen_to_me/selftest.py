@@ -10254,7 +10254,8 @@ def _add_app_opens_only_what_is_unfinished():
     """"Add app" adds a complete preset folded and ticked, opens an incomplete
     one on its first empty field, and never offers an app that is listed."""
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QMenu
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMenu, QPushButton
 
     filler = [
         {"name": f"App {number}", "enabled": False, "mode": "toggle", "hotkey": "<f8>"}
@@ -10295,6 +10296,21 @@ def _add_app_opens_only_what_is_unfinished():
         for _ in range(2):  # any number of them
             other = add("Other app…")
             assert other.is_expanded() and window.focusWidget() is other.name_edit
+        # Enter leads through the fields and folds the finished app; the default
+        # button it would reach otherwise is Save, which closes the window.
+        saved = []
+        save = next(b for b in window.findChildren(QPushButton) if b.isDefault())
+        save.clicked.disconnect()
+        save.clicked.connect(lambda: saved.append(True))
+        for field, text, after in (
+            (other.name_edit, "Mumble", other.hotkey_edit),
+            (other.hotkey_edit, "ctrl+alt+u", other.edit_button),
+        ):
+            field.setText(text)
+            field.setFocus()
+            QTest.keyClick(field, Qt.Key.Key_Return)
+            assert not saved and window.focusWidget() is after, field.accessibleName()
+        assert not other.is_expanded() and other.hotkey_edit.combo() == "<ctrl>+<alt>+u"
         # By name, whatever its case; free again once no row has it.
         other.name_edit.setText(" zoom ")
         assert not entry("Zoom").isEnabled()
@@ -21446,7 +21462,9 @@ def _history_page_lists_a_failed_take():
             window.set_app_state("idle")
             assert retry.text() == _RETRY_LABEL and retry.isEnabled()
             assert window._retry_buttons[0][1].isEnabled()
+            retry.setFocus()
             retry.click()
+            assert window.focusWidget() is play, "the pressed Retry handed its focus to Delete…"
             assert stub.posts[-1] == ("retry_take", take["id"]), stub.posts[-1:]
             assert retry.text() == _RETRYING_LABEL and not retry.isEnabled()
 
