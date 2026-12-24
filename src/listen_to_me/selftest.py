@@ -10250,6 +10250,51 @@ def _mute_app_problem_opens_its_row():
             settings_ui.QMessageBox = real_box
 
 
+def _tab_walks_the_settings_pages_in_reading_order():
+    """Tab goes through every settings page top to bottom and left to right,
+    and leaves each control on it: an (i) used to come before the check box it
+    stands behind, and a text box took Tab as a character."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QPlainTextEdit, QWidget
+
+    from listen_to_me.collapsible import Expandable
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.widgets import InfoButton
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            for section in window.findChildren(QWidget):
+                if isinstance(section, Expandable):
+                    section.set_expanded(True)
+            window.show()
+            for title, index in window._page_index.items():
+                # Not _show_page: that would probe devices and ask GitHub.
+                window.stack.setCurrentIndex(index)
+                app.processEvents()
+                page = window.stack.currentWidget()
+                for box in page.findChildren(QPlainTextEdit):
+                    assert box.isReadOnly() or box.tabChangesFocus(), (
+                        f"{title}: Tab is stuck in {box.accessibleName()!r}"
+                    )
+                seen, stop = [], window.nextInFocusChain()
+                while stop is not window:
+                    if page.isAncestorOf(stop) and stop.isVisible() and (
+                        stop.focusPolicy() & Qt.FocusPolicy.TabFocus
+                    ):
+                        seen.append(stop)
+                    stop = stop.nextInFocusChain()
+                assert seen, title
+                for info in (stop for stop in seen if isinstance(stop, InfoButton)):
+                    row = info.parentWidget()
+                    beside = [stop for stop in seen if stop.parentWidget() is row]
+                    xs = [stop.mapTo(row, QPoint(0, 0)).x() for stop in beside]
+                    assert xs == sorted(xs), (title, info.accessibleName(), xs)
+        finally:
+            _delete_now(app, window)
+
+
 def _add_app_opens_only_what_is_unfinished():
     """"Add app" adds a complete preset folded and ticked, opens an incomplete
     one on its first empty field, and never offers an app that is listed."""
@@ -31808,6 +31853,8 @@ _LIGHT_CHECKS = [
     ("mute apps step back without the master switch",
      _mute_apps_step_back_without_the_master_switch),
     ("mute app problem opens its row", _mute_app_problem_opens_its_row),
+    ("tab walks the settings pages in reading order",
+     _tab_walks_the_settings_pages_in_reading_order),
     ("mute add app opens only what is unfinished", _add_app_opens_only_what_is_unfinished),
     ("mute app removal keeps the keyboard focus", _removing_an_app_keeps_the_keyboard_focus),
     ("mute targets are validated", _mute_targets_are_validated),

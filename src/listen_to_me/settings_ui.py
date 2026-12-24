@@ -966,6 +966,10 @@ class SettingsWindow(QDialog):
             *self.findChildren(QAbstractSpinBox),
             *self.findChildren(QSlider),
         )
+        # Tab leaves a text box like any other field, instead of getting stuck
+        # there typing tab characters into the rules or the prompt.
+        for box in self.findChildren(QPlainTextEdit):
+            box.setTabChangesFocus(True)
 
         # A live OS light/dark switch re-applies the palette and the QSS
         # (theme.py), but every pixmap painted in code keeps the colours it was
@@ -1329,6 +1333,7 @@ class SettingsWindow(QDialog):
         hl = QHBoxLayout(row)
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(6)
+        widget.setParent(row)  # before the button: Tab follows this order
         info = InfoButton(tooltip, accessible_name=accessible_name, parent=row)
         if isinstance(widget, QLabel) and widget.wordWrap():
             info.follow_text(hl, widget)
@@ -2030,7 +2035,7 @@ class SettingsWindow(QDialog):
             "full path; ~ stands for your home folder."
         )
         # Its label sits outside the row widget: no buddy Qt names it from.
-        self.model_dir_edit.setAccessibleName("Model download folder")
+        self.model_dir_edit.setAccessibleName("Model folder")
         dh.addWidget(self.model_dir_edit, 1)
         browse = QPushButton("Browse…")
         browse.setToolTip("Pick the folder models are downloaded to and loaded from.")

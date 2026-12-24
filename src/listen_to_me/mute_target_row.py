@@ -400,6 +400,7 @@ class MuteTargetRow(QFrame, Expandable):
     def _finish(self) -> None:
         """Enter in a field: on to what is still missing, else Done. Not Save,
         which would close the window over a half-entered app."""
+        self.hotkey_edit.editingFinished.emit()  # Enter ends here: the key names
         missing = self.first_empty_field()
         if missing is not None:
             missing.setFocus(Qt.FocusReason.OtherFocusReason)
