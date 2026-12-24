@@ -6686,6 +6686,7 @@ def _quit_asks_while_a_take_would_be_lost():
     Qt would not fire that timer again, and the hotkey press that stops the
     take in question sat there until the box was answered."""
     import queue
+    import signal
     import time
 
     from PySide6.QtCore import QEventLoop, QTimer
@@ -6816,6 +6817,17 @@ def _quit_asks_while_a_take_would_be_lost():
     timer.stop()
     assert polled.state_behind_the_box == STATE_IDLE, "the queue stood still behind the box"
     assert len(polled.asked) == 1 and polled.quits == 0
+
+    # SIGTERM quits without the question, a second one is the system's again.
+    if sys.platform != "win32":  # which has no such signal to send
+        real = signal.signal(signal.SIGTERM, lambda *args: App._note_sigterm(polled, *args))
+        try:
+            signal.raise_signal(signal.SIGTERM)
+            assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL and polled.quits == 0
+        finally:
+            signal.signal(signal.SIGTERM, real)
+        polled._poll()
+        assert len(polled.asked) == 1 and polled.quits == 1
 
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))

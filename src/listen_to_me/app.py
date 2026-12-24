@@ -17,6 +17,7 @@ import logging
 import logging.handlers
 import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -1581,6 +1582,8 @@ class App:
         self._poll_timer = QTimer()
         self._poll_timer.timeout.connect(self._poll)
         self._poll_timer.start(100)
+        if sys.platform != "win32":
+            signal.signal(signal.SIGTERM, self._note_sigterm)
         log.info("%s %s started (hotkey: %s)", APP_NAME, __version__, self.cfg["hotkey"])
         self.qapp.exec()
 
@@ -1598,8 +1601,22 @@ class App:
 
     # ------------------------------------------------------------- events
 
+    def _note_sigterm(self, signum, _frame) -> None:
+        """A logout or `kill`: have `_poll` quit, which lets go of the
+        push-to-mute keys a take holds down in another app (BACKLOG 109). Only
+        a flag, because this interrupts the main thread anywhere, also while
+        it holds the lock of the event queue. A second one ends the process at
+        once, as without this handler."""
+        self._terminated = True
+        signal.signal(signum, signal.SIG_DFL)
+
     def _poll(self) -> None:
         # Invoked every 100 ms by the QTimer, which re-arms itself.
+        # Without the question of `_request_quit`: nobody may be there.
+        if getattr(self, "_terminated", False) and not self._quitting:
+            log.info("SIGTERM received")
+            self._quit()
+            return
         if sys.platform == "win32":
             _note_foreground()
         # What is still queued behind a quit is dropped: a hotkey press there
