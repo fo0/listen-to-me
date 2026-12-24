@@ -30399,6 +30399,25 @@ def _duration_field_reads_and_takes_durations():
         finally:
             _delete_now(app, window)
 
+        # Far beyond what a spin box holds: the limit, never a window that does
+        # not open.
+        general = ("max_seconds", "beam_size", "history_max", "history_days", "cpu_threads")
+        for number in (10**12, -(10**12), 1e308, 10**400):
+            for key in general:
+                stub.cfg[key] = number
+            stub.cfg["system_audio"]["max_seconds"] = number
+            stub.cfg["assistant"]["timeout"] = number
+            stub.cfg["overlay"]["preview_seconds"] = number
+            window = SettingsWindow(stub)
+            try:
+                if number in (10**12, 1e308):
+                    assert window.max_seconds_spin.text() == "1 h"
+                    assert window.sys_max_seconds_spin.text() == "1 h"
+                elif number < 0:
+                    assert window.max_seconds_spin.text() == "10 s"
+            finally:
+                _delete_now(app, window)
+
 
 def _general_lines_show_only_when_they_say_something():
     """Settings → General: the hotkey is tested from its own row, whose status

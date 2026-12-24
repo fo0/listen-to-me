@@ -429,6 +429,8 @@ _RETRANSCRIBE_LABELS = (_RETRANSCRIBE_LABEL, _RETRANSCRIBING_LABEL)
 # A kept recording's Play button, and what it reads while that one plays.
 _PLAY_LABEL = "Play"
 _STOP_PLAY_LABEL = "Stop"
+# The largest number a Qt spin box can be handed, whatever its range.
+_SPIN_LIMIT = 2**31 - 1
 
 
 def _days_suffix(days: int) -> str:
@@ -1438,16 +1440,19 @@ class SettingsWindow(QDialog):
 
     @staticmethod
     def _to_int(value, default: int) -> int:
+        """A stored number for a spin box. The box keeps it to its own range but
+        takes no more than 32 bits: one larger number in a hand-edited
+        config.json, and the settings window did not open."""
         try:
-            return int(float(value))
-        except (TypeError, ValueError):
+            return min(max(int(float(value)), -_SPIN_LIMIT), _SPIN_LIMIT)
+        except (TypeError, ValueError, OverflowError):
             return default
 
     @staticmethod
     def _to_float(value, default: float) -> float:
         try:
             return float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
 
     # -------------------------------------------------------------- pages
@@ -1842,7 +1847,7 @@ class SettingsWindow(QDialog):
 
         self.beam_spin = QSpinBox()
         self.beam_spin.setRange(1, 10)
-        self.beam_spin.setValue(max(1, int(self.cfg["beam_size"] or 5)))
+        self.beam_spin.setValue(self._to_int(self.cfg["beam_size"] or 5, 5))
         self.beam_spin.setToolTip(
             "How many decoding hypotheses faster-whisper explores. 5 (default) is "
             "the accuracy sweet spot; 1 (greedy) is roughly 1.5–2× faster with "

@@ -693,6 +693,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 - **The keyboard no longer gets stuck in the settings' text boxes.** Tab leaves
   them like any other field, and Enter in an app's row under Integrations
   finishes that row instead of saving and closing the window. (#541)
+- **Settings opens whatever number `config.json` holds.** One edited by hand to
+  more than about two billion, such as an endless recording length, kept the
+  window from opening; the field now shows its highest value. (#541)
 - **The assistant sends a transcript only to the server you entered.** One that
   redirects to another host or port is refused, and the notification names the
   address. A token in the path or query of the base URL and a password from
