@@ -145,9 +145,9 @@ def elastic_combo(*combos, min_chars: int = 24) -> None:
     Hugging Face model id, an audio device name) silently forces the whole
     page wider than the viewport, and with the horizontal scroll bar off the
     right edge of every card is clipped. After this, the combo only asks for
-    `min_chars` characters and stretches into whatever width the layout
-    offers; long entries are elided in the closed combo but stay fully
-    readable in the tooltip and while editing.
+    `min_chars` characters and takes whatever width the layout offers; long
+    entries are elided in the closed combo but stay fully readable in the
+    tooltip and while editing.
     """
     from PySide6.QtWidgets import QComboBox, QSizePolicy
 
@@ -163,6 +163,13 @@ def elastic_combo(*combos, min_chars: int = 24) -> None:
         # a long value out of view — show the value from its beginning instead.
         if combo.isEditable() and combo.lineEdit() is not None:
             combo.lineEdit().setCursorPosition(0)
+
+
+def let_shrink(*combos) -> None:
+    """Let `combos` that share a row with others get narrower than they ask
+    for: in the smallest window the row would push the page past its viewport."""
+    for combo in combos:
+        combo.setMinimumWidth(12 * combo.fontMetrics().averageCharWidth())
 
 
 def elastic_label(*labels, min_chars: int = 24) -> None:
@@ -239,6 +246,10 @@ def _form_height_cap():
     something the height depends on differs from the last one that did, and
     once after each of the other events: they come here before the label has
     dealt with them, so a selectable one still answers for its old font then.
+
+    And a QFormLayout squeezed while the page grows keeps the rows it worked
+    out for that width when its parent then only gets higher: the last line
+    stayed cut off with the room for it empty below. So it works them out anew.
     """
     global _FORM_HEIGHT_CAP
     if _FORM_HEIGHT_CAP is None:
@@ -267,6 +278,9 @@ def _form_height_cap():
                     for label in obj.findChildren(QLabel, options=direct):
                         if label.property("_formHeightCap") and not label.isHidden():
                             self._measure(label, if_changed=True)
+                elif event.type() == QEvent.Type.Resize and obj.property("_formHeightWatch"):
+                    if event.size().width() == event.oldSize().width():
+                        obj.layout().invalidate()
                 elif obj.property("_formHeightCap") and event.type() in watched:
                     self._measure(obj, if_changed=event.type() == QEvent.Type.Paint)
                 return False

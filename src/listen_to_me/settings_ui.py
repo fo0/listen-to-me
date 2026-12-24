@@ -166,6 +166,7 @@ from .qtutil import (
     guard_wheel,
     keep_return_in_field,
     level_form_labels,
+    let_shrink,
     match_widths,
     pin_width,
     quiet_button,
@@ -1587,6 +1588,7 @@ class SettingsWindow(QDialog):
             "A notification confirms every transcript that stays on the clipboard."
         )
         elastic_combo(self.clipboard_combo)
+        let_shrink(self.clipboard_combo)
         # The visible label sits beside the combo in a plain row, so make the
         # relation explicit — otherwise the dropdown is announced unnamed.
         clipboard_label.setBuddy(self.clipboard_combo)
@@ -1972,6 +1974,7 @@ class SettingsWindow(QDialog):
         # the combo reaches a screen reader on Windows with no name at all.
         self.autoconfig_target_combo.setAccessibleName("Optimize for")
         elastic_combo(self.autoconfig_target_combo, min_chars=14)
+        let_shrink(self.autoconfig_target_combo)
         th.addWidget(self.autoconfig_target_combo, 1)
         self.autoconfig_button = QPushButton("Auto-configure for this PC")
         self.autoconfig_button.setAutoDefault(False)
@@ -1983,7 +1986,6 @@ class SettingsWindow(QDialog):
         )
         self.autoconfig_button.clicked.connect(self._auto_configure)
         th.addWidget(self.autoconfig_button)
-        th.addStretch(1)
         target_label = QLabel("Optimize for:")
         target_label.setBuddy(self.autoconfig_target_combo)
         sform.addRow(target_label, target_row)
@@ -2426,6 +2428,7 @@ class SettingsWindow(QDialog):
         self.input_combo.setAccessibleName("Input device")
         # Device names come from the OS and can be arbitrarily long.
         elastic_combo(self.input_combo)
+        let_shrink(self.input_combo)
         dh.addWidget(self.input_combo, 1)
         refresh = QPushButton("Refresh")
         refresh.setAutoDefault(False)
@@ -2611,6 +2614,7 @@ class SettingsWindow(QDialog):
         # The hint says what a take would do, and that depends on the pick.
         self.sys_device_combo.activated.connect(self._refresh_system_audio_hint)
         elastic_combo(self.sys_device_combo)
+        let_shrink(self.sys_device_combo)
         sdh.addWidget(self.sys_device_combo, 1)
         sys_refresh = QPushButton("Refresh")
         sys_refresh.setAutoDefault(False)
@@ -3115,6 +3119,7 @@ class SettingsWindow(QDialog):
         self.a_test_source_combo.addItem("Microphone dictation", SOURCE_MIC)
         self.a_test_source_combo.addItem("System audio", SOURCE_SYSTEM)
         self.a_test_source_combo.setAccessibleName("Profile to test")
+        let_shrink(self.a_test_source_combo)  # Cancel joins the row during a test
         self.a_test_source_combo.setToolTip(
             "Which profile the sample sentence goes through. The connection is "
             "shared between the two, the model override and the system prompt "

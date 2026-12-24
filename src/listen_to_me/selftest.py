@@ -26755,27 +26755,60 @@ def _gui_construction():
         # Layout regression guard: the horizontal scroll bar is always off, so
         # a page whose minimum width exceeds the viewport is silently clipped
         # at the right edge (one over-long combo item once did this to
-        # General). Visit every page at the default window size and check the
+        # General). Visit every page at the default and at the smallest window
+        # size, there also with all that can open or appear on it, and check the
         # scroll content ends up no wider than its viewport. First-visit side
         # effects stay suppressed: the Engine hardware probe would race the
         # stale-generation asserts below, the Updates check would hit the
         # network.
-        from PySide6.QtWidgets import QScrollArea
+        from PySide6.QtWidgets import QScrollArea, QWidget
 
         window._status_probed = True
         window._updates_auto_checked = True
         window.show()
         app.processEvents()
-        for title in window._page_index:
-            window._show_page(title)
-            app.processEvents()
-            page = window.stack.widget(window._page_index[title])
-            for scroll in page.findChildren(QScrollArea):
-                inner_w = scroll.widget().width()
-                viewport_w = scroll.viewport().width()
-                assert inner_w <= viewport_w, (
-                    f"{title} page clipped: content {inner_w}px > viewport {viewport_w}px"
-                )
+
+        def pages_fit(state: str) -> None:
+            for title in window._page_index:
+                window._show_page(title)
+                for _ in range(3):  # a layout inside a layout settles late
+                    app.processEvents()
+                page = window.stack.widget(window._page_index[title])
+                for scroll in page.findChildren(QScrollArea):
+                    inner_w = scroll.widget().width()
+                    viewport_w = scroll.viewport().width()
+                    assert inner_w <= viewport_w, (
+                        f"{title} page clipped ({state}): "
+                        f"content {inner_w}px > viewport {viewport_w}px"
+                    )
+
+        from listen_to_me.collapsible import Expandable
+
+        pages_fit("default size")
+        default_size = window.size()
+        window.resize(window.minimumSize())
+        pages_fit("smallest window")
+        sections = [
+            section for section in window.findChildren(QWidget)
+            if isinstance(section, Expandable) and not section.is_expanded()
+        ]
+        cancels = (
+            window.a_test_cancel_button, window.diag_cancel_button, window.mic_test.cancel_button,
+        )
+        fallback_on = window.fallback_card.enabled_box.isChecked()
+        for section in sections:
+            section.set_expanded(True)
+        for cancel in cancels:  # there only while a test runs
+            cancel.show()
+        window.fallback_card.enabled_box.setChecked(True)
+        pages_fit("smallest window, all open")
+        window.fallback_card.enabled_box.setChecked(fallback_on)
+        for cancel in cancels:
+            cancel.hide()
+        for section in sections:
+            section.set_expanded(False)
+        window.resize(default_size)
+        app.processEvents()
         # Stat-card click routing, with the window still shown: a click lands
         # on the card's child QLabel in practice — the label ignores the press
         # and Qt must propagate it to the card's mouseReleaseEvent handler.
