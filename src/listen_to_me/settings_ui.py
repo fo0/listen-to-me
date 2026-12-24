@@ -2407,6 +2407,8 @@ class SettingsWindow(QDialog):
             status = "not used while the switch is off"
         elif ignored:
             status = f"⚠ {ignored} · {active}"
+        elif not status:
+            status = "none"  # the switch is on and does nothing
         self.filler_section.set_summary(status)
 
     def _refresh_filler_enabled(self) -> None:
@@ -3598,6 +3600,7 @@ class SettingsWindow(QDialog):
         self._history_layout.addStretch(1)
         self._history_scroll.setWidget(self._history_inner)
         self._history_rendered = False
+        self._history_day: tuple = ()  # the day the list was made for
         self._history_page = page
         page.installEventFilter(self)  # shown, hidden, activated
         # (Retry or Transcribe again button, Delete… button, take id, row
@@ -3710,8 +3713,11 @@ class SettingsWindow(QDialog):
         labels change, and showing the page or activating the window asks as
         well, because the timer stands still while the computer sleeps. A list
         filtered by "today" is a different one the next day."""
-        changed = [row.show_day() for row, _shown in self._history_shown]
-        if any(changed) and self.history_filter_edit.text().strip():
+        for row, _shown in self._history_shown:
+            row.show_day()
+        # Not asked of the rows: a search that found none has none to ask.
+        stale = self._history_day != time.localtime(time.time())[:3]
+        if stale and self.history_filter_edit.text().strip():
             self.history_changed()
         if not self._history_page.isVisible():
             return
@@ -7032,6 +7038,7 @@ class SettingsWindow(QDialog):
         from .history import HistoryUnavailable, filter_entries
 
         self._history_rendered = True
+        self._history_day = time.localtime(time.time())[:3]
         self._history_filter_timer.stop()  # a pending re-render is this one
         self._clear_history_rows(keep)
         takes = self._recording_entries()

@@ -22015,6 +22015,12 @@ def _history_days_follow_the_calendar():
             offset += 86400
             app.sendEvent(window, QEvent(QEvent.Type.WindowActivate))
             assert stamps() == [], stamps()
+            # A search that found nothing is asked again as well, with no row to
+            # notice the change of day.
+            offset -= 86400
+            timer.timeout.emit()
+            assert stamps() == ["Yesterday 11:59"], stamps()
+            offset += 86400
             window.history_filter_edit.setText(full[:10])
             window._refresh_history()
             assert stamps() == [full], stamps()
@@ -22707,6 +22713,8 @@ def _settings_engine_folds_its_expert_options():
             window.filler_edit.setPlainText("Vielen Dank\n...")
             assert phrases._summary.startswith("⚠ 1 line ignored"), phrases._summary
             assert "1 phrase active" in phrases._summary, phrases._summary
+            window.filler_edit.setPlainText("")
+            assert phrases._summary == "none", "a filter without a phrase looks set up"
             window.chk_filler.setChecked(False)
             assert "active" not in phrases._summary, "a switched-off filter promises phrases"
         finally:
