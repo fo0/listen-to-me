@@ -16648,8 +16648,7 @@ def _theme_disabled_visible():
 
 def _themed_qapp():
     """The QApplication with the theme on it, applied only when no check before
-    did: each call restyles every widget earlier checks left alive, which takes
-    seconds in a full run."""
+    did: each call restyles every widget there is."""
     app = _ensure_qapp()
     if not app.styleSheet():
         from listen_to_me.theme import apply_theme
@@ -23426,14 +23425,36 @@ def _process_events_until(app, condition, seconds: float = 5.0) -> bool:
     return bool(condition())
 
 
+def _delete_leftovers() -> None:
+    """Destroy the windows a finished check leaves behind.
+
+    Nothing else does, with no event loop running here. Each one that stays
+    slows down every later apply_theme(), which restyles all widgets there are.
+    And one that Python's garbage collector frees in the middle of it takes the
+    process down: Qt is walking over the widgets just then."""
+    import gc
+
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is not None:
+        for widget in app.topLevelWidgets():
+            # No popups: the list of a completer is deleted by the completer.
+            if widget.windowType() in (Qt.WindowType.Window, Qt.WindowType.Dialog):
+                widget.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+
+
 def _delete_now(app, *widgets) -> None:
     """Destroy `widgets` before the check returns, not "later".
 
     deleteLater() hands a PySide object over to Qt, and with no event loop
-    running here its deferred delete never comes: the widget stays alive for
-    the rest of the run. A QWizard left alive that way made a later check's
-    apply_theme() segfault inside setStyleSheet (reproduced with the wizard
-    before #286 too — `_gui_construction` only escaped it by running last).
+    running here its deferred delete comes only once the check is over
+    (`_delete_leftovers`). A QWizard still alive then makes an apply_theme() in
+    the same check segfault inside setStyleSheet (reproduced with the wizard
+    before #286 too).
     The trigger is Qt's, and self-test only: replacing the *application
     style* (apply_theme's setStyle) while a style-sheet-polished QWizard with
     a page exists, then setting a style sheet again — even a bare QWizard
@@ -31751,8 +31772,6 @@ _FRONT_CHECKS = {"tray menu gives the front back", "Windows names its front and 
 
 
 def _run_checks(checks, imports=()) -> int:
-    import gc
-
     from listen_to_me import foreground
 
     lines: list[str] = []
@@ -31778,10 +31797,7 @@ def _run_checks(checks, imports=()) -> int:
             lines.append(f"FAIL {name}\n{traceback.format_exc()}")
         finally:
             foreground._shell_in_front = shell_in_front
-            # Frees the windows a check has let go of. Left to run by itself, the
-            # collector did that at times in the middle of a later check's
-            # apply_theme(), where Qt walks over every widget there is: a crash.
-            gc.collect()
+            _delete_leftovers()
 
     for name, fn in checks:
         check(name, fn)
