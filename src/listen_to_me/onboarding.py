@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QFormLayout,
     QHBoxLayout,
-    QLineEdit,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -48,6 +47,7 @@ from .choices import (
     microphone_in_combo,
     testable_microphone,
 )
+from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .mic_test_widget import APP_BUSY_TEXT, MicTestWidget, app_busy
 from .onboarding_engine import EnginePage, hint_label, hint_with_info, page_body
@@ -152,9 +152,9 @@ class OnboardingWizard(QWizard):
         row = QWidget()
         rh = QHBoxLayout(row)
         rh.setContentsMargins(0, 0, 0, 0)
-        self.hotkey_edit = QLineEdit(self.cfg["hotkey"])
+        self.hotkey_edit = HotkeyEdit(self.cfg["hotkey"])
         self.hotkey_edit.setToolTip(
-            "Format: <ctrl>+<alt>+<space>, or click “Change…” and press the keys."
+            "Type it like “Ctrl + Alt + Space”, or click “Change…” and press the keys."
         )
         # The field sits in a plain row with no label of its own, so name it
         # explicitly — a screen reader would announce a bare "edit" otherwise.
@@ -327,7 +327,7 @@ class OnboardingWizard(QWizard):
     def _pick_hotkey(self) -> None:
         combo = self._capture_hotkey()
         if combo:
-            self.hotkey_edit.setText(combo)
+            self.hotkey_edit.set_combo(combo)
             # Cleared together with the label: a stale reason on the field
             # would still be read out after the picker replaced the value.
             self._set_hotkey_error("")
@@ -342,11 +342,10 @@ class OnboardingWizard(QWizard):
         there, exactly as the settings window's _validate does for the very
         same value.
         """
-        hotkey = self.hotkey_edit.text().strip()
-        if Hotkeys.validate(hotkey):
+        if Hotkeys.validate(self.hotkey_edit.combo().strip()):
             self._set_hotkey_error("")
             return True
-        reason = _invalid_hotkey_reason(hotkey)
+        reason = _invalid_hotkey_reason(self.hotkey_edit.text().strip())
         self._set_hotkey_error(reason)
         self.hotkey_edit.setFocus()
         return False
@@ -362,13 +361,13 @@ class OnboardingWizard(QWizard):
         """
         if not self._hotkey_error.text():
             return
-        hotkey = self.hotkey_edit.text().strip()
+        hotkey = self.hotkey_edit.combo().strip()
         try:
             valid = Hotkeys.validate(hotkey)
         except Exception:
             log.debug("could not re-check the hotkey %r while editing", hotkey, exc_info=True)
             return
-        reason = "" if valid else _invalid_hotkey_reason(hotkey)
+        reason = "" if valid else _invalid_hotkey_reason(self.hotkey_edit.text().strip())
         self._set_hotkey_error(reason)
 
     def _mic_test_refusal(self) -> str | None:
@@ -452,7 +451,7 @@ class OnboardingWizard(QWizard):
         page validation (Hotkeys.validate imports pynput — absent on the light
         CI runner)."""
         cfg = self.cfg.data
-        cfg["hotkey"] = self.hotkey_edit.text().strip()
+        cfg["hotkey"] = self.hotkey_edit.combo().strip()
         # The recommendation's keys or the manual fields; the language after
         # them, because it is the speech page's alone, whatever they hold.
         cfg.update(self.engine_page.values())
@@ -477,7 +476,7 @@ class OnboardingWizard(QWizard):
         first page or changed the hotkey on it, a stray Esc used to drop every
         choice made so far without a word — Finish is the only way they are
         kept — so ask first. Untouched, the wizard still closes at once."""
-        changed_hotkey = self.hotkey_edit.text().strip() != str(self.cfg["hotkey"]).strip()
+        changed_hotkey = self.hotkey_edit.combo().strip() != str(self.cfg["hotkey"]).strip()
         ask = not self._force_close and (self._past_start or changed_hotkey)
         if ask and not self._confirm_leave():
             return

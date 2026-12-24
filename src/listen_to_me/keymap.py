@@ -1,12 +1,14 @@
-"""Key naming, both directions: Qt key code → pynput token for the hotkey
-capture dialog, and pynput combo → human key caps for everything that shows a
-hotkey to the user (Home page, tray, floating icon).
+"""Key naming: Qt key code → pynput token for the hotkey capture dialog, pynput
+combo → human key caps for everything that shows a hotkey to the user (Home
+page, tray, floating icon, hotkey fields), and what the user types → combo.
 
 Kept apart from widgets.py (which needs QtWidgets/QtGui) so this pure mapping
 imports only QtCore — it stays unit-testable on a headless machine.
 """
 
 from __future__ import annotations
+
+import re
 
 from PySide6.QtCore import Qt
 
@@ -146,7 +148,6 @@ _PRETTY_KEYS = {
     "esc": "Esc",
     "backspace": "Backspace",
     "caps_lock": "Caps",
-    "plus": "+",
     # The remaining named-key tokens — the caps/underscore fallback below
     # would render these as "UP", "Page_up" or "Print_screen", and the four
     # standalone-safe PTT keys (Pause/PrtScr/ScrLk/Menu) are exactly the ones
@@ -168,6 +169,34 @@ _PRETTY_KEYS = {
     "menu": "Menu",
 }
 
+# What a person types for a key → its pynput token: the labels above (the plain
+# variant of a modifier comes first and wins) and other common spellings.
+_TYPED_KEYS = {
+    **{label.lower(): f"<{name}>" for name, label in reversed(_PRETTY_KEYS.items())},
+    "control": "<ctrl>",
+    "windows": "<cmd>",
+    "super": "<cmd>",
+    "escape": "<esc>",
+    "return": "<enter>",
+    "pageup": "<page_up>",
+    "pagedown": "<page_down>",
+    "print": "<print_screen>",
+    "plus": "+",
+}
+
+
+def _split_combo(combo: str) -> list[str]:
+    """The keys of a combination, stripped. A "+" where a key has to start is
+    the plus key itself ("<ctrl>++" = Ctrl+Plus), as in pynput's own parser; a
+    combination that ends on its separator ends with an empty key."""
+    parts = [""]
+    for char in combo:
+        if char == "+" and parts[-1].strip():
+            parts.append("")
+        else:
+            parts[-1] += char
+    return [part.strip() for part in parts]
+
 
 def pretty_keys(combo: str) -> list[str]:
     """Human key-cap labels for a pynput combo ("<ctrl>+<alt>+<space>" →
@@ -176,17 +205,53 @@ def pretty_keys(combo: str) -> list[str]:
     if not combo.strip():
         return []
     caps: list[str] = []
-    # A literal plus key is spelled "+" in pynput combos ("<ctrl>++" =
-    # Ctrl+Plus) — mask it before splitting on the "+" separator, or it would
-    # vanish from the key caps. A combo that is just "+" hits the fallback.
-    for part in combo.replace("++", "+<plus>").split("+"):
-        token = part.strip()
+    for token in _split_combo(combo):
         if token.startswith("<") and token.endswith(">"):
             token = token[1:-1].strip()
+            if token.isdecimal():  # a virtual key code; "65" alone reads as the keys 6 and 5
+                token = f"key {token}"
         if not token:
             continue
-        caps.append(_PRETTY_KEYS.get(token.lower(), token.upper() if len(token) <= 3 else token.capitalize()))
+        cap = token.upper() if len(token) <= 3 else token.capitalize()
+        # "ß" has no capital of its own: "SS" is no key.
+        cap = cap if cap.lower() == token.lower() else token
+        caps.append(_PRETTY_KEYS.get(token.lower(), cap))
     return caps or [str(combo)]
+
+
+def parse_keys(text: str) -> str:
+    """The stored (pynput) spelling of a combination as a person reads or types
+    it: "Ctrl + Alt + Space" → "<ctrl>+<alt>+<space>". The inverse of
+    `pretty_keys`; a stored spelling comes back as it is. What names no key
+    stays in the result in a form `Hotkeys.validate` refuses."""
+    text = str(text or "").strip()
+    return "+".join(map(_typed_token, _split_combo(text))) if text else ""
+
+
+def _typed_token(word: str) -> str:
+    lower = word.lower()
+    if len(lower) <= 1 or (word.startswith("<") and word.endswith(">")):
+        return word if len(word) > 1 else lower
+    name = "_".join(lower.split())
+    if name in _TYPED_KEYS:
+        return _TYPED_KEYS[name]
+    if code := re.fullmatch(r"key_(\d+)", name):
+        return f"<{code[1]}>"
+    # pynput knows more names than the table (F-keys, "media_next") and refuses
+    # the rest. Never a number in brackets: that would be a key code.
+    return f"<{name}>" if name.isascii() and name.isidentifier() else lower
+
+
+def readable_keys(combo: str) -> str:
+    """`combo` the way a hotkey field shows it ("Ctrl + Alt + Space"), or as it
+    is when that would read back as something else: a broken value from a
+    hand-edited config.json has to be seen to be fixed."""
+    label = " + ".join(pretty_keys(combo))
+
+    def plain(keys: str) -> str:  # both sides of a modifier read the same
+        return re.sub(r"_[lr]>", ">", keys.strip().lower())
+
+    return label if plain(parse_keys(label)) == plain(combo) else combo
 
 
 def hotkey_label(combo: str) -> str:

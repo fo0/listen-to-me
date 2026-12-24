@@ -505,7 +505,8 @@ listener could not grab it.</p>
 <ul>
 <li><b>Test or change it:</b> open <b>Settings → General → Global hotkey</b>,
 click <b>Test hotkey</b> to verify the combination arrives, or click
-<b>Change…</b> to pick another chord (such as <code>Ctrl+Alt+Space</code>).</li>
+<b>Change…</b> to pick another chord. Typing it works too, for example
+<code>Ctrl + Alt + Space</code>.</li>
 <li><b>Check if paused:</b> make sure <b>Pause hotkey</b> is not ticked in the
 tray or floating icon menu.</li>
 <li><b>Hold (push-to-talk) mode:</b> if a key release is missed, stop recording

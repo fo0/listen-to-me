@@ -617,7 +617,7 @@ MUTE_PRESETS = [
         "note": "Teams' mute shortcut — but Teams only reacts while its own "
                 "window has focus, and offers no global keybind at all. On "
                 "Windows 11, Win+Alt+K mutes the call system-wide instead: enter "
-                "it here as <cmd>+<alt>+k and test it before relying on it.",
+                "that here and test it before relying on it.",
     },
     {
         "name": "OBS Studio",

@@ -11027,6 +11027,187 @@ def _key_mapping():
     assert allowed_standalone("<f9>") and not allowed_standalone("a")
 
 
+def _typed_hotkeys_are_understood():
+    """A combination reads "Ctrl + Alt + Space" and is understood when typed
+    that way (#541): `parse_keys` undoes `pretty_keys` for everything the key
+    picker can produce, takes other common spellings, leaves the stored one
+    alone and never makes a key out of a word it does not know."""
+    from itertools import combinations
+
+    from PySide6.QtCore import Qt
+
+    from listen_to_me.keymap import MOD_ORDER, key_token, parse_keys, pretty_keys, readable_keys
+
+    tokens = {key_token(int(key)) for key in Qt.Key}
+    # What a keyboard layout has beyond the tables: "ß" and "µ" have no capital.
+    tokens |= {key_token(int(Qt.Key.Key_unknown), chr(code)) for code in range(0x21, 0x2100)}
+    tokens.discard(None)
+    assert {"ß", "µ", "+", "<", "<f20>", "<caps_lock>"} <= tokens, len(tokens)
+    for token in tokens:
+        for count in range(3):
+            for modifiers in combinations(MOD_ORDER, count):
+                combo = "+".join([*modifiers, token])
+                read = " + ".join(pretty_keys(combo))
+                assert parse_keys(read) == combo, (combo, read, parse_keys(read))
+                assert parse_keys(combo) == combo, (combo, parse_keys(combo))
+
+    for typed, stored in {
+        "ctrl+alt+space": "<ctrl>+<alt>+<space>",
+        "CTRL+ALT+SPACE": "<ctrl>+<alt>+<space>",
+        "  Ctrl +Shift+ M ": "<ctrl>+<shift>+m",
+        "Win + Alt + K": "<cmd>+<alt>+k",
+        "Control + Windows + Escape": "<ctrl>+<cmd>+<esc>",
+        "Ctrl + Page Up": "<ctrl>+<page_up>",
+        "Ctrl + Delete": "<ctrl>+<delete>",
+        "Alt + Print": "<alt>+<print_screen>",
+        "AltGr + Insert": "<alt_gr>+<insert>",
+        "Ctrl++": "<ctrl>++",
+        "Ctrl + Plus": "<ctrl>++",
+        "<ctrl>+alt+x": "<ctrl>+<alt>+x",
+        "<ctrl_l>+<shift_r>+<65>": "<ctrl_l>+<shift_r>+<65>",
+        "": "",
+        # Refused by the parser: an open end, an unknown word, a number (in
+        # brackets it would be a key code).
+        "Ctrl +": "<ctrl>+",
+        "Ctrl + Foo": "<ctrl>+<foo>",
+        "Ctrl + 65": "<ctrl>+65",
+        "not-a-combo": "not-a-combo",
+    }.items():
+        assert parse_keys(typed) == stored, (typed, parse_keys(typed))
+
+    for stored, shown in {
+        "<ctrl_l>+<space>": "Ctrl + Space",
+        "<ctrl>+<65>": "Ctrl + Key 65",
+        "<ctrl> + <alt>+m": "<ctrl> + <alt>+m",  # no combination: shown as it is
+        "nonsense": "nonsense",
+    }.items():
+        assert readable_keys(stored) == shown, (stored, readable_keys(stored))
+    assert parse_keys("Ctrl + Key 65") == "<ctrl>+<65>"
+
+
+def _hotkey_fields_read_as_key_names():
+    """All four hotkey fields show key names, take them when typed and store
+    the pynput spelling (#541). An untouched field stores what was there, byte
+    for byte, and opening the window alone is no unsaved change, whatever a
+    hand-edited config.json holds."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+
+    from listen_to_me import settings_ui
+    from listen_to_me.onboarding import OnboardingWizard
+
+    app = _ensure_qapp()
+
+    def finish(field):
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QApplication.sendEvent(
+                field, QKeyEvent(kind, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "\r")
+            )
+
+    def type_in(field, text):
+        field.selectAll()
+        field.insert(text)
+
+    class _Box:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        shown: list = []
+
+        @classmethod
+        def critical(cls, *args):
+            cls.shown.append(args[-1])
+
+    def windows(tmp, mic, system, mute):
+        stub = _StubApp(Path(tmp))
+        stub.cfg["hotkey"], stub.cfg["system_audio"]["hotkey"] = mic, system
+        stub.cfg["integrations"]["targets"] = [
+            {"name": "OBS", "enabled": True, "mode": "toggle", "hotkey": mute}
+        ]
+        window = settings_ui.SettingsWindow(stub)
+        wizard = OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        wizard.engine_page._probe_thread.join(5)
+        fields = (
+            window.hotkey_edit,
+            window.sys_hotkey_edit,
+            window._target_rows[0].hotkey_edit,
+            wizard.hotkey_edit,
+        )
+
+        def stored():
+            values = window._collect()
+            wizard._apply()
+            return (
+                values["hotkey"],
+                values["system_audio"]["hotkey"],
+                values["integrations"]["targets"][0]["hotkey"],
+                stub.cfg["hotkey"],
+            )
+
+        return window, wizard, fields, stored
+
+    real_box, settings_ui.QMessageBox = settings_ui.QMessageBox, _Box
+    try:
+        with tempfile.TemporaryDirectory() as tmp, _fake_pynput():
+            # Untouched, and typed.
+            given = ("<ctrl_l>+<space>", "<alt_r>+<shift>+<f8>", "<shift_r>+<ctrl>+m")
+            window, wizard, fields, stored = windows(tmp, *given)
+            try:
+                shown = ["Ctrl + Space", "Alt + Shift + F8", "Shift + Ctrl + M", "Ctrl + Space"]
+                assert [field.text() for field in fields] == shown, [f.text() for f in fields]
+                for field in fields:
+                    finish(field)  # Enter in a field nobody changed
+                assert stored() == (*given, given[0]), stored()
+                assert not window._is_dirty()
+                for number, field in enumerate(fields):
+                    seen: list = []
+                    field.textChanged.connect(lambda _text, seen=seen, f=field: seen.append(f.combo()))
+                    typed = f"ctrl+ALT + {number}"
+                    type_in(field, typed)
+                    assert field.text() == typed and seen, (typed, field.text())
+                    finish(field)
+                    assert field.text() == f"Ctrl + Alt + {number}", field.text()
+                    assert set(seen) == {"<ctrl>+<alt>+" + str(number)}, seen
+                    assert stored()[number] == f"<ctrl>+<alt>+{number}", stored()
+                assert window._is_dirty()
+                # A spelling nobody has to read, but callers use.
+                fields[0].setText("<ctrl>+<f9>")
+                assert fields[0].combo() == "<ctrl>+<f9>"
+                # Not finished: stays as typed, is refused and quoted that way.
+                type_in(fields[0], "ctrl + foo")
+                finish(fields[0])
+                assert fields[0].text() == "ctrl + foo"
+                assert "“ctrl + foo”" in window._hotkey_error.text(), window._hotkey_error.text()
+                assert window._validate(window._collect()) is False
+                message = _Box.shown.pop()
+                assert "ctrl + foo" in message and "Ctrl + Alt + Space" in message, message
+                assert "<" not in message and "pynput" not in message, message
+                for field in fields:
+                    said = field.toolTip() + field.placeholderText()
+                    assert "<" not in said and "pynput" not in said, said
+            finally:
+                _delete_now(app, wizard)
+                _delete_now(app, window)
+
+        with tempfile.TemporaryDirectory() as tmp, _fake_pynput():
+            # Values the listener cannot use: shown, named, kept until changed.
+            given = ("<ctrl> + <alt>+m", "nonsense", "Ctrl+Alt+M")
+            window, wizard, fields, stored = windows(tmp, *given)
+            try:
+                assert [field.text() for field in fields] == [*given, given[0]]
+                assert stored() == (*given, given[0]) and not window._is_dirty(), stored()
+                assert "“nonsense”" in window._sys_hotkey_error.text()
+                # The same characters typed again are what a person means.
+                type_in(fields[2], "Ctrl+Alt+M")
+                finish(fields[2])
+                assert stored()[2] == "<ctrl>+<alt>+m", stored()
+                assert fields[2].text() == "Ctrl + Alt + M"
+            finally:
+                _delete_now(app, wizard)
+                _delete_now(app, window)
+    finally:
+        settings_ui.QMessageBox = real_box
+
+
 def _autostart_refresh():
     """An autostart entry that outlived a program-file move is detected (and
     rewritten by sync()), while a still-valid one — including the in-app
@@ -13790,7 +13971,8 @@ def _mute_keybind_spares_the_own_hotkeys():
             settings_ui.own_hotkey_fired = functools.partial(real_fired, platform="linux")
             assert window._validate(window._collect()) is False
             message = _FakeCriticalBox.shown.pop()
-            assert "“Slack”" in message and slack in message and space in message, message
+            assert "“Slack” (Ctrl + Shift + Space)" in message, message
+            assert "hotkey (Ctrl + Space)" in message, message
             assert window.focusWidget() is window._target_rows[0].hotkey_edit
             window._target_rows[0].chk_enabled.setChecked(False)  # off: nobody's business
             assert window._validate(window._collect()) is True, _FakeCriticalBox.shown
@@ -25189,8 +25371,8 @@ def _gui_construction():
         dialog = HotkeyCaptureDialog(None)
         # What the display line shows is voiced on the dialog (no control there
         # takes focus), refusals included.
-        dialog._set_display("(unsupported key — try another)", refusal=True)
-        assert dialog.accessibleDescription() == "(unsupported key — try another)"
+        dialog._set_display("Unsupported key — try another", refusal=True)
+        assert dialog.accessibleDescription() == "Unsupported key — try another"
 
         # The first-run wizard: build, exercise the backend-dependent device
         # rows of its manual engine fields, then apply — the chosen values must
@@ -26922,6 +27104,81 @@ def _info_button_and_hotkey_dialog():
         _delete_now(app, dlg)
 
 
+def _hotkey_dialog_guides_without_resizing():
+    """The key picker tells what fits the moment and keeps its size (#541): how
+    to start, then, with two modifiers, that these alone will do. Its texts
+    differ in length, and the buttons moved with every one of them."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+
+    from listen_to_me import theme, widgets
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+    dialog = widgets.HotkeyCaptureDialog()
+    display, instruction = dialog._display, dialog._instruction
+    sizes = set()
+
+    def key(kind, code, text=""):
+        event = QKeyEvent(kind, code, Qt.KeyboardModifier.NoModifier, text)
+        QApplication.sendEvent(dialog, event)
+        for _ in range(3):
+            app.processEvents()
+        sizes.add((dialog.size().toTuple(), dialog.sizeHint().toTuple()))
+        role = display.property("role")
+        needed = display.heightForWidth(display.width())
+        assert needed <= display.height(), (display.text(), needed, display.height())
+        return display.text(), role, instruction.text()
+
+    press, release = QEvent.Type.KeyPress, QEvent.Type.KeyRelease
+    try:
+        dialog.show()
+        app.processEvents()
+        sizes.add((dialog.size().toTuple(), dialog.sizeHint().toTuple()))
+        start = widgets._HOW_TO_START
+        waiting = (widgets._WAITING, "hint", start)
+        assert (display.text(), display.property("role"), instruction.text()) == waiting
+        assert key(press, Qt.Key.Key_A, "a") == (widgets._NEEDS_MODIFIER, "error", start)
+        assert dialog.accessibleDescription() == widgets._NEEDS_MODIFIER
+        assert key(press, Qt.Key.Key_Control) == ("Ctrl + …", "", start)
+        assert key(press, Qt.Key.Key_VolumeUp) == (widgets._UNSUPPORTED, "error", start)
+        assert key(release, Qt.Key.Key_Control) == waiting, "one modifier was kept"
+        key(press, Qt.Key.Key_Control)
+        text, role, hint = key(press, Qt.Key.Key_Alt)
+        assert (text, role) == ("Ctrl + Alt + …", "") and "Enter" in hint, (text, role, hint)
+        assert dialog.accessibleDescription() == text and dialog._ok_button.isEnabled()
+        key(press, Qt.Key.Key_Shift)
+        text, role, hint = key(press, Qt.Key.Key_Meta)
+        assert text == "Ctrl + Alt + Shift + Win + …", text
+        for code in (Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_Shift, Qt.Key.Key_Meta):
+            text, role, hint = key(release, code)
+        assert text == "Ctrl + Alt + Shift + Win" and "Enter or click OK" in hint, (text, hint)
+        real, widgets.Hotkeys = widgets.Hotkeys, _RefusingHotkeys
+        try:
+            text, role, hint = key(press, Qt.Key.Key_Return, "\r")
+        finally:
+            widgets.Hotkeys = real
+        assert role == "error" and text.endswith("Win is not a valid combination"), text
+        # A refused key replaces the modifiers on screen, so nothing is left to confirm.
+        assert key(press, Qt.Key.Key_A, "a") == (widgets._NEEDS_MODIFIER, "error", start)
+        assert not dialog._ok_button.isEnabled()
+        assert len(sizes) == 1, sizes
+        with _fake_pynput():
+            key(press, Qt.Key.Key_Control)
+            key(press, Qt.Key.Key_Alt)
+            key(release, Qt.Key.Key_Alt)
+            key(release, Qt.Key.Key_Control)
+            key(press, Qt.Key.Key_Return, "\r")
+        assert dialog.result_combo == "<ctrl>+<alt>", dialog.result_combo
+    finally:
+        _delete_now(app, dialog)
+
+
+class _RefusingHotkeys:
+    validate = staticmethod(lambda _combo: False)
+
+
 def _own_hotkey_operates_no_control():
     """A recording hotkey does nothing to the control that has the focus in one
     of the app's own windows (#534): Qt's buttons take a Space whatever
@@ -28432,6 +28689,8 @@ _LIGHT_CHECKS = [
     ("live typing logic", _live_typing_logic),
     ("icon render", _icon_render),
     ("key picker key mapping", _key_mapping),
+    ("typed hotkeys are understood", _typed_hotkeys_are_understood),
+    ("hotkey fields read as key names", _hotkey_fields_read_as_key_names),
     ("autostart entry refresh", _autostart_refresh),
     ("autostart creates a missing Run key", _autostart_creates_a_missing_run_key),
     ("autostart reports a failed registration", _autostart_reporting),
@@ -28572,6 +28831,7 @@ _LIGHT_CHECKS = [
     ("hero and light/dark icon contrast", _hero_and_icon_contrast),
     ("bundled changelog parser", _bundled_changelog_parser),
     ("info button and hotkey capture dialog", _info_button_and_hotkey_dialog),
+    ("hotkey dialog guides without resizing", _hotkey_dialog_guides_without_resizing),
     ("own hotkey operates no control", _own_hotkey_operates_no_control),
     ("tested hotkey operates no control", _tested_hotkey_operates_no_control),
     ("settings search popup and duplicate disambiguation",

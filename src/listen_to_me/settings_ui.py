@@ -133,9 +133,10 @@ from .failed_takes_text import (
 from .fillers import describe_filler_phrases
 from .glyphs import glyph_icon
 from .home_page import HomePage
+from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .integrations import modifier_hold_target, own_hotkey_fired
-from .keymap import hotkey_label
+from .keymap import hotkey_label, readable_keys
 from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, app_busy
 from .mute_target_row import MuteTargetRow
 # The transcript-bubble anchor's vocabulary lives with the placement that
@@ -1348,10 +1349,10 @@ class SettingsWindow(QDialog):
         hotkey_row = QWidget()
         hk = QHBoxLayout(hotkey_row)
         hk.setContentsMargins(0, 0, 0, 0)
-        self.hotkey_edit = QLineEdit(self.cfg["hotkey"])
+        self.hotkey_edit = HotkeyEdit(self.cfg["hotkey"])
         self.hotkey_edit.setToolTip(
             "The key combination that starts/stops recording from any application. "
-            "pynput format, e.g. <ctrl>+<alt>+<space>. Easiest: click “Change…” and press the keys."
+            "Type it like “Ctrl + Alt + Space”, or click “Change…” and press the keys."
         )
         self.hotkey_edit.setAccessibleName("Global hotkey")
         hk.addWidget(self.hotkey_edit, 1)
@@ -2383,12 +2384,12 @@ class SettingsWindow(QDialog):
         sys_hotkey_row = QWidget()
         shk = QHBoxLayout(sys_hotkey_row)
         shk.setContentsMargins(0, 0, 0, 0)
-        self.sys_hotkey_edit = QLineEdit(self.cfg["system_audio"]["hotkey"])
+        self.sys_hotkey_edit = HotkeyEdit(self.cfg["system_audio"]["hotkey"])
         self.sys_hotkey_edit.setToolTip(
             "The key combination that starts/stops recording what the computer plays. "
             "Leave it EMPTY to switch this source off — nothing is registered then. "
-            "pynput format, e.g. <ctrl>+<alt>+<shift>+<space>. Easiest: click “Change…” "
-            "and press the keys. It must differ from the microphone hotkey on the "
+            "Type it like “Ctrl + Alt + Shift + Space”, or click “Change…” and press the "
+            "keys. It must differ from the microphone hotkey on the "
             "General page; when one of the two contains the other, the larger one wins. "
             "Press its extra key first: a combination that is already complete fires at once."
         )
@@ -2795,7 +2796,7 @@ class SettingsWindow(QDialog):
         the app and its keybind rather than asking about "this entry".
         """
         name = row.name_edit.text().strip()
-        keys = row.hotkey_edit.text().strip()
+        keys = row.hotkey_edit.combo().strip()
         if name or keys:
             described = name or "the unnamed app"
             # hotkey_label() renders nothing for a combination it cannot parse
@@ -3955,7 +3956,7 @@ class SettingsWindow(QDialog):
     def _pick_hotkey(self) -> None:
         combo = self._capture_hotkey()
         if combo:
-            self.hotkey_edit.setText(combo)
+            self.hotkey_edit.set_combo(combo)
 
     def _pick_system_hotkey(self) -> None:
         """The key picker for the system-audio hotkey.
@@ -3967,7 +3968,7 @@ class SettingsWindow(QDialog):
         """
         combo = self._capture_hotkey()
         if combo:
-            self.sys_hotkey_edit.setText(combo)
+            self.sys_hotkey_edit.set_combo(combo)
 
     def _refresh_system_hotkey_error(self) -> None:
         """Show or clear the inline reason under the system-audio hotkey.
@@ -3982,16 +3983,17 @@ class SettingsWindow(QDialog):
           registers one listener per chord, `app.py` refuses the duplicate,
           and without this the user would find out at Save at the earliest.
         """
-        hotkey = self.sys_hotkey_edit.text().strip()
+        hotkey = self.sys_hotkey_edit.combo().strip()
         reason = ""
         if hotkey:
             try:
                 if not Hotkeys.validate(hotkey):
                     reason = (
-                        f"“{hotkey}” is not a valid combination — click “Change…” "
+                        f"“{self.sys_hotkey_edit.text().strip()}” is not a valid "
+                        "combination — click “Change…” "
                         "and press the keys."
                     )
-                elif Hotkeys.equal(hotkey, self.hotkey_edit.text().strip()):
+                elif Hotkeys.equal(hotkey, self.hotkey_edit.combo().strip()):
                     reason = (
                         "Same combination as the microphone hotkey — one chord "
                         "cannot start two recordings."
@@ -4071,7 +4073,7 @@ class SettingsWindow(QDialog):
         _validate stays — a label is never announced to a screen reader whose
         focus is on the Save button that refused, which is also why the reason
         rides on the field itself (the wizard's _validate_hotkey rule)."""
-        hotkey = self.hotkey_edit.text().strip()
+        hotkey = self.hotkey_edit.combo().strip()
         try:
             valid = Hotkeys.validate(hotkey)
         except Exception:
@@ -4081,7 +4083,8 @@ class SettingsWindow(QDialog):
             log.debug("could not check the hotkey %r while editing", hotkey, exc_info=True)
             valid = True
         reason = "" if valid else (
-            f"“{hotkey}” is not a valid combination — click “Change…” and press the keys."
+            f"“{self.hotkey_edit.text().strip()}” is not a valid combination — "
+            "click “Change…” and press the keys."
         )
         self._hotkey_error.setText(reason)
         self.hotkey_edit.setAccessibleDescription(reason)
@@ -5147,7 +5150,7 @@ class SettingsWindow(QDialog):
             # — including a press still sitting in the queue (see _app_busy).
             self._set_hotkey_test_status("Finish the current recording first, then run the test.")
             return
-        combo = self.hotkey_edit.text().strip()
+        combo = self.hotkey_edit.combo().strip()
         if not Hotkeys.validate(combo):
             self._set_hotkey_test_status(
                 "Invalid hotkey — fix the combination first.", error=True
@@ -5175,9 +5178,7 @@ class SettingsWindow(QDialog):
         self.hotkey_test_button.setEnabled(False)
         if focused is self.hotkey_test_button:
             self._hotkey_test_refocus = (focused, self.window().focusWidget())
-        # Key caps ("Ctrl+Alt+Space"), as every other surface names a hotkey —
-        # the field holds the pynput token, and "Press <ctrl>+<alt>+<space>"
-        # reads as an instruction to type angle brackets.
+        # Key caps ("Ctrl+Alt+Space"), as every other surface names a hotkey.
         self._set_hotkey_test_status(f"Press {hotkey_label(combo) or 'the hotkey'} now…")
         QTimer.singleShot(
             _HOTKEY_TEST_TIMEOUT_MS, lambda: self._hotkey_test_timeout(generation)
@@ -8028,21 +8029,22 @@ class SettingsWindow(QDialog):
         except Exception:
             log.exception("could not analyze the hotkey combo %r", hotkey)
             return None
+        shown = readable_keys(hotkey)
         if mode == "hold":
             if has_modifier:
                 return (
-                    f"“{hotkey}” contains a modifier key (Ctrl/Alt/Shift/Win). In hold "
+                    f"“{shown}” contains a modifier key (Ctrl/Alt/Shift/Win). In hold "
                     "(push-to-talk) mode live typing needs a modifier-free key such as F9."
                 )
             if has_typable:
                 return (
-                    f"“{hotkey}” contains a key that typing itself presses (a character "
+                    f"“{shown}” contains a key that typing itself presses (a character "
                     "key or Space), which would end a hold-mode recording mid-sentence. "
                     "Use a key such as F9."
                 )
         elif has_typable and not has_modifier:
             return (
-                f"“{hotkey}” is a bare character key that live typing itself would press, "
+                f"“{shown}” is a bare character key that live typing itself would press, "
                 "stopping the recording mid-sentence. Add a modifier or use a key such as F9."
             )
         return None
@@ -8052,9 +8054,9 @@ class SettingsWindow(QDialog):
         """Why live typing could not run next to this mute target, which
         integrations.modifier_hold_target named."""
         return (
-            f"muting “{target['name'] or 'an app'}” holds {target['hotkey']} down while you "
-            "speak, and text typed under a held Ctrl/Alt/Shift/Win would turn into "
-            "shortcuts. Under Integrations, set that app to “Toggle mute” or give it a key "
+            f"muting “{target['name'] or 'an app'}” holds {readable_keys(target['hotkey'])} "
+            "down while you speak, and text typed under a held Ctrl/Alt/Shift/Win would turn "
+            "into shortcuts. Under Integrations, set that app to “Toggle mute” or give it a key "
             "without a modifier, or turn live typing off."
         )
 
@@ -8083,7 +8085,7 @@ class SettingsWindow(QDialog):
             )
         elif self.chk_live_typing.isChecked():
             mode = "hold" if self.rb_hold.isChecked() else "toggle"
-            problem = self._live_typing_problem(self.hotkey_edit.text().strip(), mode)
+            problem = self._live_typing_problem(self.hotkey_edit.combo().strip(), mode)
             # The Integrations page is built after this ran for the first time.
             if problem is None and getattr(self, "_target_rows", None):
                 target = modifier_hold_target({
@@ -8272,7 +8274,7 @@ class SettingsWindow(QDialog):
         the unsaved-changes guard (compared against the snapshot taken at
         construction / after the last apply)."""
         return {
-            "hotkey": self.hotkey_edit.text().strip(),
+            "hotkey": self.hotkey_edit.combo().strip(),
             "hotkey_mode": "hold" if self.rb_hold.isChecked() else "toggle",
             "language": self._selected_language(),
             "model": self._selected_model(),
@@ -8324,7 +8326,7 @@ class SettingsWindow(QDialog):
             "max_seconds": int(self.max_seconds_spin.value()),
             "auto_stop_silence": int(self.auto_stop_spin.value()),
             "system_audio": {
-                "hotkey": self.sys_hotkey_edit.text().strip(),
+                "hotkey": self.sys_hotkey_edit.combo().strip(),
                 "hotkey_mode": "hold" if self.rb_sys_hold.isChecked() else "toggle",
                 **self._system_device_values(),
                 "max_seconds": int(self.sys_max_seconds_spin.value()),
@@ -8383,8 +8385,8 @@ class SettingsWindow(QDialog):
             QMessageBox.critical(
                 self,
                 APP_NAME,
-                f"Invalid hotkey: {hotkey}\n\nUse the pynput format, e.g. <ctrl>+<alt>+<space> — "
-                "or click “Change…” and press the keys.",
+                f"Invalid hotkey: {self.hotkey_edit.text().strip()}\n\n"
+                "Type it like “Ctrl + Alt + Space”, or click “Change…” and press the keys.",
             )
             self.hotkey_edit.setFocus()
             return False
@@ -8425,8 +8427,8 @@ class SettingsWindow(QDialog):
             QMessageBox.critical(
                 self,
                 APP_NAME,
-                f"Invalid system audio hotkey: {sys_hotkey}\n\nUse the pynput format, "
-                "e.g. <ctrl>+<alt>+<shift>+<space> — or click “Change…” and press the "
+                f"Invalid system audio hotkey: {self.sys_hotkey_edit.text().strip()}\n\n"
+                "Type it like “Ctrl + Alt + Shift + Space”, or click “Change…” and press the "
                 "keys. Leave the field empty to switch system audio off.",
             )
             self.sys_hotkey_edit.setFocus()
@@ -8440,9 +8442,10 @@ class SettingsWindow(QDialog):
             QMessageBox.critical(
                 self,
                 APP_NAME,
-                f"The system audio hotkey ({sys_hotkey}) is the same combination as the "
-                f"microphone hotkey ({hotkey}).\n\nGive it a different one — one chord "
-                "cannot start two recordings, so the second one would never run.",
+                f"The system audio hotkey ({readable_keys(sys_hotkey)}) is the same "
+                f"combination as the microphone hotkey ({readable_keys(hotkey)}).\n\n"
+                "Give it a different one — one chord cannot start two recordings, so the "
+                "second one would never run.",
             )
             self.sys_hotkey_edit.setFocus()
             return False
@@ -8517,7 +8520,7 @@ class SettingsWindow(QDialog):
                     self,
                     APP_NAME,
                     f"“{target['name']}” is enabled but its mute keybind "
-                    f"“{target['hotkey']}” is not a valid combination.\n\n"
+                    f"“{row.hotkey_edit.text().strip()}” is not a valid combination.\n\n"
                     "Click “Change…” to set it, or turn that app off.",
                 )
                 row.hotkey_edit.setFocus()
@@ -8538,7 +8541,7 @@ class SettingsWindow(QDialog):
                     self,
                     APP_NAME,
                     f"“{target['name']}” uses the same keybind as the {source_name} "
-                    f"hotkey ({combo}).\n\nGive the app a different combination — "
+                    f"hotkey ({readable_keys(combo)}).\n\nGive the app a different combination — "
                     "otherwise muting it would also start/stop your recording.",
                 )
                 row.hotkey_edit.setFocus()
@@ -8552,10 +8555,10 @@ class SettingsWindow(QDialog):
                 QMessageBox.critical(
                     self,
                     APP_NAME,
-                    f"The keybind of “{target['name']}” ({target['hotkey']}) contains the "
-                    f"{fired[0]} hotkey ({fired[1]}).\n\nGive the app a different "
-                    "combination, or change the hotkey — otherwise muting the app would "
-                    "also start/stop your recording.",
+                    f"The keybind of “{target['name']}” ({readable_keys(target['hotkey'])}) "
+                    f"contains the {fired[0]} hotkey ({readable_keys(fired[1])}).\n\n"
+                    "Give the app a different combination, or change the hotkey — otherwise "
+                    "muting the app would also start/stop your recording.",
                 )
                 row.hotkey_edit.setFocus()
                 return False

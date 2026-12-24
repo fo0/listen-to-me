@@ -9,13 +9,13 @@ vendor approval is required, so it works with anything that exposes such a
 keybind. The **Add app** menu comes with the common ones ready-made, each with
 that app's documented mute keybind already filled in:
 
-| Preset              | Keybind                      | Works from another window?                                                                                     |
-| ------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| **Discord**         | `Ctrl+Shift+M` (Toggle Mute) | ✅ Yes, nothing to set up                                                                                      |
-| **Zoom**            | `Alt+A`                      | Only after ticking _Settings → Keyboard Shortcuts → Enable Global Shortcut_                                    |
-| **Slack**           | `Ctrl+Shift+Space` (huddle)  | Only after enabling _Preferences → Audio & video → allow keyboard shortcut to mute_                            |
-| **Microsoft Teams** | `Ctrl+Shift+M`               | ❌ Teams reacts only while focused — no global keybind exists. On Windows 11 try `Win+Alt+K` (`<cmd>+<alt>+k`) |
-| **OBS Studio**      | —                            | OBS ships no default; set one under _Settings → Hotkeys_ at your Mic/Aux source, then copy it here             |
+| Preset              | Keybind                      | Works from another window?                                                                         |
+| ------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------- |
+| **Discord**         | `Ctrl+Shift+M` (Toggle Mute) | ✅ Yes, nothing to set up                                                                          |
+| **Zoom**            | `Alt+A`                      | Only after ticking _Settings → Keyboard Shortcuts → Enable Global Shortcut_                        |
+| **Slack**           | `Ctrl+Shift+Space` (huddle)  | Only after enabling _Preferences → Audio & video → allow keyboard shortcut to mute_                |
+| **Microsoft Teams** | `Ctrl+Shift+M`               | ❌ Teams reacts only while focused — no global keybind exists. On Windows 11 try `Win+Alt+K`       |
+| **OBS Studio**      | —                            | OBS ships no default; set one under _Settings → Hotkeys_ at your Mic/Aux source, then copy it here |
 
 Every preset ships **disabled** and repeats its caveat in the app, right under
 the row — because a keybind an app only honours while it has focus would do
@@ -27,7 +27,8 @@ To set an app up manually, the same combination has to exist in both places:
    a Keybind** and choose either **Push to Mute** or **Toggle Mute**, then press
    your combination (e.g. `F9`).
 2. In Listen To Me, open **Settings → Integrations**, enable the app, set the
-   **same** combination (use the _Change…_ picker) and pick the matching **mode**:
+   **same** combination (type it like `Ctrl + Shift + M` or use the _Change…_
+   picker) and pick the matching **mode**:
    - **Push-to-mute (hold)** — the key is held down for the whole recording.
      Stateless and self-correcting, so it can never leave you stuck muted.
      Recommended, and the natural match for Discord's _Push to Mute_.

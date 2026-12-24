@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from .choices import mute_preset_note
+from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .qtutil import elastic_combo, guard_wheel
 
@@ -98,15 +99,16 @@ class MuteTargetRow(QGroupBox):
         key_row = QWidget()
         kh = QHBoxLayout(key_row)
         kh.setContentsMargins(0, 0, 0, 0)
-        self.hotkey_edit = QLineEdit(str(data.get("hotkey", "")))
+        self.hotkey_edit = HotkeyEdit(data.get("hotkey", ""))
         self.hotkey_edit.setClearButtonEnabled(True)
-        self.hotkey_edit.setPlaceholderText("e.g. <ctrl>+<shift>+m")
+        self.hotkey_edit.setPlaceholderText("e.g. Ctrl + Shift + M")
         # The form row's label buddies the containing widget, not this field —
         # it is named per app in _sync_accessible_names, like every other
         # control this row repeats.
         self.hotkey_edit.setToolTip(
             "The exact combination this app has bound to mute / push-to-mute. "
-            "Set the SAME combination in the app's own keybind settings."
+            "Set the SAME combination in the app's own keybind settings. "
+            "Type it like “Ctrl + Shift + M”, or click “Change…” and press the keys."
         )
         kh.addWidget(self.hotkey_edit, 1)
         self.change_button = QPushButton("Change…")
@@ -198,7 +200,7 @@ class MuteTargetRow(QGroupBox):
         refused — which is also why the reason rides on the field itself, the
         same contract the two recording hotkeys follow.
         """
-        keys = self.hotkey_edit.text().strip()
+        keys = self.hotkey_edit.combo().strip()
         reason = ""
         if keys and self.chk_enabled.isChecked():
             try:
@@ -211,8 +213,8 @@ class MuteTargetRow(QGroupBox):
                 valid = True
             if not valid:
                 reason = (
-                    f"“{keys}” is not a valid combination — click “Change…” "
-                    "and press the keys."
+                    f"“{self.hotkey_edit.text().strip()}” is not a valid combination — "
+                    "click “Change…” and press the keys."
                 )
         self._hotkey_error.setText(reason)
         self.hotkey_edit.setAccessibleDescription(reason)
@@ -221,12 +223,12 @@ class MuteTargetRow(QGroupBox):
     def _change_hotkey(self) -> None:
         combo = self._capture_hotkey()
         if combo:
-            self.hotkey_edit.setText(combo)
+            self.hotkey_edit.set_combo(combo)
 
     def values(self) -> dict:
         return {
             "name": self.name_edit.text().strip() or "App",
             "enabled": self.chk_enabled.isChecked(),
             "mode": self.mode_combo.currentData() or "hold",
-            "hotkey": self.hotkey_edit.text().strip(),
+            "hotkey": self.hotkey_edit.combo().strip(),
         }
