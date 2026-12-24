@@ -329,6 +329,25 @@ def source_label(source) -> str:
 # ------------------------------------------------------- value -> label
 
 
+def duration_label(seconds) -> str:
+    """A length of time in the units a person reads it in: "45 s", "5 min",
+    "1 min 30 s", "1 h 15 min". Fractions of a second are dropped.
+
+    "" for anything that is no length — a word, null, NaN, infinity, a
+    negative number: the value may come from a hand-edited config.json, and
+    the caller knows its own default."""
+    try:
+        total = int(float(seconds))
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    if total < 0:
+        return ""
+    minutes, secs = divmod(total, 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = [f"{n} {unit}" for n, unit in ((hours, "h"), (minutes, "min"), (secs, "s")) if n]
+    return " ".join(parts) or "0 s"
+
+
 def language_label(code: str) -> str:
     for lang_code, name in LANGUAGES:
         if lang_code == code:

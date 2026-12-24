@@ -23,6 +23,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 from .config import atomic_write_json
@@ -241,6 +242,31 @@ def entry_timestamp(entry: dict) -> str:
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(when)))
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
+
+
+def friendly_time(when, now: float | None = None) -> str:
+    """`when` as a list row shows it: "Today 10:34", "Yesterday 09:49", and
+    `entry_timestamp`'s full stamp for every other day — or "" where that has
+    none (the stored value is untrusted, so this never raises either).
+
+    Calendar days in local time, not 24-hour distances: the day a clock change
+    makes 23 or 25 hours long still has exactly one yesterday. A time ahead of
+    `now` (default: this moment) keeps the full stamp, which cannot mislead.
+
+    For the screen only, and only where the label is renewed when the day
+    changes: exports and copies keep the full stamp."""
+    stamp = entry_timestamp({"time": when})
+    if not stamp:
+        return ""
+    try:
+        now = time.time() if now is None else float(now)
+        if float(when) > now:
+            return stamp
+        days = (date.fromtimestamp(now) - date.fromtimestamp(float(when))).days
+    except (TypeError, ValueError, OverflowError, OSError):
+        return stamp
+    name = {0: "Today", 1: "Yesterday"}.get(days)
+    return f"{name} {stamp[-5:]}" if name else stamp
 
 
 def format_entries(entries: list[dict]) -> str:

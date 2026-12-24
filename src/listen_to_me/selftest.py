@@ -878,6 +878,85 @@ def _history_refuses_to_overwrite_an_unreadable_file():
         assert [e["text"] for e in store.entries()] == ["kept"]
 
 
+def _friendly_time_names_the_day():
+    """"Today" and "Yesterday" are calendar days in local time — over midnight
+    and over both clock changes — and anything unreadable is no exception."""
+    import time
+
+    from listen_to_me.history import entry_timestamp, friendly_time
+
+    def at(*when) -> float:
+        return time.mktime((*when, 0, 0, 0, -1))
+
+    def check_days() -> None:
+        now = at(2026, 5, 13, 0, 1)
+        assert friendly_time(at(2026, 5, 13, 0, 0), now) == "Today 00:00"
+        assert friendly_time(at(2026, 5, 12, 23, 59), now) == "Yesterday 23:59"
+        assert friendly_time(at(2026, 5, 12, 0, 0), now) == "Yesterday 00:00"
+        assert friendly_time(at(2026, 5, 11, 23, 59), now) == "2026-05-11 23:59"
+        # The same clock time a year ago is not today, nor is the turn of one.
+        assert friendly_time(at(2025, 5, 13, 0, 0), now) == "2025-05-13 00:00"
+        assert friendly_time(at(2025, 12, 31, 9, 49), at(2026, 1, 1, 8, 0)) == "Yesterday 09:49"
+        # Ahead of now: the full stamp, whichever day it is.
+        assert friendly_time(at(2026, 5, 13, 10, 34), now) == "2026-05-13 10:34"
+        assert friendly_time(at(2026, 5, 14, 10, 34), now) == "2026-05-14 10:34"
+
+    check_days()
+    # Without `now` it is this moment.
+    assert friendly_time(time.time() - 1).split()[0] in ("Today", "Yesterday")
+    if hasattr(time, "tzset"):  # not on Windows, whose zone is the system's
+        zone = os.environ.get("TZ")
+        # Central European rules spelled out, so no zone database is needed.
+        os.environ["TZ"] = "CET-1CEST,M3.5.0,M10.5.0/3"
+        time.tzset()
+        try:
+            check_days()
+            # 2026-03-29 has 23 hours: the evening before last is less than 24
+            # hours before the end of the day after it, and still not "Today".
+            evening = at(2026, 3, 28, 23, 30)
+            assert at(2026, 3, 29, 23, 15) - evening < 23 * 3600
+            assert friendly_time(evening, at(2026, 3, 29, 23, 15)) == "Yesterday 23:30"
+            assert friendly_time(evening, at(2026, 3, 30, 0, 15)) == "2026-03-28 23:30"
+            # 2026-10-25 has 25: over 24 hours apart, and the same day.
+            early = at(2026, 10, 25, 0, 10)
+            assert at(2026, 10, 25, 23, 50) - early > 24 * 3600
+            assert friendly_time(early, at(2026, 10, 25, 23, 50)) == "Today 00:10"
+            # …and over 48 hours apart, and yesterday.
+            early = at(2026, 10, 24, 0, 10)
+            assert at(2026, 10, 25, 23, 50) - early > 48 * 3600
+            assert friendly_time(early, at(2026, 10, 25, 23, 50)) == "Yesterday 00:10"
+        finally:
+            if zone is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = zone
+            time.tzset()
+
+    # history.json is untrusted: no stamp, no exception — as entry_timestamp.
+    for broken in ("not a number", 10**30, 10**400, 1e300, float("nan"), float("inf"),
+                   None, "", 0, [], [1], {"a": 1}, b"x"):
+        assert friendly_time(broken) == entry_timestamp({"time": broken}) == "", broken
+    stored = at(2026, 5, 12, 9, 49)
+    assert friendly_time(str(stored), stored + 60) == "Today 09:49"  # a number in quotes
+    for bad_now in ("soon", float("nan"), float("inf"), 1e300):
+        assert friendly_time(stored, bad_now) == "2026-05-12 09:49", bad_now
+
+
+def _duration_label_reads_naturally():
+    """A length in the units a person reads, "" for what is none: a hand-edited
+    config.json reaches it from the Home page while the window is built."""
+    from listen_to_me.choices import duration_label
+
+    for seconds, label in (
+        (0, "0 s"), (1, "1 s"), (45, "45 s"), (59.9, "59 s"), (60, "1 min"), (90, "1 min 30 s"),
+        (300, "5 min"), (3600, "1 h"), (4500, "1 h 15 min"), (3601, "1 h 1 s"),
+        (3661, "1 h 1 min 1 s"), ("300", "5 min"), ("90.5", "1 min 30 s"),
+    ):
+        assert duration_label(seconds) == label, (seconds, duration_label(seconds))
+    for bad in (None, "", "many", [], {}, -5, float("nan"), float("inf"), 1e999, 10**400):
+        assert duration_label(bad) == "", bad
+
+
 def _history_export_format():
     """What Settings → History → "Export…" writes: one block per transcript,
     the local timestamp above the text, blocks separated by a blank line. A
@@ -26906,7 +26985,7 @@ def _home_stat_cards_are_buttons():
             box.addWidget(label)
         box.addStretch(1)
 
-    title, value, detail = "Microphone", "System default", "max. 300 s per recording"
+    title, value, detail = "Microphone", "System default", "up to 5 min per recording"
     host = QWidget()
     row = QHBoxLayout(host)
     row.setSpacing(10)
@@ -26973,6 +27052,218 @@ def _home_stat_cards_are_buttons():
     assert not alive, f"{alive} of {len(cards)} destroyed cards are still referenced"
     assert opened == [index for index in range(24) if index % 2], opened
     return ring_note
+
+
+def _home_leads_to_the_option():
+    """Each Home card and quick action lands on the field it names — page open,
+    field on screen and focused — instead of on top of a page to search. Every
+    first visit counts: a page never shown has no layout to scroll by yet."""
+    from PySide6.QtWidgets import QPushButton, QScrollArea
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    for backend, model_field in (
+        ("faster-whisper", "model_combo"),
+        ("openvino", "model_combo"),
+        ("parakeet", "pk_model_combo"),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = _StubApp(Path(tmp))
+            stub.cfg.data["backend"] = backend
+            window = SettingsWindow(stub)
+            window._status_probed = True  # no hardware probe on opening Engine
+            window._updates_auto_checked = True  # …and no update check on Updates
+            try:
+                home = window.home
+                for longest, label in ((90, "1 min 30 s"), (float("inf"), "5 min"), (300, "5 min")):
+                    stub.cfg.data["max_seconds"] = longest  # no length at all: the default
+                    home.refresh()
+                    assert home.card_mic.detail.text() == f"up to {label} per recording", longest
+                window.show()
+                app.processEvents()
+                quick = {b.text(): b for b in home.findChildren(QPushButton) if b.property("quick")}
+                for control, page, field in (
+                    (home.card_language, "Engine", "language_combo"),
+                    (home.card_model, "Engine", model_field),
+                    (quick["Engine"], "Engine", "backend_combo"),
+                    (quick["Mic"], "Audio", "mic_test_button"),
+                    (home.card_mic, "Audio", "input_combo"),
+                    (quick["Hotkey"], "General", "hotkey_edit"),
+                ):
+                    window._show_page("Home")
+                    app.processEvents()
+                    control.click()
+                    app.processEvents()
+                    assert window.stack.currentIndex() == window._page_index[page], field
+                    widget = getattr(window, field)
+                    # Parakeet greys the language out: shown, with the reason
+                    # below it, but a disabled field takes no focus.
+                    focused = window.focusWidget() is widget
+                    assert focused or not widget.isEnabled(), f"{field} is not focused"
+                    view = window.stack.currentWidget().findChild(QScrollArea).viewport()
+                    rect = widget.rect().translated(widget.mapTo(view, widget.rect().topLeft()))
+                    assert widget.isVisible() and view.rect().contains(rect), (field, rect)
+                assert not window.mic_test._running, "the shortcut started the test"
+                for control, page in (
+                    (quick["Updates"], "Updates"),
+                    (quick["Help"], "Help"),
+                    (home._open_history_button, "History"),
+                ):
+                    window._show_page("Home")
+                    control.click()
+                    assert window.stack.currentIndex() == window._page_index[page], page
+                # A window without the field still opens the page.
+                window._show_page("Home")
+                window.language_combo, field = None, window.language_combo
+                home.card_language.click()
+                window.language_combo = field
+                assert window.stack.currentIndex() == window._engine_index
+            finally:
+                window.hide()
+                _delete_now(app, window)
+
+
+def _home_stamps_follow_the_day():
+    """"Today" on Home is not still there the next morning: the window stays
+    open over midnight, over a suspend, or behind another one."""
+    import time
+
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    real_time = time.time
+    offset = 0.0
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        # Noon, so neither the run's own time of day nor a clock change
+        # between the days moves an entry over midnight.
+        day = time.localtime()
+        noon = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 12, 0, 0, 0, 0, -1))
+        offset = noon - real_time()
+        time.time = lambda: real_time() + offset
+        window = None
+        try:
+            stub.history.add("Said today.", timestamp=noon - 60)
+            window = SettingsWindow(stub)
+            home = window.home
+            timer = home._midnight_timer
+            assert not timer.isActive(), "the clock runs for a window nobody sees"
+            window.show()
+            app.processEvents()
+
+            def stamp() -> str:
+                (label,) = (
+                    label for label in home._recent_frame.findChildren(QLabel)
+                    if label.toolTip() == full
+                )
+                return label.text()
+
+            # The full stamp stays reachable, and names the Copy button.
+            full = time.strftime("%Y-%m-%d %H:%M", time.localtime(noon - 60))
+            assert stamp() == "Today 11:59", stamp()
+            names = [b.accessibleName() for b in home._recent_frame.findChildren(QPushButton)]
+            assert f"Copy the transcript from {full}" in names, names
+
+            # On screen: one shot, shortly after the coming midnight.
+            midnight = time.mktime((day.tm_year, day.tm_mon, day.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+            assert timer.isActive() and timer.isSingleShot()
+            due = time.time() + timer.remainingTime() / 1000
+            assert midnight - 1 < due < midnight + 5, due - midnight
+            (label,) = (w for w in home._recent_frame.findChildren(QLabel) if w.toolTip() == full)
+            offset += 86400
+            timer.timeout.emit()
+            assert stamp() == "Yesterday 11:59", stamp()
+            assert label.text() == "Yesterday 11:59", "the row was rebuilt under its user"
+            assert timer.isActive(), "only the first midnight is caught"
+
+            # A suspend stops that timer's clock: activating the window asks.
+            offset += 86400
+            app.sendEvent(window, QEvent(QEvent.Type.WindowActivate))
+            assert stamp() == full, stamp()
+
+            # Hidden: nothing runs, and coming back asks again.
+            offset -= 86400
+            window.hide()
+            assert not timer.isActive()
+            window.show()
+            assert stamp() == "Yesterday 11:59", stamp()
+        finally:
+            time.time = real_time
+            if window is not None:
+                window.hide()
+                _delete_now(app, window)
+
+
+def _home_fits_its_transcripts():
+    """Five two-line transcripts and nothing else to report: the Home page
+    shows them at the window's default size without a scroll bar, each heading
+    closer to what it names than to what is above it."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QLabel, QScrollArea
+
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        for number in range(6):
+            stub.history.add(f"Entry {number}")
+        window = SettingsWindow(stub)
+        window._screen_clamped = True  # the default size, whatever this screen offers
+        try:
+            window.show()
+            app.processEvents()
+            home = window.home
+
+            def rows() -> list:
+                labels = home._recent_frame.findChildren(QLabel)
+                return [label for label in labels if label.text().startswith("Entry")]
+
+            assert [label.text() for label in rows()] == [f"Entry {n}" for n in (5, 4, 3, 2, 1)]
+            # Half a line more than one, measured: the font differs by machine.
+            probe = rows()[0]
+            text = "Entry"
+            while probe.fontMetrics().horizontalAdvance(text) < 1.5 * probe.width():
+                text += " word"
+            for _ in range(5):
+                stub.history.add(text)
+            home._refresh_recent()
+            app.processEvents()
+            line = probe.fontMetrics().lineSpacing()
+            assert all(2 * line <= label.height() < 3 * line for label in rows()), (
+                [label.height() for label in rows()]
+            )
+            scroll = home.findChild(QScrollArea)
+            # Windows' own font leaves no more than a pixel or two to spare.
+            spare = line if sys.platform == "win32" else 0
+            assert scroll.verticalScrollBar().maximum() <= spare, scroll.verticalScrollBar().maximum()
+
+            inner = scroll.widget()
+
+            def top(widget) -> int:
+                return widget.mapTo(inner, QPoint(0, 0)).y()
+
+            headings = [w for w in inner.findChildren(QLabel) if w.property("role") == "section"]
+            quick = home._glyph_buttons[0][0]
+            gaps = []
+            for heading, above, below in zip(
+                headings, (home._hero, quick), (home.card_model, home._recent_frame), strict=True
+            ):
+                text_top = top(heading) + (heading.height() - heading.fontMetrics().height()) // 2
+                text_end = text_top + heading.fontMetrics().height()
+                before, after = text_top - top(above) - above.height(), top(below) - text_end
+                assert before >= 1.5 * after, (heading.text(), before, after)
+                gaps.append((before, after))
+            assert gaps[0] == gaps[1], gaps
+        finally:
+            window.hide()
+            _delete_now(app, window)
 
 
 def _hero_and_icon_contrast():
@@ -28565,6 +28856,8 @@ _LIGHT_CHECKS = [
     ("history refuses to overwrite an unreadable file",
      _history_refuses_to_overwrite_an_unreadable_file),
     ("history export format", _history_export_format),
+    ("friendly time names the day", _friendly_time_names_the_day),
+    ("duration label reads naturally", _duration_label_reads_naturally),
     ("history export opens in a real folder", _history_export_start_path),
     ("history clear names what it deletes", _history_clear_prompt),
     ("history inserts a retried take where it was recorded",
@@ -28828,6 +29121,9 @@ _LIGHT_CHECKS = [
      _elastic_hint_in_a_form_is_as_tall_as_its_text),
     ("selectable hint in a form comes to rest", _selectable_hint_in_a_form_comes_to_rest),
     ("home stat cards are buttons to a screen reader", _home_stat_cards_are_buttons),
+    ("home leads to the option", _home_leads_to_the_option),
+    ("home stamps follow the day", _home_stamps_follow_the_day),
+    ("home fits its transcripts", _home_fits_its_transcripts),
     ("hero and light/dark icon contrast", _hero_and_icon_contrast),
     ("bundled changelog parser", _bundled_changelog_parser),
     ("info button and hotkey capture dialog", _info_button_and_hotkey_dialog),

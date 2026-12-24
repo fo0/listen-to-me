@@ -315,11 +315,12 @@ Everything Listen To Me does, in detail. The short version is in the
 - **Home hub** — the main window opens on a **Home page**: the live recording
   state with a big **Start/Stop** button (red while recording), your hotkey
   shown as key caps, at-a-glance cards for the active engine/model, language
-  and microphone, quick actions into the right settings page, and your most
-  recent transcripts with one-click copy. While you dictate the headline
-  **counts the take up** ("Recording 1:12 — speak now"), the same clock the
-  tray and the floating icon carry, right above the card naming the maximum
-  recording length. Once a **system audio** hotkey is set, a second row of key
+  and microphone, quick actions, and your five most recent transcripts
+  ("Today 10:34", the full date on hover) with one-click copy. A card or quick
+  action that names an option opens its page right at that field. While you
+  dictate the headline **counts the take up** ("Recording 1:12 — speak now"),
+  the same clock the tray and the floating icon carry, right above the card
+  naming the maximum recording length. Once a **system audio** hotkey is set, a second row of key
   caps appears and both rows are captioned with the source they start, so the
   two combinations are never confused for one another.
 - **Settings window** — language, model, hotkey (with a press-the-keys
