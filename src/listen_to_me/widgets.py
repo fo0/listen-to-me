@@ -49,6 +49,10 @@ class InfoButton(QToolButton):
     """Compact keyboard-accessible `(i)` button that shows a tooltip on click,
     Space, Enter or hover."""
 
+    # Whole button, focus ring included, and the only place that says so: the
+    # height of a check box row, so the button makes no row taller.
+    SIZE = 24
+
     def __init__(
         self,
         tooltip: str,
@@ -58,7 +62,7 @@ class InfoButton(QToolButton):
     ):
         super().__init__(parent)
         self.setProperty("role", "info")
-        self.setFixedSize(20, 20)
+        self.setFixedSize(self.SIZE, self.SIZE)
         self.setIconSize(QSize(16, 16))
         self.setAutoRaise(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -72,6 +76,25 @@ class InfoButton(QToolButton):
     def recolor(self) -> None:
         """Refresh the `(i)` icon colour for the active light/dark theme."""
         self.setIcon(glyphs.glyph_icon("info", theme.tokens()["muted"], size=16))
+
+    def follow_text(self, row: QHBoxLayout, label: QLabel) -> None:
+        """Add the wrapping `label` and this button behind it to `row`: on one
+        line while the text fits, else wrapped at the full width, with the
+        button level with the first line.
+
+        A wrapping QLabel's size hint aims at a fixed aspect ratio, so a layout
+        that honours it wraps the text at about half the card. The label takes
+        all the width there is instead, capped at the length of its text so
+        that the button stays right behind it."""
+        label.setWordWrap(False)
+        natural = label.sizeHint().width()
+        label.setWordWrap(True)
+        label.setMaximumWidth(max(natural, label.minimumWidth()))
+        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        label.setContentsMargins(0, max(0, (self.SIZE - label.fontMetrics().height()) // 2), 0, 0)
+        row.addWidget(label, 1)
+        row.addWidget(self, 0, Qt.AlignmentFlag.AlignTop)
+        row.addStretch(0)
 
     def _show_tooltip(self) -> None:
         text = self.toolTip()
@@ -113,7 +136,9 @@ def make_label_with_info(
             tooltip,
             accessible_name=f"About {text.rstrip(':')}",
             parent=container,
-        )
+        ),
+        0,
+        Qt.AlignmentFlag.AlignVCenter,
     )
     return container
 

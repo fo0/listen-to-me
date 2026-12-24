@@ -119,12 +119,7 @@ def hint_with_info(
     hl.setSpacing(6)
     label = hint_label(text)
     elastic_label(label)
-    hl.addWidget(label, 1)
-    hl.addWidget(
-        InfoButton(tooltip, accessible_name=accessible_name, parent=row),
-        0,
-        Qt.AlignmentFlag.AlignTop,
-    )
+    InfoButton(tooltip, accessible_name=accessible_name, parent=row).follow_text(hl, label)
     return row
 
 

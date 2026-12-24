@@ -9601,6 +9601,23 @@ def _theme_accent_text_contrast():
         assert ratio >= 4.5, f"hero record button on {surface}: {ratio:.2f}:1"
 
 
+def _theme_control_outline_contrast():
+    """The outline of an empty check box or radio button is all there is of it
+    while nothing is ticked: 3:1 on every surface one can sit on, the selected
+    menu row included. The marks and labels painted on tinted menu rows are held
+    to their own minimum here as well."""
+    from listen_to_me.theme import _DARK, _LIGHT
+
+    for name, palette in (("light", _LIGHT), ("dark", _DARK)):
+        for surface in ("window", "base", "alt", "accent_soft"):
+            ratio = _contrast(palette["control"], palette[surface])
+            assert ratio >= 3.0, f"{name} control outline on {surface}: {ratio:.2f}:1"
+        ratio = _contrast(palette["muted"], palette["base"])
+        assert ratio >= 4.5, f"{name} disabled menu entry: {ratio:.2f}:1"
+        ratio = _contrast(palette["text"], palette["accent_soft"])
+        assert ratio >= 4.5, f"{name} selected menu entry: {ratio:.2f}:1"
+
+
 def _theme_assets_stay_out_of_shared_temp():
     """The generated chevron SVGs are loaded back through a QSS ``url()``, so
     the directory holding them must belong to this user.
@@ -16077,6 +16094,7 @@ def _theme_focus_visible():
         QLineEdit,
         QListWidget,
         QRadioButton,
+        QSlider,
         QVBoxLayout,
         QWidget,
     )
@@ -16117,6 +16135,7 @@ def _theme_focus_visible():
     _focus_changes(QCheckBox("Beep on start/stop"), "QCheckBox")
     _focus_changes(QRadioButton("Toggle"), "QRadioButton")
     _focus_changes(QLineEdit("text"), "QLineEdit")
+    _focus_changes(QSlider(Qt.Orientation.Horizontal), "QSlider")
     # The settings sidebar sets `outline: 0`, which drops the native focus
     # rect, and styles its selected row the same with or without focus — so
     # Tab into it changed not a pixel until the focused row got a ring.
@@ -16194,11 +16213,12 @@ def _theme_disabled_visible():
     # focus ring switches them to stylesheet rendering, where the palette's
     # Disabled group stops applying. General greys out "restore the previous
     # clipboard" while clipboard_copy = "always" overrules it — an option that
-    # no longer applies has to look that way. Only the label can dim (a check
-    # box paints no surface), so this one checks the render alone.
-    from PySide6.QtWidgets import QCheckBox
+    # no longer applies has to look that way. Neither it nor the slider paints
+    # a surface where `_surface` samples, so these check the render alone.
+    from PySide6.QtWidgets import QCheckBox, QSlider
 
     _disabled_changes(QCheckBox("Restore previous clipboard content"), "QCheckBox", surface=False)
+    _disabled_changes(QSlider(Qt.Orientation.Horizontal), "QSlider", surface=False)
 
     # The renders above only exercise whatever scheme the test host runs in (CI
     # is light), so a dark-palette edit could bring the bug back for half the
@@ -16213,6 +16233,230 @@ def _theme_disabled_visible():
         for live in ("text", "danger"):
             ratio = _contrast(palette["disabled"], palette[live])
             assert ratio >= 1.5, f"{name} disabled label vs {live}: {ratio:.2f}:1"
+
+
+def _themed_qapp():
+    """The QApplication with the theme on it, applied only when no check before
+    did: each call restyles every widget earlier checks left alive, which takes
+    seconds in a full run."""
+    app = _ensure_qapp()
+    if not app.styleSheet():
+        from listen_to_me.theme import apply_theme
+
+        apply_theme(app)
+    return app
+
+
+def _scheme_sheets():
+    """(name, palette, style sheet) per colour scheme, to set on the widget
+    under test — not on the application, for the reason above."""
+    from listen_to_me import theme
+
+    return [
+        (name, palette, theme._qss(palette))
+        for name, palette in (("light", theme._LIGHT), ("dark", theme._DARK))
+    ]
+
+
+def _check_marks_are_painted():
+    """Check boxes and radio buttons show their outline, fill and mark in both
+    schemes — read off the render, because a style rule that names a missing
+    image still parses. Without SVG support, or with an asset that cannot be
+    written, Qt's own indicator has to come back whole: a styled box whose tick
+    is missing would show a ticked option as unticked."""
+    import re
+
+    from PySide6.QtWidgets import QCheckBox, QRadioButton, QWidget
+
+    from listen_to_me import theme
+
+    app = _themed_qapp()
+    assert theme._svg_supported(), "Qt's SVG plugin is missing — nothing to render"
+
+    def _image(kind, *, checked: bool, enabled: bool = True, sheet: str):
+        host = QWidget()
+        host.setStyleSheet(sheet)
+        # Parented, no text: only the indicator is painted, on a known spot.
+        box = kind(host)
+        box.setChecked(checked)
+        box.setEnabled(enabled)
+        box.resize(box.sizeHint())
+        app.processEvents()
+        image = box.grab().toImage()
+        _delete_now(app, host)
+        return image
+
+    def _colors(image) -> set[str]:
+        return {
+            image.pixelColor(x, y).name()
+            for x in range(image.width())
+            for y in range(image.height())
+        }
+
+    for name, palette, sheet in _scheme_sheets():
+        for kind in (QCheckBox, QRadioButton):
+            what = f"{name} {kind.__name__}"
+            empty = _image(kind, checked=False, sheet=sheet)
+            ticked = _image(kind, checked=True, sheet=sheet)
+            # Qt offers no indicator rect once the sheet draws it: 18 px wide,
+            # centred in the row, behind the control's 1 px transparent border.
+            middle, x = empty.height() // 2, 1
+            # Measured, not compared with the token: a round outline is
+            # antialiased and comes out a little weaker than its colour.
+            for edge in (x, x + 17):
+                ratio = _contrast(empty.pixelColor(edge, middle).name(), palette["base"])
+                assert ratio >= 3.0, f"{what}: outline at {edge} px is {ratio:.2f}:1"
+            assert empty.pixelColor(x + 9, middle).name() == palette["base"], f"{what}: no field"
+            colors = _colors(ticked)
+            assert theme.ACCENT_FILL in colors, f"{what}: ticked, but no accent fill"
+            assert palette["on_accent"] in colors, f"{what}: ticked, but no mark"
+            assert palette["control"] not in colors, f"{what}: ticked, but outlined as empty"
+            dead = _image(kind, checked=True, enabled=False, sheet=sheet)
+            assert theme.ACCENT_FILL not in _colors(dead), f"{what}: disabled, but looks live"
+            assert palette["disabled"] in _colors(dead), f"{what}: disabled without an outline"
+            assert dead != _image(kind, checked=False, enabled=False, sheet=sheet), (
+                f"{what}: a disabled tick cannot be told from no tick"
+            )
+
+    # Read off the sheet, unlike the rest: Qt draws its own indicator, tick
+    # included, for as long as no rule gives it a background, border or image,
+    # and rendering that needs the application's own sheet out of the way.
+    for attribute, stub in (
+        ("_svg_supported", lambda: False),
+        ("_mark_asset", lambda shape, _color: None if shape == "check" else "/x.svg"),
+    ):
+        real = getattr(theme, attribute)
+        setattr(theme, attribute, stub)
+        try:
+            for name, _palette, sheet in _scheme_sheets():
+                assert "image:" not in sheet, f"{name} without {attribute}: points at an asset"
+                for rule in re.findall(r"::indicator[^{]*\{([^}]*)\}", sheet):
+                    assert not re.search("background|border", rule), (
+                        f"{name} without {attribute}: a styled box with no tick: {rule}"
+                    )
+        finally:
+            setattr(theme, attribute, real)
+
+
+def _menu_entries_show_their_state():
+    """A disabled menu entry is painted in the muted colour, not like a live one
+    (`QWidget { color }` overrules the palette's Disabled group), and a ticked
+    one carries the theme's mark — the round one in an exclusive group."""
+    from PySide6.QtGui import QActionGroup, QColor
+    from PySide6.QtWidgets import QMenu
+
+    from listen_to_me import theme
+
+    app = _themed_qapp()
+
+    def _image(
+        sheet: str, *, enabled: bool = True, checked: bool | None = None, exclusive: bool = False
+    ):
+        menu = QMenu()
+        menu.setStyleSheet(sheet)
+        action = menu.addAction("Hill")
+        action.setEnabled(enabled)
+        if checked is not None:
+            action.setCheckable(True)
+            group = QActionGroup(menu)
+            group.setExclusive(exclusive)
+            group.addAction(action)
+            action.setChecked(checked)
+        menu.resize(menu.sizeHint())
+        image = menu.grab().toImage()
+        _delete_now(app, menu)
+        return image
+
+    def _distance(a, b) -> int:
+        return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
+
+    def _count(image, color: str) -> int:
+        return sum(
+            image.pixelColor(x, y).name() == color
+            for x in range(image.width())
+            for y in range(image.height())
+        )
+
+    for name, palette, sheet in _scheme_sheets():
+        base, text, muted = (QColor(palette[key]) for key in ("base", "text", "muted"))
+
+        def _ink(image, width: int | None = None, base=base):
+            """The pixel furthest from the background, inside the menu's border:
+            the label's colour, or the mark's in the first `width` px."""
+            pixels = (
+                image.pixelColor(x, y)
+                for x in range(3, width or image.width() - 3)
+                for y in range(3, image.height() - 3)
+            )
+            return max(pixels, key=lambda color: _distance(color, base))
+
+        live, dead = _ink(_image(sheet)), _ink(_image(sheet, enabled=False))
+        assert _distance(live, text) < _distance(live, muted), f"{name}: {live.name()}"
+        assert _distance(dead, muted) < _distance(dead, text), f"{name}: {dead.name()}"
+
+        marks = []
+        for exclusive in (False, True):
+            ticked = _image(sheet, checked=True, exclusive=exclusive)
+            empty = _image(sheet, checked=False, exclusive=exclusive)
+            assert _count(ticked, theme.ACCENT_FILL), f"{name}: a ticked entry has no mark"
+            # The box sits 8 px in and is 18 wide; the label starts behind it.
+            ratio = _contrast(_ink(empty, 1 + 8 + 18).name(), palette["base"])
+            assert ratio >= 3.0, f"{name}: the box of an unticked entry is {ratio:.2f}:1"
+            assert not _count(empty, theme.ACCENT_FILL), f"{name}: unticked, but filled"
+            marks.append(ticked)
+        assert marks[0] != marks[1], f"{name}: exclusive entries look like check boxes"
+
+
+def _card_title_stands_above_its_card():
+    """A group box title is a heading over the card: level with its left edge,
+    clear of its top border, and nearer to it than to whatever comes before. A
+    box without a title marked compact reserves nothing for one."""
+    from PySide6.QtWidgets import QFrame, QGroupBox, QLabel, QStyle, QStyleOptionGroupBox
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+    from listen_to_me import theme
+
+    app = _themed_qapp()
+    border = theme.tokens()["border"]
+
+    host = QWidget()
+    outer = QVBoxLayout(host)
+    titled, compact, row = QGroupBox("Recording"), QGroupBox(), QFrame()
+    compact.setProperty("compact", True)
+    row.setProperty("card", "row")
+    for box in (titled, compact, row):
+        QVBoxLayout(box).addWidget(QLabel("Content"))
+        outer.addWidget(box)
+    host.resize(400, 300)
+    host.show()
+    app.processEvents()
+    try:
+        def _top_border(box) -> int:
+            image = box.grab().toImage()
+            x = image.width() // 2
+            for y in range(image.height()):
+                if image.pixelColor(x, y).name() == border:
+                    return y
+            raise AssertionError("no border found")
+
+        option = QStyleOptionGroupBox()
+        titled.initStyleOption(option)
+        title = titled.style().subControlRect(
+            QStyle.ComplexControl.CC_GroupBox, option,
+            QStyle.SubControl.SC_GroupBoxLabel, titled,
+        )
+        card = _top_border(titled)
+        below = card - title.bottom() - 1
+        assert below >= 4, f"the title is {below} px above its card"
+        assert abs(title.left()) <= 3, f"the title starts {title.left()} px off the card's edge"
+        # The page layout puts 12 px between two cards on top of this.
+        assert title.top() + 12 > 1.5 * below, (title.top(), below)
+        label = titled.findChild(QLabel)
+        assert not label.font().bold() and label.font().weight() < 600, "the content is bold too"
+        assert _top_border(compact) == 0, "a compact box keeps space for a title"
+        assert _top_border(row) == 0, "a row card has no border at its edge"
+    finally:
+        _delete_now(app, host)
 
 
 def _voice_mic_widget():
@@ -27922,6 +28166,136 @@ class _RefusingHotkeys:
     validate = staticmethod(lambda _combo: False)
 
 
+def _info_button_sits_on_its_text_line():
+    """The (i) button is as large as it says, and its centre — like the BETA
+    badge's — is on the centre line of the text beside it wherever a helper
+    places it. A hint it belongs to takes one line when that fits and otherwise
+    the full width, with the button still in view."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QCheckBox, QLabel, QSlider, QVBoxLayout, QWidget
+
+    from listen_to_me import widgets
+    from listen_to_me.onboarding_engine import hint_with_info
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _themed_qapp()
+    size = widgets.InfoButton.SIZE
+    text = "Only drops listed phrases when the recording itself was silent or too quiet."
+
+    def _host(row, width: int):
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(row)
+        layout.addStretch(1)
+        host.resize(width, 200)
+        host.show()
+        app.processEvents()
+        return host
+
+    def _centre(row, widget) -> float:
+        return widget.mapTo(row, QPoint(0, 0)).y() + widget.height() / 2
+
+    def _button(row):
+        button = row.findChild(widgets.InfoButton)
+        assert (button.width(), button.height()) == (size, size), button.size()
+        assert button.grab().toImage().width() == size * button.devicePixelRatio()
+        return button
+
+    beside = {
+        "badge": SettingsWindow._with_beta_badge(QCheckBox("Option"), "Tip"),
+        "info": SettingsWindow._with_info(QCheckBox("Option"), "Tip"),
+        "label": widgets.make_label_with_info("Label:", "Tip"),
+    }
+    for name, row in beside.items():
+        host = _host(row, 600)
+        try:
+            control = row.findChild(QCheckBox) or row.findChild(QLabel)
+            line = _centre(row, control)
+            assert abs(_centre(row, _button(row)) - line) <= 1, name
+            for badge in row.findChildren(QLabel):
+                if badge.property("role") == "beta":
+                    assert abs(_centre(row, badge) - line) <= 1, "BETA badge off the line"
+                    assert badge.height() < size, "the badge is stretched over the row"
+            assert row.height() <= max(size, control.sizeHint().height()), f"{name}: taller row"
+        finally:
+            _delete_now(app, host)
+
+    def _hint():
+        label = QLabel(text)
+        label.setWordWrap(True)
+        return label
+
+    for name, build in (
+        ("settings", lambda: SettingsWindow._with_info(_hint(), "Tip")),
+        ("wizard", lambda: hint_with_info(text, "Tip")),
+    ):
+        for width in (900, 300):
+            row = build()
+            host = _host(row, width)
+            try:
+                label, button = row.findChild(QLabel), _button(row)
+                line_height = label.fontMetrics().height()
+                rows = round(label.contentsRect().height() / line_height)
+                spacing = row.layout().spacing()
+                gap = button.geometry().left() - label.geometry().right() - 1
+                assert gap == spacing, f"{name} {width}: {gap} px between the text and its (i)"
+                assert button.geometry().right() < width, f"{name} {width}: the (i) is cut off"
+                if width == 900:
+                    assert rows == 1, f"{name}: a hint that fits is wrapped into {rows} lines"
+                else:
+                    assert rows > 1, f"{name}: a hint that does not fit is on one line"
+                    assert label.width() == width - spacing - size, (
+                        f"{name}: a wrapped hint uses {label.width()} of {width} px"
+                    )
+                first = label.y() + label.contentsRect().top() + line_height / 2
+                assert abs(_centre(row, button) - first) <= 1, f"{name} {width}: (i) off the line"
+            finally:
+                _delete_now(app, host)
+
+    # Restyled along with the rest; the arrow keys are the only way in without
+    # a mouse.
+    slider = QSlider(Qt.Orientation.Horizontal)
+    try:
+        slider.setValue(50)
+        slider.show()
+        QTest.keyClick(slider, Qt.Key.Key_Right)
+        assert slider.value() == 51, slider.value()
+        assert slider.height() >= 18, "the slider's handle does not fit"
+    finally:
+        _delete_now(app, slider)
+
+
+def _footer_buttons_keep_their_distance():
+    """Close, Apply and Save stand 8 px apart: with the style's default spacing
+    they touched, and Close is one slip away from Apply."""
+    from PySide6.QtWidgets import QPushButton
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _themed_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            window.show()
+            app.processEvents()
+            footer = [
+                next(b for b in window.findChildren(QPushButton) if b.text() == label)
+                for label in ("&Close", "&Apply", "&Save")
+            ]
+            gaps = [
+                right.geometry().left() - left.geometry().right() - 1
+                for left, right in zip(footer, footer[1:])
+            ]
+            assert gaps == [8, 8], gaps
+            assert window.minimumSizeHint().width() <= window.minimumWidth(), (
+                "the footer widens the window"
+            )
+        finally:
+            _delete_now(app, window)
+
+
 def _own_hotkey_operates_no_control():
     """A recording hotkey does nothing to the control that has the focus in one
     of the app's own windows (#534): Qt's buttons take a Space whatever
@@ -29662,6 +30036,7 @@ _LIGHT_CHECKS = [
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
     ("theme accent text contrast", _theme_accent_text_contrast),
+    ("theme control outline contrast", _theme_control_outline_contrast),
     ("theme assets stay out of shared temp", _theme_assets_stay_out_of_shared_temp),
     ("mute integrations no-op", _integrations_noop),
     ("only a microphone take mutes other apps", _only_a_microphone_take_mutes_other_apps),
@@ -29752,6 +30127,9 @@ _LIGHT_CHECKS = [
     ("glyph icons render", _glyph_icons),
     ("keyboard focus stays visible", _theme_focus_visible),
     ("disabled buttons look disabled", _theme_disabled_visible),
+    ("check marks are painted", _check_marks_are_painted),
+    ("menu entries show their state", _menu_entries_show_their_state),
+    ("card title stands above its card", _card_title_stands_above_its_card),
     ("voice mic widget", _voice_mic_widget),
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
@@ -29838,6 +30216,8 @@ _LIGHT_CHECKS = [
     ("bundled changelog parser", _bundled_changelog_parser),
     ("info button and hotkey capture dialog", _info_button_and_hotkey_dialog),
     ("hotkey dialog guides without resizing", _hotkey_dialog_guides_without_resizing),
+    ("info button sits on its text line", _info_button_sits_on_its_text_line),
+    ("footer buttons keep their distance", _footer_buttons_keep_their_distance),
     ("own hotkey operates no control", _own_hotkey_operates_no_control),
     ("tested hotkey operates no control", _tested_hotkey_operates_no_control),
     ("general lines show only when they say something",

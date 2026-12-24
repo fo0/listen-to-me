@@ -751,6 +751,9 @@ class SettingsWindow(QDialog):
         # Footer with the version and the action buttons.
         footer = QHBoxLayout()
         footer.setContentsMargins(14, 10, 14, 12)
+        # Every gap below is spelled out: the style's own default is 0 here, and
+        # Close, Apply and Save touched.
+        footer.setSpacing(0)
         self.version_label = QLabel(f"{APP_NAME} {__version__}")
         self.version_label.setProperty("role", "hint")
         # Selectable (mouse only, so the footer's Tab chain is unchanged): the
@@ -823,6 +826,7 @@ class SettingsWindow(QDialog):
         )
         close.setAutoDefault(False)
         close.clicked.connect(self.reject)
+        footer.addSpacing(8)
         footer.addWidget(close)
         # Ctrl+S (Cmd+S on macOS) is the key every editor binds to "save", and
         # until now it did nothing here — after changing one value deep in a
@@ -884,6 +888,7 @@ class SettingsWindow(QDialog):
         )
         apply_btn.setAutoDefault(False)
         apply_btn.clicked.connect(self._apply)
+        footer.addSpacing(8)
         footer.addWidget(apply_btn)
         self.apply_button = apply_btn
         save = QPushButton("&Save")
@@ -893,6 +898,7 @@ class SettingsWindow(QDialog):
         # auto-default button (Cancel), which would silently discard changes.
         save.setDefault(True)
         save.clicked.connect(self._save)
+        footer.addSpacing(8)
         footer.addWidget(save)
         outer.addLayout(footer)
 
@@ -1278,13 +1284,15 @@ class SettingsWindow(QDialog):
         hl = QHBoxLayout(row)
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(6)
-        hl.addWidget(widget)
+        centre = Qt.AlignmentFlag.AlignVCenter
+        hl.addWidget(widget, 0, centre)
         badge = QLabel("BETA")
         badge.setProperty("role", "beta")
         badge.setToolTip("Experimental feature — behavior may change in future releases.")
-        hl.addWidget(badge)
+        hl.addWidget(badge, 0, centre)
         if info_tooltip:
-            hl.addWidget(InfoButton(info_tooltip, accessible_name=info_name, parent=row))
+            info = InfoButton(info_tooltip, accessible_name=info_name, parent=row)
+            hl.addWidget(info, 0, centre)
         hl.addStretch(1)
         return row
 
@@ -1295,8 +1303,12 @@ class SettingsWindow(QDialog):
         hl = QHBoxLayout(row)
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(6)
-        hl.addWidget(widget)
-        hl.addWidget(InfoButton(tooltip, accessible_name=accessible_name, parent=row))
+        info = InfoButton(tooltip, accessible_name=accessible_name, parent=row)
+        if isinstance(widget, QLabel) and widget.wordWrap():
+            info.follow_text(hl, widget)
+            return row
+        hl.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        hl.addWidget(info, 0, Qt.AlignmentFlag.AlignVCenter)
         hl.addStretch(1)
         return row
 
