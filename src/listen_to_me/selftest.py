@@ -26728,22 +26728,19 @@ def _gui_construction():
             )
             window._remove_target_row(configured)  # declined
             assert configured in window._target_rows, "a declined Remove dropped the row"
-            assert _FakeRemoveBox.asked and "Discord" in _FakeRemoveBox.asked[-1], (
-                _FakeRemoveBox.asked
-            )
+            assert "Discord (Ctrl + Alt + M)" in _FakeRemoveBox.asked[-1], _FakeRemoveBox.asked
             _FakeRemoveBox.answer = _RealRemoveBox.StandardButton.Yes
             window._remove_target_row(configured)  # confirmed
             assert configured not in window._target_rows
 
-            # A keybind hotkey_label() cannot parse renders as nothing, so the
-            # question must name the app alone rather than trailing an empty
-            # pair of brackets.
+            # One that is no combination is named as its field shows it.
             window._add_target_row(
                 {"name": "", "enabled": True, "mode": "hold", "hotkey": "not-a-combo"}
             )
             unparseable = window._target_rows[-1]
+            shown = unparseable.hotkey_edit.text()
             window._remove_target_row(unparseable)
-            assert "()" not in _FakeRemoveBox.asked[-1], _FakeRemoveBox.asked[-1]
+            assert shown and f"({shown})" in _FakeRemoveBox.asked[-1], _FakeRemoveBox.asked[-1]
             assert unparseable not in window._target_rows
 
             # The mute keybind is the third hotkey field in this window, and
@@ -27075,7 +27072,7 @@ def _gui_construction():
             window.hotkey_test_button.setFocus()
             window._test_hotkey()
             prompt = window.hotkey_test_status.text()
-            assert prompt == "Press Ctrl+Alt+M now…", prompt
+            assert prompt == "Press Ctrl + Alt + M now…", prompt
             assert window.hotkey_test_button.accessibleDescription() == prompt
             window._finish_hotkey_test("done")
             assert window.focusWidget() is window.hotkey_test_button, window.focusWidget()
@@ -30468,7 +30465,7 @@ def _general_lines_show_only_when_they_say_something():
             assert window.hotkey_test_button.parentWidget() is row
             form, status = window._general_form, window.hotkey_test_status
             assert not form.isRowVisible(status) and status.isHidden()
-            window._set_hotkey_test_status("Press Ctrl+Alt+Space now…")
+            window._set_hotkey_test_status("Press Ctrl + Alt + Space now…")
             assert form.isRowVisible(status) and not status.isHidden()
             fade = []
             real, qtutil.QTimer = qtutil.QTimer, type(

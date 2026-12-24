@@ -140,7 +140,7 @@ from .history import entry_timestamp, friendly_time, next_midnight
 from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .integrations import modifier_hold_target, own_hotkey_fired
-from .keymap import hotkey_label, readable_keys
+from .keymap import readable_keys
 from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, StatusLabel, app_busy
 from .mute_target_row import MuteTargetRow
 # The transcript-bubble anchor's vocabulary lives with the placement that
@@ -2895,7 +2895,7 @@ class SettingsWindow(QDialog):
         add_menu = QMenu(add_btn)
         preset_actions = []
         for preset in MUTE_PRESETS:
-            keys = hotkey_label(preset["hotkey"]) or "no default key"
+            keys = readable_keys(preset["hotkey"]) or "no default key"
             label = f"{preset['name']} ({keys})"
             action = add_menu.addAction(label)
             preset_actions.append((action, preset["name"], label))
@@ -2998,11 +2998,7 @@ class SettingsWindow(QDialog):
         keys = row.hotkey_edit.combo().strip()
         if name or keys:
             described = name or "the unnamed app"
-            # hotkey_label() renders nothing for a combination it cannot parse
-            # (the Add menu guards the same way) — naming the app alone beats
-            # an empty pair of brackets in the question.
-            pretty = hotkey_label(keys) if keys else ""
-            detail = f" ({pretty})" if pretty else ""
+            detail = f" ({readable_keys(keys)})" if keys else ""
             confirm = QMessageBox.question(
                 self,
                 APP_NAME,
@@ -5488,8 +5484,7 @@ class SettingsWindow(QDialog):
         self.hotkey_test_button.setEnabled(False)
         if focused is self.hotkey_test_button:
             self._hotkey_test_refocus = (focused, self.window().focusWidget())
-        # Key caps ("Ctrl+Alt+Space"), as every other surface names a hotkey.
-        self._set_hotkey_test_status(f"Press {hotkey_label(combo) or 'the hotkey'} now…")
+        self._set_hotkey_test_status(f"Press {readable_keys(combo)} now…")
         QTimer.singleShot(
             _HOTKEY_TEST_TIMEOUT_MS, lambda: self._hotkey_test_timeout(generation)
         )
