@@ -29978,12 +29978,16 @@ def _pages_share_their_edges():
         try:
             window._refresh_history()
             window.show()
-            edges = _edges(window)
-            assert len(edges) == 1, edges
-            (left, right), pages = edges.popitem()
-            width = window.stack.width()
-            assert abs(left - right) <= 1 and width - left - right == 640 - 40, (left, right, width)
-            assert {"Home", "Engine", "History"} <= pages, pages
+            for wider in (0, 1):  # an odd rest is rounded the same way on each page
+                window.resize(window.width() + wider, window.height())
+                edges = _edges(window)
+                assert len(edges) == 1, edges
+                (left, right), pages = edges.popitem()
+                width = window.stack.width()
+                assert abs(left - right) <= 1 and width - left - right == 640 - 40, (
+                    left, right, width
+                )
+                assert {"Home", "Engine", "History"} <= pages, pages
             assert window._help_browser.width() == 640 - 40, window._help_browser.width()
         finally:
             window.force_close()

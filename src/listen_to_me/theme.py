@@ -895,7 +895,9 @@ def _qss(t: dict) -> str:
     QMenu::separator {{ height: 1px; margin: 4px 0; background: {t["border"]}; }}
 
     QScrollArea {{ border: none; background: transparent; }}
-    QScrollBar:vertical {{ background: transparent; width: 11px; margin: 0; }}
+    /* 11 px to see, but an even width: Qt centres the pages with a bar and those
+       without one a pixel apart otherwise (qtutil.fit_page, cap_page). */
+    QScrollBar:vertical {{ background: transparent; width: 12px; margin: 0 0 0 1px; }}
     QScrollBar::handle:vertical {{ background: {t["scroll"]}; border-radius: 5px; min-height: 28px; }}
     /* The History rows reach the edge of their list: the bar keeps off them. */
     QScrollArea#historyList QScrollBar:vertical {{ width: 13px; margin-left: 2px; }}
