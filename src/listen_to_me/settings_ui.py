@@ -3419,12 +3419,12 @@ class SettingsWindow(QDialog):
             except ValueError:
                 loopback = False  # a hostname, not a literal address
         lead = (
-            "The transcript of every recorded playback is sent to"
+            "The transcript of every recording is sent to"
             if enabled
-            else "Switched on, this sends the transcript of every recorded playback to"
+            else "Switched on, this sends the transcript of every recording to"
         )
         if loopback:
-            return f"{lead} “{host}” — that is this computer, so the recording stays on it."
+            return f"{lead} “{host}” — it stays on this computer."
         note = (
             f"{lead} “{host}”, which is not this computer — a recording of other "
             "people then leaves this machine."

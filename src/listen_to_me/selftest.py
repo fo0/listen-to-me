@@ -24491,7 +24491,7 @@ def _settings_window_edits_the_new_options():
         window.chk_a_sys_enabled.setChecked(False)
         window.a_url_edit.setText("http://localhost:11434/v1")
         hint = window._a_destination_hint
-        assert "stays on it" in hint.text(), hint.text()
+        assert "stays on this computer" in hint.text(), hint.text()
         window.a_url_edit.setText("https://api.example.com/v1")
         assert "leaves this machine" in hint.text(), hint.text()
         assert "api.example.com" in hint.text()
@@ -24511,7 +24511,7 @@ def _settings_window_edits_the_new_options():
         assert window.chk_a_sys_enabled.accessibleDescription() == hint.text()
         window.chk_a_sys_enabled.setChecked(True)
         assert not hint.isHidden()
-        assert hint.text().startswith("The transcript of every recorded playback"), hint.text()
+        assert hint.text().startswith("The transcript of every recording is sent"), hint.text()
         assert window.chk_a_sys_enabled.accessibleDescription() == hint.text()
         # Plain text, never Qt's AutoText guess: the host comes out of a text
         # field, so a value with a "<" in it would otherwise be rendered as
@@ -27845,7 +27845,7 @@ def _assistant_destination_names_where_a_recording_goes():
     ):
         for enabled in (True, False):
             text = destination(url, enabled=enabled)
-            assert "this computer" in text and "stays on it" in text, (url, text)
+            assert "stays on this computer" in text, (url, text)
             assert "leaves this machine" not in text, (url, text)
             assert "unencrypted" not in text, (url, text)
 
@@ -27874,7 +27874,7 @@ def _assistant_destination_names_where_a_recording_goes():
     # not use.
     off = destination("https://api.example.com/v1", enabled=False)
     assert off.startswith("Switched on, this sends the transcript"), off
-    assert remote.startswith("The transcript of every recorded playback is sent to"), remote
+    assert remote.startswith("The transcript of every recording is sent to"), remote
     # Same destination either way — only the tense may differ.
     assert off.endswith(remote.split("to ", 1)[1]), off
 
@@ -27892,7 +27892,7 @@ def _assistant_destination_names_where_a_recording_goes():
     for blind in ("", "   ", None, "http://[oops", "http://", "not a url"):
         for enabled in (True, False):
             text = destination(blind, enabled=enabled)
-            assert "stays on it" not in text, (blind, text)
+            assert "stays on this computer" not in text, (blind, text)
             assert "leaves this machine" not in text, (blind, text)
             assert "“" not in text, (blind, text)  # no host to quote
 
