@@ -22093,7 +22093,10 @@ def _history_days_follow_the_calendar():
         time.time = lambda: real_time() + offset
         window = None
         try:
-            stub.history.add("Said the day before.", timestamp=noon - 60 - 86400)
+            # By the calendar: 24 hours before is another time of day when the
+            # clocks changed last night.
+            before = (day.tm_year, day.tm_mon, day.tm_mday - 1, 11, 59, 0, 0, 0, -1)
+            stub.history.add("Said the day before.", timestamp=time.mktime(before))
             stub.history.add("Said today.", timestamp=noon - 60)
             window = SettingsWindow(stub)
             timer = window._history_midnight_timer
@@ -22153,8 +22156,8 @@ def _row_actions_are_quiet():
     Delete… turns red only then. They stay 24 px high at least, readable in
     both schemes, and one that changes its label moves no neighbour."""
     from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QColor, QMouseEvent
-    from PySide6.QtWidgets import QLabel, QPushButton
+    from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
+    from PySide6.QtWidgets import QLabel, QPushButton, QStyle, QStyleOptionButton
 
     from listen_to_me import qtutil, theme
     from listen_to_me.choices import SOURCE_MIC
@@ -22207,6 +22210,23 @@ def _row_actions_are_quiet():
                 x = image.width() // 2
                 return image.pixelColor(x, 0).name(), image.pixelColor(x, 3).name()
 
+            def focus_ring(button) -> str:
+                """The border with the focus. Painted from the state itself: a
+                button has the focus only in an active window, and whether this
+                one is active yet is up to the window system."""
+                option = QStyleOptionButton()
+                button.initStyleOption(option)
+                option.state |= QStyle.StateFlag.State_HasFocus
+                option.state |= QStyle.StateFlag.State_KeyboardFocusChange
+                image = QImage(button.size(), QImage.Format.Format_ARGB32)
+                image.fill(QColor(t["base"]))
+                painter = QPainter(image)
+                button.style().drawControl(
+                    QStyle.ControlElement.CE_PushButton, option, painter, button
+                )
+                painter.end()
+                return image.pixelColor(image.width() // 2, 0).name()
+
             def drawn(button) -> set:
                 image = button.grab().toImage()
                 return {
@@ -22243,10 +22263,9 @@ def _row_actions_are_quiet():
             assert red not in drawn(delete), "Delete… is red at rest"
             for button, ring in ((copy, theme.ACCENT), (delete, red)):
                 rest = edge(button)
-                button.setFocus(Qt.FocusReason.TabFocusReason)
-                settle()
-                assert edge(button)[0] == QColor(ring).name(), (button.text(), edge(button))
-                window.history_filter_edit.setFocus()
+                assert focus_ring(button) == QColor(ring).name() != rest[0], (
+                    button.text(), focus_ring(button)
+                )
                 point(button, True)
                 assert edge(button)[1] != rest[1], f"{button.text()} has no hover surface"
                 point(button, False)
@@ -24037,6 +24056,7 @@ def _setup_wizard_shows_the_way_through():
 
     from listen_to_me import onboarding, theme
     from listen_to_me.mic_test_widget import verdict
+    from listen_to_me.widgets import InfoButton
 
     app = _ensure_qapp()
     theme.apply_theme(app)
@@ -24124,8 +24144,12 @@ def _setup_wizard_shows_the_way_through():
                     wizard.hotkey_edit.set_combo("<ctrl>+<alt>+<shift>+<print_screen>")
                     wizard._on_page_changed(page_id)
                     app.processEvents()
-                    lines = steps.heightForWidth(steps.width())
-                    assert lines < 2 * steps.fontMetrics().height(), "wrapped with room to spare"
+                    row = steps.parentWidget()
+                    room = row.width() - InfoButton.SIZE - row.layout().spacing()
+                    text = steps.fontMetrics().horizontalAdvance(steps.text())
+                    assert steps.width() >= min(text, room), (
+                        f"wrapped with room to spare: {steps.width()} of {room} px, needs {text}"
+                    )
                     wizard.hotkey_edit.set_combo("<ctrl>+<shift>+<f9>")
                     wizard.chk_start_in_tray.setChecked(True)
                 QTest.keyClick(focus, Qt.Key.Key_Return)
@@ -28990,7 +29014,8 @@ def _updates_page_says_each_thing_once():
                 settle()
                 assert not lst.isVisible() and not window.update_more_button.isVisible()
                 assert why.isVisible() and reason in why.text(), why.text()
-                assert window._release_box.height() < 5 * why.fontMetrics().height(), (
+                # The title, one line and the margins; as a list it is over 300 px.
+                assert window._release_box.height() < 8 * why.fontMetrics().height(), (
                     window._release_box.height()
                 )
                 assert window.update_button.isHidden(), "an install button with nothing to install"
@@ -29817,11 +29842,18 @@ def _forms_of_the_settings_pages_line_up():
                 top = widget.mapTo(window, QPoint(0, 0)).y() + rect.y()
                 return top + rect.height() / 2
 
+            def _set_size(points: float) -> None:
+                # On each widget: with the app's style sheet they do not follow
+                # the window's font.
+                font = window.font()
+                font.setPointSizeF(points)
+                for widget in (window, *window.findChildren(QWidget)):
+                    widget.setFont(font)
+
             role = QFormLayout.ItemRole
             for size in (10.0, 14.0):
-                font = window.font()
-                font.setPointSizeF(size)
-                window.setFont(font)
+                _set_size(size)
+                assert days.font().pointSizeF() == size, days.font().pointSizeF()
                 seen = {"field": 0, "radio": 0}
                 for index in range(window.stack.count()):
                     # Not _show_page: that would probe devices and ask GitHub.
@@ -29845,7 +29877,8 @@ def _forms_of_the_settings_pages_line_up():
                                 label.fontMetrics().size(0, label.text()), label.contentsRect(),
                             )
                             off = _middle(label, text) - _middle(radio or field)
-                            assert abs(off) <= 1, f"{size} pt, {label.text()!r}: {off} px off"
+                            # Heights are whole pixels, so half of one on each side.
+                            assert abs(off) <= 1.5, f"{size} pt, {label.text()!r}: {off} px off"
                 assert seen["field"] >= 20 and seen["radio"] == 3, seen
 
             groups = {
@@ -29864,8 +29897,7 @@ def _forms_of_the_settings_pages_line_up():
                 app.processEvents()
                 return {spin.width() for spin in groups[name]}
 
-            font.setPointSizeF(10.0)
-            window.setFont(font)
+            _set_size(10.0)
             for index in range(window.stack.count()):
                 window.stack.setCurrentIndex(index)
                 app.processEvents()
@@ -30315,9 +30347,9 @@ def _duration_field_reads_and_takes_durations():
     durations. Whatever is typed counts at once — Ctrl+S saves mid-word — and a
     bare number keeps the unit the field showed before the typing. An odd value
     nobody touches stays what it is."""
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QFocusEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
     from listen_to_me.duration_spin import DurationSpinBox
     from listen_to_me.settings_ui import SettingsWindow
@@ -30325,15 +30357,10 @@ def _duration_field_reads_and_takes_durations():
 
     app = _ensure_qapp()
     apply_theme(app)
-    host, field, elsewhere = QWidget(), DurationSpinBox(), QPushButton()
+    field = DurationSpinBox()
     field.setRange(10, 3600)
-    layout = QVBoxLayout(host)
-    layout.addWidget(field)
-    layout.addWidget(elsewhere)
-    host.show()
-    host.activateWindow()
+    field.show()
     try:
-        assert _process_events_until(app, host.isActiveWindow)
         for start, typed, seconds, shown in (
             (300, "10", 600, "10 min"),
             (45, "30", 30, "30 s"),
@@ -30360,12 +30387,12 @@ def _duration_field_reads_and_takes_durations():
             assert field.value() == seconds, (typed[:12], field.value())
             QTest.keyClick(field, Qt.Key.Key_Return)
             assert (field.value(), field.text()) == (seconds, shown), (typed[:12], field.text())
-            # Leaving the field does what Return does.
+            # Leaving the field does what Return does. The event Qt sends then,
+            # not setFocus(): that sends none in a window that is not active.
             field.setValue(start)
-            field.setFocus()
             field.selectAll()
             QTest.keyClicks(field, typed)
-            elsewhere.setFocus()
+            app.sendEvent(field, QFocusEvent(QEvent.Type.FocusOut, Qt.FocusReason.TabFocusReason))
             assert (field.value(), field.text()) == (seconds, shown), (typed[:12], field.text())
         for value, up, down in (
             (60, 70, 50), (110, 120, 100), (120, 180, 110), (150, 180, 120),
@@ -30379,11 +30406,11 @@ def _duration_field_reads_and_takes_durations():
         field.setValue(59 * 60 + 50)
         room = field.sizeHint().width() - field.fontMetrics().horizontalAdvance(field.text())
         field.setRange(3590, 3590)
-        assert room >= field.sizeHint().width() - field.fontMetrics().horizontalAdvance(
-            field.text()
-        ), "the longest duration does not fit"
+        needed = field.sizeHint().width() - field.fontMetrics().horizontalAdvance(field.text())
+        # 1 px: Qt rounds the text up together with the suffix, not alone.
+        assert room >= needed - 1, f"the longest duration does not fit: {room} px, not {needed}"
     finally:
-        _delete_now(app, host)
+        _delete_now(app, field)
 
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
