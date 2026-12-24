@@ -29894,7 +29894,7 @@ def _pages_share_their_edges():
     """What a page of the settings window starts with, and every card on it,
     has the same left and right edge as on the other pages. On History "Show
     more" begins where the transcript above it does, and so does "Show less"."""
-    from PySide6.QtCore import QPoint
+    from PySide6.QtCore import QPoint, Qt
     from PySide6.QtGui import QColor
     from PySide6.QtWidgets import QFrame, QGroupBox, QLabel, QPushButton, QScrollArea
 
@@ -29925,11 +29925,13 @@ def _pages_share_their_edges():
                 areas = [
                     area for area in page.findChildren(QScrollArea)
                     if area.verticalScrollBar().isVisible()
+                    and area.verticalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAlwaysOn
                 ]
                 for card in cards:
                     if card.isVisible():
                         left = card.mapTo(page, QPoint(0, 0)).x()
-                        # A page that scrolls gives its bar the room at the edge.
+                        # A page's own bar lies in its margin (keep_bar_room); only
+                        # the list of History makes room for one that comes and goes.
                         bars = sum(
                             area.width() - area.viewport().width()
                             for area in areas if area.isAncestorOf(card)
