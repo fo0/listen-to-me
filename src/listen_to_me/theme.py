@@ -321,6 +321,12 @@ def _arrow_qss(t: dict, arrows: dict | None) -> str:
     QComboBox::drop-down {{ border: none; width: 22px; }}
     QComboBox::down-arrow {{ image: url("{arrows["down"]}"); width: 12px; height: 12px; }}
     QComboBox::down-arrow:disabled {{ image: url("{arrows["down_disabled"]}"); }}
+    /* A button that opens a menu carries the chevron of a combo box. */
+    QPushButton::menu-indicator {{
+        image: url("{arrows["down"]}"); width: 12px; height: 12px;
+        subcontrol-origin: padding; subcontrol-position: center right; right: 6px;
+    }}
+    QPushButton::menu-indicator:disabled {{ image: url("{arrows["down_disabled"]}"); }}
 
     QSpinBox, QDoubleSpinBox {{ padding-right: 22px; }}
     QSpinBox::up-button, QDoubleSpinBox::up-button {{
@@ -606,10 +612,6 @@ def _qss(t: dict) -> str:
         background: {t["base"]};
         font-weight: 600;
     }}
-    QGroupBox[compact="true"] {{
-        margin-top: 0px;
-        padding: 8px 10px;
-    }}
     QGroupBox::title {{
         subcontrol-origin: margin;
         subcontrol-position: top left;
@@ -619,9 +621,8 @@ def _qss(t: dict) -> str:
         color: {t["text"]};
     }}
     /* A list row that is a card of its own, for lists of items (not clickable,
-       so no hover). A frame, not a compact QGroupBox: a group box computes its
-       contents margins in the constructor, before `compact` can be set, and
-       the space of the missing title goes only if something recomputes them. */
+       so no hover). A frame: a group box keeps space for its title, even for
+       a missing one. */
     QFrame[card="row"] {{
         background: {t["base"]};
         border: 1px solid {t["border"]};
@@ -896,6 +897,8 @@ def _qss(t: dict) -> str:
     QScrollArea {{ border: none; background: transparent; }}
     QScrollBar:vertical {{ background: transparent; width: 11px; margin: 0; }}
     QScrollBar::handle:vertical {{ background: {t["scroll"]}; border-radius: 5px; min-height: 28px; }}
+    /* The History rows reach the edge of their list: the bar keeps off them. */
+    QScrollArea#historyList QScrollBar:vertical {{ width: 13px; margin-left: 2px; }}
     QScrollBar::handle:vertical:hover {{ background: {t["muted"]}; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}

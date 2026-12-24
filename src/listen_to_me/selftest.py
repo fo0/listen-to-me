@@ -16756,10 +16756,61 @@ def _menu_entries_show_their_state():
         assert marks[0] != marks[1], f"{name}: exclusive entries look like check boxes"
 
 
+def _menu_button_shows_the_combo_chevron():
+    """A button that opens a menu carries the chevron of a combo box, clear of
+    its label, dimmed with the button; without the generated marks Qt's own
+    arrow stays."""
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QComboBox, QMenu, QPushButton
+
+    from listen_to_me import theme
+
+    app = _themed_qapp()
+
+    def _ink_columns(widget, color: str) -> list[int]:
+        """The columns inside the border that hold something close to `color`."""
+        widget.resize(widget.sizeHint())
+        image = widget.grab().toImage()
+        want = QColor(color)
+
+        def close(pixel) -> bool:
+            return max(
+                abs(pixel.red() - want.red()), abs(pixel.green() - want.green()),
+                abs(pixel.blue() - want.blue()),
+            ) < 60
+
+        return [
+            x for x in range(4, image.width() - 4)
+            if any(close(image.pixelColor(x, y)) for y in range(4, image.height() - 4))
+        ]
+
+    if theme._svg_supported():
+        for name, palette, sheet in _scheme_sheets():
+            combo, button = QComboBox(), QPushButton("Add app")
+            button.setMenu(QMenu(button))
+            try:
+                for widget in (combo, button):
+                    widget.setStyleSheet(sheet)
+                chevron = _ink_columns(combo, palette["text"])  # an empty combo has no text
+                columns = _ink_columns(button, palette["text"])
+                assert chevron, f"{name}: no chevron on the combo box"
+                gaps = [b - a for a, b in zip(columns, columns[1:])]
+                split = gaps.index(max(gaps)) + 1  # the label ends before the widest gap
+                mark = columns[split:]
+                assert mark[-1] - mark[0] == chevron[-1] - chevron[0], (
+                    f"{name}: the menu arrow is {len(mark)} px wide, a combo's {len(chevron)}"
+                )
+                assert gaps[split - 1] > 6, f"{name}: the arrow touches the label"
+                button.setEnabled(False)
+                assert not _ink_columns(button, palette["text"]), f"{name}: disabled, looks live"
+            finally:
+                _delete_now(app, combo, button)
+    assert "menu-indicator" not in theme._arrow_qss(theme._LIGHT, None)
+
+
 def _card_title_stands_above_its_card():
     """A group box title is a heading over the card: level with its left edge,
-    clear of its top border, and nearer to it than to whatever comes before. A
-    box without a title marked compact reserves nothing for one."""
+    clear of its top border, and nearer to it than to whatever comes before."""
     from PySide6.QtWidgets import QFrame, QGroupBox, QLabel, QStyle, QStyleOptionGroupBox
     from PySide6.QtWidgets import QVBoxLayout, QWidget
 
@@ -16770,10 +16821,9 @@ def _card_title_stands_above_its_card():
 
     host = QWidget()
     outer = QVBoxLayout(host)
-    titled, compact, row = QGroupBox("Recording"), QGroupBox(), QFrame()
-    compact.setProperty("compact", True)
+    titled, row = QGroupBox("Recording"), QFrame()
     row.setProperty("card", "row")
-    for box in (titled, compact, row):
+    for box in (titled, row):
         QVBoxLayout(box).addWidget(QLabel("Content"))
         outer.addWidget(box)
     host.resize(400, 300)
@@ -16802,7 +16852,6 @@ def _card_title_stands_above_its_card():
         assert title.top() + 12 > 1.5 * below, (title.top(), below)
         label = titled.findChild(QLabel)
         assert not label.font().bold() and label.font().weight() < 600, "the content is bold too"
-        assert _top_border(compact) == 0, "a compact box keeps space for a title"
         assert _top_border(row) == 0, "a row card has no border at its edge"
     finally:
         _delete_now(app, host)
@@ -29530,7 +29579,7 @@ def _info_button_sits_on_its_text_line():
     from listen_to_me.settings_ui import SettingsWindow
 
     app = _themed_qapp()
-    size = widgets.InfoButton.SIZE
+    size, with_beta_badge = widgets.InfoButton.SIZE, widgets.with_beta_badge
     text = "Only drops listed phrases when the recording itself was silent or too quiet."
 
     def _host(row, width: int):
@@ -29554,7 +29603,7 @@ def _info_button_sits_on_its_text_line():
         return button
 
     beside = {
-        "badge": SettingsWindow._with_beta_badge(QCheckBox("Option"), "Tip"),
+        "badge": with_beta_badge(QCheckBox("Option"), "Tip"),
         "info": SettingsWindow._with_info(QCheckBox("Option"), "Tip"),
         "label": widgets.make_label_with_info("Label:", "Tip"),
     }
@@ -29615,6 +29664,189 @@ def _info_button_sits_on_its_text_line():
         assert slider.height() >= 18, "the slider's handle does not fit"
     finally:
         _delete_now(app, slider)
+
+
+def _forms_of_the_settings_pages_line_up():
+    """On every settings page a form's label is level with its one-line field,
+    and that of a radio group with the first button, at a larger font too; the
+    number fields of a card are equally wide, whatever they show; a BETA badge
+    is not stretched over its row."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QFormLayout, QLabel, QRadioButton, QStyle, QWidget
+
+    from listen_to_me.collapsible import Expandable
+    from listen_to_me.qtutil import _is_one_line
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.widgets import InfoButton
+
+    app = _themed_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg.data["history_days"] = 1
+        window = SettingsWindow(stub)
+        try:
+            days = window.history_days_spin
+            assert days.text() == "1 day", days.text()
+            window.fallback_card.enabled_box.setChecked(True)
+            for section in window.findChildren(QWidget):
+                if isinstance(section, Expandable):
+                    section.set_expanded(True)
+            # A form that did not exist when the window was built.
+            window._add_app({"name": "", "enabled": True, "mode": "hold", "hotkey": ""})
+            window.show()
+
+            def _middle(widget, inside=None) -> float:
+                rect = widget.rect() if inside is None else inside
+                top = widget.mapTo(window, QPoint(0, 0)).y() + rect.y()
+                return top + rect.height() / 2
+
+            role = QFormLayout.ItemRole
+            for size in (10.0, 14.0):
+                font = window.font()
+                font.setPointSizeF(size)
+                window.setFont(font)
+                seen = {"field": 0, "radio": 0}
+                for index in range(window.stack.count()):
+                    # Not _show_page: that would probe devices and ask GitHub.
+                    window.stack.setCurrentIndex(index)
+                    for _ in range(3):
+                        app.processEvents()
+                    for form in window.stack.currentWidget().findChildren(QFormLayout):
+                        for row in range(form.rowCount()):
+                            items = (form.itemAt(row, part) for part in (role.LabelRole, role.FieldRole))
+                            label, field = (item.widget() if item else None for item in items)
+                            if not isinstance(label, QLabel) or not label.text() or field is None:
+                                continue
+                            if not label.isVisible():
+                                continue
+                            radio = field.findChild(QRadioButton)
+                            if radio is None and not _is_one_line(field):
+                                continue
+                            seen["field" if radio is None else "radio"] += 1
+                            text = QStyle.alignedRect(  # where the label paints it
+                                Qt.LayoutDirection.LeftToRight, label.alignment(),
+                                label.fontMetrics().size(0, label.text()), label.contentsRect(),
+                            )
+                            off = _middle(label, text) - _middle(radio or field)
+                            assert abs(off) <= 1, f"{size} pt, {label.text()!r}: {off} px off"
+                assert seen["field"] >= 20 and seen["radio"] == 3, seen
+
+            groups = {
+                "audio": (
+                    window.max_seconds_spin, window.auto_stop_spin, window.sys_max_seconds_spin,
+                ),
+                "engine": (window.beam_spin, window.cpu_threads_spin),
+                "fallback": (
+                    window.fallback_card.threshold_spin, window.fallback_card.interval_spin,
+                ),
+                "assistant": (window.a_temp_spin, window.a_timeout_spin),
+                "history": (window.history_max_spin, days, window.recording_days_spin),
+            }
+
+            def _widths(name: str) -> set[int]:
+                app.processEvents()
+                return {spin.width() for spin in groups[name]}
+
+            font.setPointSizeF(10.0)
+            window.setFont(font)
+            for index in range(window.stack.count()):
+                window.stack.setCurrentIndex(index)
+                app.processEvents()
+            for name in groups:
+                assert len(_widths(name)) == 1, f"{name}: number fields {_widths(name)} px wide"
+            before = _widths("history")
+            window.stack.setCurrentIndex(window._history_index)
+            days.setFocus()
+            days.selectAll()
+            QTest.keyClicks(days, "12")  # "1" is a day, "12" are days
+            assert days.value() == 12 and days.text() == "12 days", days.text()
+            assert _widths("history") == before, "the plural moves the field's edge"
+
+            badges = [
+                label for label in window.findChildren(QLabel) if label.property("role") == "beta"
+            ]
+            assert len(badges) >= 3, len(badges)
+            for badge in badges:
+                assert badge.height() < InfoButton.SIZE, f"a BETA badge {badge.height()} px high"
+        finally:
+            window.force_close()
+            _delete_now(app, window)
+
+
+def _pages_share_their_edges():
+    """What a page of the settings window starts with, and every card on it,
+    has the same left and right edge as on the other pages. On History "Show
+    more" begins where the transcript above it does, and so does "Show less"."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QFrame, QGroupBox, QLabel, QPushButton
+
+    from listen_to_me import settings_ui as _settings_module
+    from listen_to_me import theme
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _themed_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        for entry in stub.history.entries():
+            stub.history.remove(entry["text"])
+        long_text = " ".join(["Every word of the meeting"] * 80)
+        stub.history.add(long_text)
+        window = SettingsWindow(stub)
+        try:
+            window._refresh_history()
+            window.show()
+            # As high as it takes, so that no page has a scroll bar. After the
+            # first show, which cuts the window down to the screen.
+            window.resize(980, 2600)
+            edges = {}
+            for name, index in window._page_index.items():
+                window.stack.setCurrentIndex(index)
+                for _ in range(3):
+                    app.processEvents()
+                page = window.stack.currentWidget()
+                cards = page.findChildren(QGroupBox) + page.findChildren(QFrame, "hero")
+                if name == "History":
+                    cards += [f for f in page.findChildren(QFrame) if f.property("card") == "row"]
+                for card in cards:
+                    if card.isVisible():
+                        left = card.mapTo(page, QPoint(0, 0)).x()
+                        edges.setdefault((left, page.width() - left - card.width()), set()).add(name)
+            assert len(edges) == 1, edges
+            assert {"Home", "Engine", "History"} <= next(iter(edges.values())), edges
+
+            window.stack.setCurrentIndex(window._history_index)
+            app.processEvents()
+            listed = window._history_inner
+            body = next(b for b in listed.findChildren(QLabel) if "Every word" in b.text())
+            more = next(
+                b for b in listed.findChildren(QPushButton)
+                if b.text() == _settings_module._HISTORY_MORE_LABEL
+            )
+
+            def _first_ink(widget) -> int:
+                """Where the text of `widget` starts, in the list's coordinates."""
+                image = listed.grab().toImage()
+                at = widget.mapTo(listed, QPoint(0, 0))
+                ground = QColor(theme.tokens()["base"]).lightness()
+                return next(
+                    x for x in range(at.x(), at.x() + widget.width())
+                    if any(
+                        abs(image.pixelColor(x, y).lightness() - ground) > 90
+                        for y in range(at.y(), at.y() + widget.height())
+                    )
+                )
+
+            for label in (_settings_module._HISTORY_MORE_LABEL, _settings_module._HISTORY_LESS_LABEL):
+                assert more.text() == label
+                off = _first_ink(more) - _first_ink(body)
+                assert abs(off) <= 2, f"{label!r} starts {off} px off the transcript"
+                more.click()
+                app.processEvents()
+        finally:
+            window.force_close()
+            _delete_now(app, window)
 
 
 def _footer_buttons_keep_their_distance():
@@ -31581,6 +31813,7 @@ _LIGHT_CHECKS = [
     ("disabled buttons look disabled", _theme_disabled_visible),
     ("check marks are painted", _check_marks_are_painted),
     ("menu entries show their state", _menu_entries_show_their_state),
+    ("menu button shows the combo chevron", _menu_button_shows_the_combo_chevron),
     ("card title stands above its card", _card_title_stands_above_its_card),
     ("voice mic widget", _voice_mic_widget),
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
@@ -31684,6 +31917,8 @@ _LIGHT_CHECKS = [
     ("info button and hotkey capture dialog", _info_button_and_hotkey_dialog),
     ("hotkey dialog guides without resizing", _hotkey_dialog_guides_without_resizing),
     ("info button sits on its text line", _info_button_sits_on_its_text_line),
+    ("forms of the settings pages line up", _forms_of_the_settings_pages_line_up),
+    ("pages share their edges", _pages_share_their_edges),
     ("footer buttons keep their distance", _footer_buttons_keep_their_distance),
     ("own hotkey operates no control", _own_hotkey_operates_no_control),
     ("tested hotkey operates no control", _tested_hotkey_operates_no_control),

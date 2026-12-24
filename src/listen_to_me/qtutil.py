@@ -2,9 +2,9 @@
 pixmaps/icons, the wheel guard for value widgets on scrollable pages, the
 Return and Escape guards for search fields inside a dialog, the width cap
 for combo boxes with unbounded item texts, the font-derived height for boxes that
-should show a fixed number of lines, the Tab order of lists rebuilt at runtime,
-the wait cursor for a blocking
-main-thread call, and the one clipboard
+should show a fixed number of lines, one width for the number fields of a
+card, form labels level with their field, the Tab order of lists rebuilt at
+runtime, the wait cursor for a blocking main-thread call, and the one clipboard
 path every "Copy" in the app uses — plus the button feedback that reports how
 that copy went, and the generic on-the-button confirmation every one-shot
 action uses.
@@ -464,6 +464,58 @@ def pin_width(button, *labels: str) -> None:
     lost — the very failure the Updates page was already reported for.
     """
     button.setMinimumWidth(width_for(button, *labels))
+
+
+def match_widths(*fields) -> None:
+    """Give number fields that stand below one another the width of the widest:
+    each asks for the room its own limits need, which leaves a ragged edge."""
+    for field in fields:
+        field.ensurePolished()  # or the hint lacks the padding of the style sheet
+    widest = max(field.sizeHint().width() for field in fields)
+    for field in fields:
+        field.setMinimumWidth(widest)
+
+
+def _is_one_line(field) -> bool:
+    """Whether a form's field is a single control, or controls side by side —
+    not a radio group, whose label belongs to its first line."""
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QHBoxLayout, QLineEdit, QPushButton
+
+    controls = (QComboBox, QAbstractSpinBox, QLineEdit, QPushButton)
+    if isinstance(field, controls):
+        return True
+    row = field.layout()
+    return isinstance(row, QHBoxLayout) and any(
+        isinstance(row.itemAt(index).widget(), controls) for index in range(row.count())
+    )
+
+
+def level_form_labels(root) -> None:
+    """Put the labels of the forms below `root` level with their one-line field,
+    and that of a radio group with its first button.
+
+    QFormLayout gives a label at most 7/4 of the height it asks for, at the top
+    of the row, so beside a field with a frame the text sits a few pixels high.
+    With a little margin the label asks for enough to get the field's whole
+    height and centres itself. Not an expanding size policy, which the form
+    hands on: the page would then spread the rows over its free height.
+    """
+    from PySide6.QtWidgets import QFormLayout, QLabel, QRadioButton
+
+    role = QFormLayout.ItemRole
+    for form in root.findChildren(QFormLayout):
+        for row in range(form.rowCount()):
+            items = form.itemAt(row, role.LabelRole), form.itemAt(row, role.FieldRole)
+            label, field = (item.widget() if item is not None else None for item in items)
+            if not isinstance(label, QLabel) or field is None:
+                continue
+            radios = field.findChild(QRadioButton) is not None
+            if radios or _is_one_line(field):
+                # Also the space a radio button has above its text (theme.py).
+                label.setContentsMargins(0, 3, 0, 3)
+            if radios:
+                across = label.alignment() & Qt.AlignmentFlag.AlignHorizontal_Mask
+                label.setAlignment(across | Qt.AlignmentFlag.AlignTop)
 
 
 def quiet_button(*labels: str):

@@ -14,7 +14,7 @@ from __future__ import annotations
 import copy
 import logging
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -46,8 +46,8 @@ from .choices import (
 from .config import DEFAULTS, clamp_setting
 from .engine_fallback import ENGINE_KEYS, describe_transcriber
 from .mic_test_widget import StatusLabel
-from .qtutil import elastic_combo, elastic_label
-from .widgets import InfoButton
+from .qtutil import elastic_combo, elastic_label, match_widths
+from .widgets import with_beta_badge
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +89,7 @@ class EngineFallbackCard:
 
         self.box = QGroupBox("Fallback engine while the graphics memory is full")
         form = QFormLayout(self.box)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)  # like the page's other cards
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.setHorizontalSpacing(12)
@@ -108,18 +109,9 @@ class EngineFallbackCard:
             "A running recording is never interrupted."
         )
         self.enabled_box.setToolTip(tip)
-        head = QWidget()
-        hh = QHBoxLayout(head)
-        hh.setContentsMargins(0, 0, 0, 0)
-        hh.setSpacing(6)
-        hh.addWidget(self.enabled_box)
-        badge = QLabel("BETA")
-        badge.setProperty("role", "beta")
-        badge.setToolTip("Experimental feature — behavior may change in future releases.")
-        hh.addWidget(badge)
-        hh.addWidget(InfoButton(tip, accessible_name="About the fallback engine", parent=head))
-        hh.addStretch(1)
-        form.addRow(head)
+        form.addRow(
+            with_beta_badge(self.enabled_box, tip, info_name="About the fallback engine")
+        )
 
         self.threshold_spin = QSpinBox()
         self.threshold_spin.setRange(10, 99)
@@ -142,6 +134,7 @@ class EngineFallbackCard:
         )
         self.interval_spin.setToolTip("How often the VRAM usage is read.")
         form.addRow("Check every:", self.interval_spin)
+        match_widths(self.threshold_spin, self.interval_spin)
 
         self.backend_combo = QComboBox()
         self.backend_combo.addItems([label for _, label in BACKENDS])

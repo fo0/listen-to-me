@@ -165,6 +165,8 @@ from .qtutil import (
     flash_button,
     guard_wheel,
     keep_return_in_field,
+    level_form_labels,
+    match_widths,
     pin_width,
     quiet_button,
     set_status_error,
@@ -185,7 +187,7 @@ from .system_audio import (
 from .engine_fallback import FallbackConfig, describe_transcriber, running_config
 from .engine_fallback_card import EngineFallbackCard
 from .update_switches import AutoUpdateSwitches
-from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info
+from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info, with_beta_badge
 
 log = logging.getLogger(__name__)
 
@@ -992,6 +994,7 @@ class SettingsWindow(QDialog):
         # built, so "dirty" means the user actually changed something.
         self._saved_snapshot = self._collect()
         self._watch_edits(self.stack)
+        level_form_labels(self.stack)
 
     # ------------------------------------------------------ page helpers
 
@@ -1317,31 +1320,6 @@ class SettingsWindow(QDialog):
         return page, layout
 
     @staticmethod
-    def _with_beta_badge(
-        widget: QWidget, info_tooltip: str | None = None, *, info_name: str = "More information"
-    ) -> QWidget:
-        """Place a subtle BETA pill (and optional InfoButton) beside `widget`.
-
-        Pass `info_name` with the tooltip, as "About <topic>" like every other
-        InfoButton: the default name tells a screen reader nothing about which
-        option the button explains."""
-        row = QWidget()
-        hl = QHBoxLayout(row)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(6)
-        centre = Qt.AlignmentFlag.AlignVCenter
-        hl.addWidget(widget, 0, centre)
-        badge = QLabel("BETA")
-        badge.setProperty("role", "beta")
-        badge.setToolTip("Experimental feature — behavior may change in future releases.")
-        hl.addWidget(badge, 0, centre)
-        if info_tooltip:
-            info = InfoButton(info_tooltip, accessible_name=info_name, parent=row)
-            hl.addWidget(info, 0, centre)
-        hl.addStretch(1)
-        return row
-
-    @staticmethod
     def _with_info(widget: QWidget, tooltip: str, *, accessible_name: str = "More information") -> QWidget:
         """Place a compact keyboard-focusable InfoButton beside `widget`."""
         row = QWidget()
@@ -1367,14 +1345,6 @@ class SettingsWindow(QDialog):
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
         return box, form
-
-    @staticmethod
-    def _centre_label(form: QFormLayout, field: QWidget) -> QWidget:
-        """Put a row's label level with its field, and return it: a QFormLayout
-        sets the label of a field taller than a text line a few pixels high."""
-        label = form.labelForField(field)
-        label.setMinimumHeight(field.sizeHint().height())
-        return label
 
     @staticmethod
     def _section(title: str) -> tuple[Collapsible, QFormLayout]:
@@ -1574,7 +1544,7 @@ class SettingsWindow(QDialog):
             live_typing_tip,
         )
         iv.addWidget(
-            self._with_beta_badge(
+            with_beta_badge(
                 self.chk_live_typing, info_tooltip=live_typing_tip, info_name="About live typing"
             )
         )
@@ -1598,7 +1568,7 @@ class SettingsWindow(QDialog):
         clipboard_row = QWidget()
         cr = QHBoxLayout(clipboard_row)
         cr.setContentsMargins(0, 0, 0, 0)
-        cr.setSpacing(8)
+        cr.setSpacing(12)  # as between label and field on the other cards
         clipboard_label = QLabel("Copy the transcript to the clipboard:")
         cr.addWidget(clipboard_label)
         self.clipboard_combo = QComboBox()
@@ -1915,15 +1885,14 @@ class SettingsWindow(QDialog):
         advanced.addRow("", self.chk_vad)
         form.addRow(self.engine_advanced)
         self._engine_form, self._engine_advanced_form = form, advanced
-        for field in (self.model_combo, self.pk_model_combo, self.language_combo):
-            self._centre_label(form, field)
+        match_widths(self.beam_spin, self.cpu_threads_spin)
         # The section's options in the column of the ones above it.
         column = form.labelForField(self.language_combo).sizeHint().width()
         for field in (
             self.device_combo, self.compute_combo, self.beam_spin, self.cpu_threads_spin,
             self.ov_device_combo, self.ov_precision_combo, self.pk_quant_combo,
         ):
-            label = self._centre_label(advanced, field)
+            label = advanced.labelForField(field)
             label.setMinimumWidth(column)
             label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         for signal in (
@@ -2029,8 +1998,6 @@ class SettingsWindow(QDialog):
         self.autoconfig_status = self._hint("", elastic=True, selectable=True)
         sform.addRow("", self.autoconfig_status)
         sform.setRowVisible(self.autoconfig_status, False)
-        for field in (status_row, self.autoconfig_focus_combo, target_row):
-            self._centre_label(sform, field)
         self._hw_form = sform
         layout.addWidget(status)
 
@@ -2083,7 +2050,6 @@ class SettingsWindow(QDialog):
         dir_label = QLabel("Model folder:")
         dir_label.setBuddy(self.model_dir_edit)
         mform.addRow(dir_label, dir_row)
-        self._centre_label(mform, dir_row)
         tools = QWidget()
         tv = QVBoxLayout(tools)
         tv.setContentsMargins(0, 0, 0, 0)
@@ -2609,7 +2575,7 @@ class SettingsWindow(QDialog):
         )
         # Not labelled "push-to-talk" like the microphone's: nobody talks here,
         # the keys are held while the machine plays.
-        self.rb_sys_hold = QRadioButton("Hold — record only while the keys are held down")
+        self.rb_sys_hold = QRadioButton("Hold — record while keys are held")
         self.rb_sys_hold.setToolTip(
             "Recording runs while the full combination is held and stops the moment you "
             "release it — for grabbing a single sentence out of a video."
@@ -2682,6 +2648,7 @@ class SettingsWindow(QDialog):
         )
         self.sys_max_seconds_spin.setAccessibleName("System audio max recording length")
         sys_form.addRow("Max recording length:", self.sys_max_seconds_spin)
+        match_widths(self.max_seconds_spin, self.auto_stop_spin, self.sys_max_seconds_spin)
         self.chk_sys_insert = self._checkbox(
             "Insert the transcript at the cursor",
             self.cfg["system_audio"]["insert_at_cursor"],
@@ -2787,7 +2754,6 @@ class SettingsWindow(QDialog):
         size_label = QLabel("Icon size:")
         size_label.setBuddy(self.icon_size_combo)
         form.addRow(size_label, size_row)
-        self._centre_label(form, size_row)
 
         form = add_card("Transcript bubble")
         # Neither of the two check boxes says *where* the text appears: "Show
@@ -2807,7 +2773,6 @@ class SettingsWindow(QDialog):
         self.preview_seconds_spin.setValue(self._to_int(ocfg["preview_seconds"], 6))
         self.preview_seconds_spin.setToolTip("How long the finished transcript bubble stays visible.")
         form.addRow("Display time:", self.preview_seconds_spin)
-        self._centre_label(form, self.preview_seconds_spin)
         live_preview_tip = (
             "A rolling preview of the recognized text while you speak, in the same bubble. "
             "Transcribes in parallel while recording — works best on a fast machine or with "
@@ -2819,7 +2784,7 @@ class SettingsWindow(QDialog):
             live_preview_tip,
         )
         form.addRow(
-            self._with_beta_badge(
+            with_beta_badge(
                 self.chk_o_live,
                 info_tooltip=live_preview_tip,
                 info_name="About the live transcript preview",
@@ -2946,6 +2911,7 @@ class SettingsWindow(QDialog):
         self._targets_layout.addWidget(row)
         row.chk_enabled.toggled.connect(self._sync_mute_master)
         self._watch_edits(row)
+        level_form_labels(row)
         self._on_edited()
         return row
 
@@ -3119,9 +3085,11 @@ class SettingsWindow(QDialog):
             advanced_form.addRow(text, spin)
             # As wide as the label column of the card's own form, so that the
             # fields stay below one another.
-            label = self._centre_label(advanced_form, spin)
+            label = advanced_form.labelForField(spin)
             label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             label.setMinimumWidth(form.labelForField(key_row).sizeHint().width())
+
+        match_widths(self.a_temp_spin, self.a_timeout_spin)
 
         def summarize(*_args) -> None:
             advanced.set_summary(
@@ -3246,6 +3214,7 @@ class SettingsWindow(QDialog):
         model_row = QWidget()
         mrh = QHBoxLayout(model_row)
         mrh.setContentsMargins(0, 0, 0, 0)
+        mrh.setSpacing(12)  # as between label and field on the other cards
         model_label_widget = QLabel("Model override:")
         mrh.addWidget(model_label_widget)
         self.a_sys_model_edit = QLineEdit(str(sacfg["model"] or ""))
@@ -3505,7 +3474,6 @@ class SettingsWindow(QDialog):
         self.history_days_spin = QSpinBox()
         self.history_days_spin.setRange(0, 3650)
         self.history_days_spin.setSpecialValueText("Never")
-        self.history_days_spin.setSuffix(" days")
         self.history_days_spin.setValue(self._to_int(self.cfg["history_days"], 0))
         self.history_days_spin.setToolTip(
             "Delete transcripts automatically once they are this many days old — for "
@@ -3516,12 +3484,9 @@ class SettingsWindow(QDialog):
         form.addRow("Delete transcripts after:", self.history_days_spin)
         self.recording_days_spin = QSpinBox()
         self.recording_days_spin.setRange(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
-        self.recording_days_spin.valueChanged.connect(
-            lambda days: self.recording_days_spin.setSuffix(_days_suffix(days))
+        self.recording_days_spin.setValue(
+            clamp_retention_days(self.cfg["recording_retention_days"])
         )
-        days = clamp_retention_days(self.cfg["recording_retention_days"])
-        self.recording_days_spin.setValue(days)
-        self.recording_days_spin.setSuffix(_days_suffix(days))  # valueChanged skips an equal value
         self.recording_days_spin.setToolTip(
             "The audio of each take is kept so it can be played and transcribed again "
             "here, then deleted automatically. Only while the history is on."
@@ -3539,8 +3504,16 @@ class SettingsWindow(QDialog):
         stored = self._hint("Stored on this computer only.")
         stored.setWordWrap(False)  # its size hint reserves a second line
         form.addRow("", stored)
-        for spin in (self.history_max_spin, self.history_days_spin, self.recording_days_spin):
-            self._centre_label(form, spin)
+        spins = (self.history_max_spin, self.history_days_spin, self.recording_days_spin)
+        for spin in spins[1:]:
+            spin.setSuffix(_days_suffix(2))  # the longer one, for the width
+        match_widths(*spins)
+        for spin in spins[1:]:
+            spin.valueChanged.connect(
+                lambda days, spin=spin: spin.setSuffix(_days_suffix(days))
+            )
+            spin.setSuffix(_days_suffix(spin.value()))
+        for spin in spins:
             spin.valueChanged.connect(self._sync_history_summary)
         self.chk_history_enabled.toggled.connect(self._sync_history_summary)
         self._sync_history_summary()
@@ -3588,6 +3561,7 @@ class SettingsWindow(QDialog):
 
         # Scrollable list of past transcripts, rendered lazily on first view.
         self._history_scroll = QScrollArea()
+        self._history_scroll.setObjectName("historyList")
         self._history_scroll.setWidgetResizable(True)
         self._history_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._history_scroll.setMinimumHeight(200)
@@ -3595,7 +3569,7 @@ class SettingsWindow(QDialog):
         self._history_scroll.setAccessibleName("Transcripts")
         self._history_inner = QWidget()
         self._history_layout = QVBoxLayout(self._history_inner)
-        self._history_layout.setContentsMargins(2, 2, 2, 2)
+        self._history_layout.setContentsMargins(0, 2, 0, 2)
         self._history_layout.setSpacing(6)
         self._history_layout.addStretch(1)
         self._history_scroll.setWidget(self._history_inner)
@@ -6166,7 +6140,6 @@ class SettingsWindow(QDialog):
         self.update_check_button.clicked.connect(self._check_updates)
         vh.addWidget(self.update_check_button)
         form.addRow("Installed:", ver_row)
-        self._centre_label(form, ver_row)
         self.chk_update_on_start = self._checkbox(
             "Check for updates on startup",
             self.cfg["update_check_on_start"],
@@ -7573,7 +7546,11 @@ class SettingsWindow(QDialog):
         rv.addWidget(body)
         if truncated:
             more_row = QHBoxLayout()
-            more_btn = quiet_button(_HISTORY_MORE_LABEL, _HISTORY_LESS_LABEL)
+            # The label in line with the text: the button's padding and border
+            # (theme.py) reach into the row's margin.
+            more_row.addSpacing(-9)
+            # Not pinned to the wider label: nothing stands beside it.
+            more_btn = quiet_button(_HISTORY_MORE_LABEL)
             more_btn.setAutoDefault(False)
             # Named per row for the reason Copy and Delete are: a screen reader
             # otherwise reads "Show more button" once per collapsed transcript

@@ -88,6 +88,7 @@ for that long. The request itself cannot be recalled once sent; it is left to ru
 out on its own and its answer is discarded.
 
 **Request timeout**, under **Advanced** on the _Connection_ card, decides how
-long a finished dictation is held back waiting for the answer before the raw transcript is inserted instead. Raise it if your
-local model is slow to respond, lower it so an unreachable endpoint fails fast
-rather than delaying every recording by two minutes.
+long a finished dictation is held back waiting for the answer before the raw
+transcript is inserted instead. Raise it if your local model is slow to respond,
+lower it so an unreachable endpoint fails fast rather than delaying every
+recording by two minutes.

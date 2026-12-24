@@ -289,7 +289,7 @@ class HomePage(QWidget):
         wrap.addWidget(scroll)
         inner = QWidget()
         layout = QVBoxLayout(inner)
-        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setContentsMargins(20, 14, 20, 12)  # as SettingsWindow._page
         layout.setSpacing(_SECTION_GAP)
         scroll.setWidget(inner)
 
@@ -558,7 +558,7 @@ class HomePage(QWidget):
 
     def _go_to_model(self) -> None:
         """Parakeet has a model list of its own, and the Engine page shows it
-        only while that backend is selected (the other one is greyed out then)."""
+        only while that backend is selected (the other one is hidden then)."""
         parakeet = getattr(self._window, "pk_model_combo", None)
         shown = parakeet is not None and not parakeet.isHidden()
         self._go("Engine", "pk_model_combo" if shown else "model_combo")

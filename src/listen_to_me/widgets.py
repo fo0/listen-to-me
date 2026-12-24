@@ -148,6 +148,30 @@ def make_label_with_info(
     return container
 
 
+def with_beta_badge(
+    widget: QWidget, info_tooltip: str | None = None, *, info_name: str = "More information"
+) -> QWidget:
+    """Place a subtle BETA pill (and optional InfoButton) beside `widget`.
+
+    Pass `info_name` with the tooltip, as "About <topic>" like every other
+    InfoButton: the default name tells a screen reader nothing about which
+    option the button explains."""
+    row = QWidget()
+    hl = QHBoxLayout(row)
+    hl.setContentsMargins(0, 0, 0, 0)
+    hl.setSpacing(6)
+    centre = Qt.AlignmentFlag.AlignVCenter
+    hl.addWidget(widget, 0, centre)
+    badge = QLabel("BETA")
+    badge.setProperty("role", "beta")
+    badge.setToolTip("Experimental feature — behavior may change in future releases.")
+    hl.addWidget(badge, 0, centre)
+    if info_tooltip:
+        hl.addWidget(InfoButton(info_tooltip, accessible_name=info_name, parent=row), 0, centre)
+    hl.addStretch(1)
+    return row
+
+
 def _not_valid(combo: str) -> str:
     # Key caps, like the line it replaces — not the pynput token.
     return f"{' + '.join(pretty_keys(combo))} is not a valid combination"
