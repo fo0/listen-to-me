@@ -1723,7 +1723,7 @@ class SettingsWindow(QDialog):
     def _build_engine(self, title: str) -> QWidget:
         page, layout = self._page(title)
 
-        engine, form = self._card("Backend && model")
+        engine, form = self._card("Backend and model")
         self.backend_combo = QComboBox()
         self.backend_combo.addItems([label for _, label in BACKENDS])
         self._select_combo(self.backend_combo, backend_label(self.cfg["backend"]))
@@ -2003,7 +2003,7 @@ class SettingsWindow(QDialog):
         self._hw_form = sform
         layout.addWidget(status)
 
-        model_card, mform = self._card("Model status && test")
+        model_card, mform = self._card("Model status and test")
         self.hw_model_label = self._status_value("Not checked yet.")
         mform.addRow("Selected model:", self.hw_model_label)
         # What the loaded model really runs with — the pair "auto" resolved
