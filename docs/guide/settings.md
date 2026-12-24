@@ -308,8 +308,8 @@ in this order:
    efficiency cores counts 6 — unless the processor reports no AVX2; else
    `small`.
 
-**Live typing** (Settings → General) only works with faster-whisper. While it is
-ticked, rules 2 and 3 are skipped, so the recommendation never switches it off
+**Live typing** (Settings → General → _Type while you speak (live)_) only works
+with faster-whisper. While it is ticked, rules 2 and 3 are skipped, so the recommendation never switches it off
 behind your back; with an explicit GPU or NPU target it keeps that engine and
 says that live typing pauses with it.
 

@@ -341,9 +341,9 @@ to the wheel&rsquo;s PortAudio (disables WASAPI loopback).</li>
         "category": "Features",
         "title": "Live typing while you speak (experimental)",
         "body": """
-<p>Enable <b>Settings → General → Live typing</b> to type stable parts of your
-dictation into the focused field while you are still speaking, with the
-remainder inserted as soon as you stop.</p>
+<p>Enable <b>Settings → General → Type while you speak (live)</b> to type stable
+parts of your dictation into the focused field while you are still speaking, with
+the remainder inserted as soon as you stop.</p>
 <ul>
 <li><b>Append-only plain text:</b> never sends Backspace, Enter, or Tab, and
 pauses automatically while <code>Ctrl</code>, <code>Alt</code>,

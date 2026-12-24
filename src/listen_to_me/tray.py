@@ -606,7 +606,7 @@ class Tray:
         act_language = menu.addMenu(self._language_menu)
         act_language.setToolTip(
             "Switch the language the recording is transcribed in — the same "
-            "setting as Settings → Engine → Language, one click away. Naming "
+            "setting as Settings → Engine → Spoken language, one click away. Naming "
             "the language instead of leaving it on “Auto-detect” makes the "
             "recognition more accurate."
         )

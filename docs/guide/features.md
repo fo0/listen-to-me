@@ -106,8 +106,8 @@ Everything Listen To Me does, in detail. The short version is in the
   known by its number alone: the first recording stores the name of the device
   that has that number by then, and a notification names it — if it is not
   yours, select yours again.
-- **Live typing (experimental)** — start typing while you are still speaking:
-  parts of the transcript that have become stable are typed at the cursor
+- **Live typing (experimental)** — start typing while you are still speaking
+  (Settings → General → _Type while you speak (live)_): parts of the transcript that have become stable are typed at the cursor
   during the recording, the rest follows right after you stop. Strictly
   append-only (never deletes or corrects) and plain text only — no Enter/Tab,
   and typing pauses while Ctrl/Alt/Shift/Win is held so no accidental key
