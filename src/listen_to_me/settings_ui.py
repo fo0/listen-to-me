@@ -113,6 +113,7 @@ from .choices import (
     openvino_supports_model,
     testable_microphone,
 )
+from .collapsible import Collapsible, reveal
 from .cpuinfo import MAX_CPU_THREADS, resolve_cpu_threads
 from .config import (
     DEFAULT_ASSISTANT_PROMPT,
@@ -3930,8 +3931,16 @@ class SettingsWindow(QDialog):
 
     def _go_to_setting(self, title: str, widget: QWidget) -> None:
         """Open page `title` with `widget` scrolled into view and focused — a
-        pick in "Find a setting" lands on the option, not on top of its page."""
+        pick in "Find a setting" lands on the option, not on top of its page.
+        Folded sections around it open; one that is itself the target opens
+        too and takes the focus on its header."""
         self._show_page(title)
+        if isinstance(widget, Collapsible):
+            widget = widget.header
+        reveal(widget)
+        # What just opened is laid out on the next event-loop turn, and the
+        # scroll position is worked out from the geometry now.
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         scroll = self.stack.widget(self._page_index[title]).findChild(QScrollArea)
         if scroll is not None:
             scroll.ensureWidgetVisible(widget)

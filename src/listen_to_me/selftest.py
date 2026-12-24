@@ -18641,6 +18641,7 @@ def _settings_can_be_found_by_name():
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QPushButton
 
+    from listen_to_me.collapsible import Collapsible
     from listen_to_me.settings_search import SEPARATOR, match_entries, setting_label
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
@@ -18656,6 +18657,8 @@ def _settings_can_be_found_by_name():
     assert setting_label(label) == ("Global hotkey", field)
     assert setting_label(QLabel("A hint without a field.")) is None
     assert setting_label(QPushButton("Save")) is None
+    section = Collapsible("Speed & memory")
+    assert setting_label(section) == ("Speed & memory", section.header)
     assert setting_label(QCheckBox("Save && close"))[0] == "Save & close"
     with tempfile.TemporaryDirectory() as tmp:
         window = SettingsWindow(_StubApp(Path(tmp)))
@@ -18691,6 +18694,271 @@ def _settings_can_be_found_by_name():
             assert not search.open("Nothing like this — Nowhere")
         finally:
             window.deleteLater()
+
+
+def _section_opens_and_folds():
+    """A Collapsible toggles as a whole row by mouse, Space and Enter — which
+    must not reach the dialog's default button — says its state to a screen
+    reader, keeps the focus when it folds and reports each change once."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QAccessible
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QCheckBox, QDialog, QPushButton, QVBoxLayout
+
+    from listen_to_me.collapsible import Collapsible
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    dialog = QDialog()
+    try:
+        outer = QVBoxLayout(dialog)
+        section = Collapsible("Speed & memory")
+        option = QCheckBox("Option")
+        QVBoxLayout(section.content).addWidget(option)
+        outer.addWidget(section)
+        outer.addStretch()
+        save, saved, changes = QPushButton("Save"), [], []
+        save.setDefault(True)
+        save.clicked.connect(lambda: saved.append(True))
+        outer.addWidget(save)
+        section.toggled.connect(changes.append)
+        dialog.resize(420, 300)
+        dialog.show()
+        dialog.activateWindow()
+        app.processEvents()
+
+        header = section.header
+        assert section.title() == "Speed & memory" and not section.is_expanded()
+        assert not option.isVisible()
+        section.set_expanded(False)
+        assert changes == [], "folding a folded section was reported"
+
+        def voiced() -> tuple[str, str]:
+            interface = QAccessible.queryAccessibleInterface(header)
+            assert interface.role() == QAccessible.Role.Button, interface.role()
+            assert not interface.state().checkable, "voiced as a check box"
+            return (interface.text(QAccessible.Text.Name),
+                    interface.text(QAccessible.Text.Description))
+
+        assert voiced() == ("Speed & memory", "Collapsed")
+        section.set_summary("8 threads")
+        assert voiced() == ("Speed & memory", "Collapsed, 8 threads")
+
+        assert header._shown_texts() == ("Speed & memory", "8 threads"), "cut although it fits"
+        # The whole row, not just the chevron or the title.
+        assert header.width() == section.width()
+        far_end = QPoint(header.width() - 4, header.height() // 2)
+        QTest.mouseClick(header, Qt.MouseButton.LeftButton, pos=far_end)
+        assert section.is_expanded() and option.isVisible()
+        assert voiced() == ("Speed & memory", "Expanded, 8 threads")
+        header.setFocus()
+        for key in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            before = section.is_expanded()
+            QTest.keyClick(header, key)
+            assert section.is_expanded() is not before, f"{key} toggles nothing"
+        assert changes == [True, False, True, False], changes
+        assert not saved, "Enter reached the default button"
+
+        section.set_expanded(True)
+        option.setFocus()
+        assert dialog.focusWidget() is option
+        section.set_expanded(False)
+        assert dialog.focusWidget() is header, repr(dialog.focusWidget())
+        save.setFocus()
+        section.set_expanded(True)
+        section.set_expanded(False)
+        assert dialog.focusWidget() is save, "a section took a focus that was not in it"
+
+        # A summary that does not fit stays readable, and never widens the page.
+        assert header.toolTip() == ""
+        narrow = header.minimumSizeHint().width()
+        long = "Several settings that differ from their defaults, " * 4
+        section.set_summary(long)
+        assert header.toolTip() == long.strip()
+        assert header.minimumSizeHint().width() == narrow
+        section.set_expanded(True)
+        assert header.toolTip() == "", "the tooltip names a summary that is not shown"
+    finally:
+        _delete_now(app, dialog)
+
+
+def _section_header_follows_the_color_scheme():
+    """The header paints itself in the live theme colours, so a light/dark
+    switch while the window is open leaves no chevron in the old palette."""
+    from PySide6.QtGui import QColor
+
+    from listen_to_me import theme
+    from listen_to_me.collapsible import Collapsible
+
+    app = _ensure_qapp()
+    section = Collapsible("Section")
+    real = theme.tokens
+    try:
+        section.resize(300, section.sizeHint().height())
+        section.show()
+
+        def chevron(expanded: bool):
+            section.set_expanded(expanded)
+            app.processEvents()
+            header = section.header
+            return header.grab(header.rect().adjusted(0, 0, 18 - header.width(), 0)).toImage()
+
+        def darkest_and_lightest(image) -> tuple[int, int]:
+            shades = [
+                QColor(image.pixel(x, y)).lightness()
+                for x in range(3, image.width() - 3) for y in range(3, image.height() - 3)
+            ]
+            return min(shades), max(shades)
+
+        for tokens in (theme._LIGHT, theme._DARK):
+            theme.tokens = lambda tokens=tokens: tokens
+            theme._refresh(app)
+            folded = chevron(False)
+            assert folded != chevron(True), "folded and open look the same"
+            low, high = darkest_and_lightest(folded)
+            assert high - low > 60, f"the chevron is invisible: {low}..{high}"
+    finally:
+        theme.tokens = real
+        theme._refresh(app)
+        _delete_now(app, section)
+
+
+def _search_reaches_into_folded_sections():
+    """"Find a setting" lists what only a folded section hides, not what is
+    hidden for a reason of its own, and a pick opens the sections around the
+    option, scrolls to it and focuses it — in the real window, on a long page."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import (
+        QCheckBox, QFrame, QGroupBox, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget,
+    )
+
+    from listen_to_me.collapsible import Collapsible, Expandable, reveal, shown_when_open
+    from listen_to_me.settings_search import SEPARATOR
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    class Row(QFrame, Expandable):
+        """A row with a header of its own, as the Integrations page has them."""
+
+        def __init__(self):
+            super().__init__()
+            self.enabled, self.body = QCheckBox("Row enabled"), QWidget()
+            self.mode, self.unused = QCheckBox("Row mode"), QCheckBox("Row unused")
+            box, body = QVBoxLayout(self), QHBoxLayout(self.body)
+            box.addWidget(self.enabled)
+            box.addWidget(self.body)
+            body.addWidget(self.mode)
+            body.addWidget(self.unused)
+            self.unused.hide()
+            self.body.hide()
+
+        def is_expanded(self) -> bool:
+            return not self.body.isHidden()
+
+        def set_expanded(self, on: bool) -> None:
+            self.body.setVisible(on)
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            page = window.stack.widget(window._page_index["General"])
+            scroll = page.findChild(QScrollArea)
+            card = QGroupBox("Probe card")
+            in_card = QVBoxLayout(card)
+            outer, inner = Collapsible("Probe section"), Collapsible("Probe inner")
+            deep, unavailable = QCheckBox("Probe deep"), QCheckBox("Probe unavailable")
+            twins = [QCheckBox("Probe twin"), QCheckBox("Probe twin")]
+            in_outer, in_inner = QVBoxLayout(outer.content), QVBoxLayout(inner.content)
+            for index in range(30):  # taller than the viewport by itself
+                in_outer.addWidget(QLabel(f"Filler {index}"))
+            in_outer.addWidget(twins[0])
+            in_outer.addWidget(inner)
+            in_inner.addWidget(unavailable)
+            in_inner.addWidget(deep)
+            unavailable.hide()
+            beside = QCheckBox("Probe beside the fold")  # hidden, but not by folding
+            outer.layout().addWidget(beside)
+            beside.hide()
+            row = Row()
+            for widget in (twins[1], outer, row):
+                in_card.addWidget(widget)
+            content = scroll.widget().layout()
+            content.insertWidget(content.count() - 1, card)
+            window.show()
+            app.processEvents()
+
+            search = window.settings_search
+
+            def indexed() -> dict:
+                search.refresh()
+                return {
+                    key.rsplit(SEPARATOR, 1)[0]: target
+                    for key, (title, target) in search._index.items() if title == "General"
+                }
+
+            def probes(index: dict) -> dict:
+                return {k: v for k, v in index.items() if k.startswith(("Probe", "Row"))}
+
+            def fold() -> None:
+                inner.set_expanded(False)
+                outer.set_expanded(False)
+                row.set_expanded(False)
+
+            found = probes(indexed())
+            assert found == {
+                "Probe card": card,
+                "Probe section": outer.header,
+                "Probe inner": inner.header,
+                "Probe deep": deep,
+                "Probe section: Probe twin": twins[0],
+                "Probe card: Probe twin": twins[1],
+                "Row enabled": row.enabled,
+                "Row mode": row.mode,
+            }, sorted(found)
+            assert not outer.is_expanded() and not inner.is_expanded(), "indexing opened it"
+            reveal(deep)
+            reveal(row.mode)
+            assert outer.is_expanded() and inner.is_expanded() and row.is_expanded()
+            assert probes(indexed()) == found, "opening a section changed what is found"
+            fold()
+            outer.hide()
+            assert not shown_when_open(deep, page), "a section that is not offered at all"
+            outer.show()
+
+            opened: list[str] = []
+            outer.toggled.connect(lambda on: opened.append(f"outer {on}"))
+            inner.toggled.connect(lambda on: opened.append(f"inner {on}"))
+
+            def go(target, focused) -> None:
+                window._show_page("Overlay")
+                scroll.verticalScrollBar().setValue(0)
+                app.processEvents()
+                window._go_to_setting("General", target)
+                for _ in range(3):  # at once, and still after the page settled
+                    view = scroll.viewport()
+                    top = focused.mapTo(view, QPoint(0, 0)).y()
+                    assert focused.isVisible(), f"{focused} is still folded away"
+                    assert window.focusWidget() is focused, repr(window.focusWidget())
+                    assert 0 <= top and top + focused.height() <= view.height(), (
+                        f"{focused} is at {top}, outside the {view.height()} px viewport"
+                    )
+                    app.processEvents()
+
+            go(deep, deep)
+            assert opened == ["outer True", "inner True"], opened
+            fold()
+            go(row.mode, row.mode)
+            assert row.is_expanded() and not outer.is_expanded(), "opened an unrelated section"
+            # The section itself, by its search entry or as the widget.
+            for target in (inner.header, inner):
+                fold()
+                go(target, inner.header)
+                assert outer.is_expanded() and inner.is_expanded()
+        finally:
+            _delete_now(app, window)
 
 
 def _settings_search_takes_ctrl_f():
@@ -29504,6 +29772,9 @@ _LIGHT_CHECKS = [
     ("settings window reopens as it was left", _settings_window_reopens_as_it_was_left),
     ("minimized settings come back", _minimized_settings_come_back),
     ("settings can be found by name", _settings_can_be_found_by_name),
+    ("section opens and folds", _section_opens_and_folds),
+    ("section header follows the color scheme", _section_header_follows_the_color_scheme),
+    ("settings search reaches into folded sections", _search_reaches_into_folded_sections),
     ("settings pages step with Ctrl+Tab", _settings_pages_step_with_ctrl_tab),
     ("settings search takes Ctrl+F", _settings_search_takes_ctrl_f),
     ("page keys work from the sidebar", _page_keys_work_from_the_sidebar),

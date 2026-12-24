@@ -513,6 +513,16 @@ def _qss(t: dict) -> str:
         font-weight: 700;
         letter-spacing: 1px;
     }}
+    /* Header row of a section that opens on demand (collapsible.py): no box of
+       its own inside a card. The transparent border reserves the ring's space. */
+    QToolButton[role="collapse"] {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 6px;
+    }}
+    QToolButton[role="collapse"]:hover {{ background: {t["hover"]}; }}
+    QToolButton[role="collapse"]:pressed {{ background: {t["alt"]}; }}
+    QToolButton[role="collapse"]:focus {{ border-color: {ACCENT}; }}
 
     QGroupBox {{
         border: 1px solid {t["border"]};
