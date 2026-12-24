@@ -66,7 +66,7 @@ To get those backends too, install their packages (the same versions
 [`desktop-release.yml`](../../.github/workflows/desktop-release.yml) installs):
 
 ```bash
-pip install "openvino-genai>=2025.2" "huggingface_hub>=2.5.0" "onnx-asr[cpu,hub]>=0.12"
+pip install "openvino-genai>=2025.2" "huggingface_hub>=2.8.0" "onnx-asr[cpu,hub]>=0.12"
 ```
 
 and add these four flags to the `pyinstaller` call above:

@@ -8,8 +8,8 @@ pyperclip>=1.11.0
 requests>=2.34.2
 # Optional Intel GPU/NPU backend — not installed by default. The complete path
 # is `pip install -e ".[openvino]"`: that extra is two packages, openvino-genai
-# plus huggingface_hub>=2.5.0 for the model download. Installing the backend by
-# name therefore means `pip install openvino-genai "huggingface_hub>=2.5.0"`
+# plus huggingface_hub>=2.8.0 for the model download. Installing the backend by
+# name therefore means `pip install openvino-genai "huggingface_hub>=2.8.0"`
 # (or uncomment):
 # openvino-genai>=2025.2
 # Optional NVIDIA Parakeet backend (fast multilingual ONNX engine) — use
