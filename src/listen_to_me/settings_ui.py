@@ -438,6 +438,16 @@ def _days_suffix(days: int) -> str:
     return " day" if days == 1 else " days"
 
 
+class _HistoryList(QWidget):
+    """What the History page scrolls: the rows, one below the other."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt naming)
+        """Without the height at that width, which nothing here uses. Qt would
+        lay every transcript out again to tell it, whenever a new row changes
+        the width: 300 of them hold the app up for half a second (#543)."""
+        return self.layout().sizeHint()
+
+
 class _HistoryRow(QFrame):
     """One entry of the History list: when it was recorded and the actions on
     the first line (`header`), the text below it (`lines`)."""
@@ -3584,7 +3594,7 @@ class SettingsWindow(QDialog):
         self._history_scroll.setMinimumHeight(120)
         # A Tab stop of its own, like the page around it (see _page).
         self._history_scroll.setAccessibleName("Transcripts")
-        self._history_inner = QWidget()
+        self._history_inner = _HistoryList()
         self._history_layout = QVBoxLayout(self._history_inner)
         self._history_layout.setContentsMargins(0, 2, 0, 2)
         self._history_layout.setSpacing(6)

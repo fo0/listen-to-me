@@ -1616,7 +1616,10 @@ def _failed_takes_are_kept_for_a_retry():
 
             store_module.open = _locked  # shadows the builtin inside the module
             try:
-                assert store.entries() == [] and store.purge_expired() == 0
+                started = FailedTakes(folder)  # has not read any of them yet
+                assert started.entries() == [] and started.purge_expired() == 0
+                # One that was read before does not need its file to be listed.
+                assert [e["id"] for e in store.entries()] == [good["id"]]
             finally:
                 del store_module.open
             assert (folder / f"{good['id']}.wav").exists(), "a locked take was deleted"
@@ -1640,6 +1643,14 @@ def _failed_takes_are_kept_for_a_retry():
             assert [e["id"] for e in store.entries()] == [good["id"]]
             assert not (folder / f"{'9' * 32}.wav").exists()
             (folder / f"{'9' * 32}.json").rmdir()
+            # A link there is a broken take like any other, even one that leads
+            # to itself: asking for its target raises, and that must not cost
+            # the listing, the purge and every new take.
+            if os.name == "posix":
+                loop = folder / f"{'9' * 32}.json"
+                loop.symlink_to(loop.name)
+                assert [e["id"] for e in store.entries()] == [good["id"]]
+                assert not loop.is_symlink()
             # A "[[[[…" json overflows the decoder's recursion: corrupt, dropped
             # — and the rest of the store keeps working (retention included).
             deep = "c" * 32
@@ -1853,6 +1864,52 @@ def _failed_takes_are_kept_for_a_retry():
     assert row_status({"status": "ok"}) == (
         "Recording — its transcript is not in the history", "hint", ""
     )
+
+
+def _kept_takes_are_read_again_only_when_they_changed():
+    """Every take asks for the list of the kept recordings several times, on
+    the main thread as well. Each listing opened the json of every one of them,
+    which made the app hang once a day had seen a few hundred takes (#543)."""
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.failed_takes import FailedTakes
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / "failed-takes"
+        keep = FailedTakes(folder).keep
+        first, second, third = (
+            keep([0.1] * 1600, SOURCE_MIC, "boom")["id"] for _ in range(3)
+        )
+        store = FailedTakes(folder)
+        load, opened = store._load, []
+
+        def counted(file):
+            opened.append(Path(file).stem)
+            return load(file)
+
+        store._load = counted
+
+        def listed() -> dict:
+            opened.clear()
+            return {take["id"]: take["error"] for take in store.entries()}
+
+        assert listed() == dict.fromkeys((first, second, third), "boom")
+        assert sorted(opened) == sorted((first, second, third)), opened
+        assert len(listed()) == 3 and not opened, opened
+        # What the app writes itself counts even when the file looks the same
+        # afterwards: two writes in a row can have one time and size.
+        path = folder / f"{first}.json"
+        before = path.stat()
+        assert store.update_error(first, "bang")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert path.stat().st_size == before.st_size
+        assert listed()[first] == "bang" and opened == [first], opened
+        # Changed or deleted by hand.
+        path = folder / f"{second}.json"
+        path.write_text(path.read_text(encoding="utf-8").replace("boom", "by hand"), "utf-8")
+        for suffix in ("json", "wav"):
+            (folder / f"{third}.{suffix}").unlink()
+        assert listed() == {first: "bang", second: "by hand"}
+        assert opened == [second], opened
 
 
 def _history_preview_cuts_long_transcripts():
@@ -22009,6 +22066,79 @@ def _history_page_joins_recordings_to_transcripts():
             again.deleteLater()
 
 
+def _take_costs_the_settings_window_little():
+    """What the settings window does for a take delays the text and holds the app
+    up (#543). An open History page gets one row for it and measures no other:
+    Qt asked all of them for their height at a width nothing is drawn in. And
+    Home lists the kept recordings only while it is on screen — a closed window
+    hears of every take until the next one is opened."""
+    import time
+
+    from listen_to_me import settings_ui as settings_module
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.failed_takes import FailedTakes
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+
+    from PySide6.QtWidgets import QLabel
+
+    measured: list[str] = []
+
+    class _Label(QLabel):
+        def heightForWidth(self, width):  # noqa: N802 (Qt naming)
+            measured.append(self.text())
+            return super().heightForWidth(width)
+
+    def settle() -> None:
+        for _ in range(5):  # shown, then laid out: more than one round
+            app.processEvents()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.failed_takes = store = FailedTakes(Path(tmp) / "failed-takes")
+        stub.retrying_take, stub.player = None, _FakePlayer()
+        stub.history.clear()
+        now = time.time()
+        for index in range(12):
+            stub.history.add(f"Transcript {index}.", timestamp=now - 200 + index)
+        window = settings_module.SettingsWindow(stub)
+        real_label = settings_module.QLabel
+        settings_module.QLabel = _Label
+        try:
+            window._show_page("History")
+            window.show()
+            settle()
+            assert "Transcript 0." in measured, "the rows were never laid out"
+            measured.clear()
+            store.keep([0.1] * 16000, SOURCE_MIC, status="pending")
+            stub.state = "processing"
+            window.set_app_state("processing")
+            window.history_changed()
+            settle()
+            assert len(window._history_rows()) == 13, "the take got no row"
+            again = [text for text in measured if text.startswith("Transcript ")]
+            assert not again, f"{len(again)} heights measured for rows that stayed"
+
+            listings: list[int] = []
+            entries = store.entries
+            store.entries = lambda: listings.append(1) or entries()
+            window._show_page("Home")
+            assert listings, "Home did not look for failed recordings"
+            for state, on_screen in (("idle", True), ("recording", False)):
+                if not on_screen:
+                    window.hide()
+                listings.clear()
+                stub.state = state
+                window.set_app_state(state)
+                assert bool(listings) is on_screen, (state, listings)
+        finally:
+            settings_module.QLabel = real_label
+            window.force_close()
+            window.deleteLater()
+
+
 def _history_page_belongs_to_the_transcripts():
     """Settings → History opens on the transcripts: its settings are folded
     into one line that says what applies, and at the window's default size at
@@ -31851,6 +31981,8 @@ _LIGHT_CHECKS = [
     ("transcribing again makes the last transcript copyable",
      _transcribe_again_makes_the_last_transcript_copyable),
     ("failed takes are kept for a retry", _failed_takes_are_kept_for_a_retry),
+    ("kept takes are read again only when they changed",
+     _kept_takes_are_read_again_only_when_they_changed),
     ("failed takes stay on this machine", _failed_takes_stay_on_this_machine),
     ("CLI flags", _cli_flags),
     ("recording length warning", _recording_length_warning),
@@ -32089,6 +32221,7 @@ _LIGHT_CHECKS = [
     ("surfaces name an unreadable history", _surfaces_name_an_unreadable_history),
     ("history page lists a failed take", _history_page_lists_a_failed_take),
     ("history page joins recordings to transcripts", _history_page_joins_recordings_to_transcripts),
+    ("a take costs the settings window little", _take_costs_the_settings_window_little),
     ("history page belongs to the transcripts", _history_page_belongs_to_the_transcripts),
     ("history days follow the calendar", _history_days_follow_the_calendar),
     ("row actions are quiet", _row_actions_are_quiet),

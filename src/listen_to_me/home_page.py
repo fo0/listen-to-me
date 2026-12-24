@@ -1209,4 +1209,5 @@ class HomePage(QWidget):
                 # (App replaces it on the next open) and a background page is
                 # refreshed by _on_page_changed when it is shown again.
                 self._refresh_recent()
-        self._refresh_alert_bar()
+        if self.isVisible():  # for the same reason: it lists the kept recordings
+            self._refresh_alert_bar()
