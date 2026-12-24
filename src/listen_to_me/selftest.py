@@ -18910,6 +18910,8 @@ def _menus_give_every_entry_its_own_key():
     _ensure_qapp()
     import types
 
+    from PySide6.QtCore import QPoint
+
     from listen_to_me import tray as tray_module
     from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
     from listen_to_me.menu_keys import MENU_KEYS, menu_text
@@ -19034,6 +19036,18 @@ def _menus_give_every_entry_its_own_key():
             for surface in (tray, overlay):
                 assert surface._act_copy.isEnabled()
                 assert "clipboard" in surface._act_copy.toolTip()
+            # Also in a menu that is open when the transcript arrives.
+            for surface in (tray, overlay):
+                stub.history.clear()
+                stub.state = "processing"
+                opened()
+                surface._menu.popup(QPoint(0, 0))
+                assert not surface._act_copy.isEnabled() and not surface._act_toggle.isEnabled()
+                stub.history.add("Something to copy")
+                stub.state = "idle"
+                surface.set_state("idle")
+                assert surface._act_copy.isEnabled() and surface._act_toggle.isEnabled()
+                surface._menu.hide()
         finally:
             overlay.destroy()
             tray.stop()
@@ -29989,6 +30003,7 @@ def _footer_says_what_is_not_saved():
     something Save would write: after an edit on any page, on an app row added
     later too, gone once the value is back or a tray choice moved the config
     under the open window. A confirmation or an error keeps the line."""
+    from listen_to_me.choices import language_label
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.qtutil import set_status_feedback
 
@@ -30062,6 +30077,11 @@ def _footer_says_what_is_not_saved():
             stub.cfg["language"] = "de"
             window.sync_language()
             assert shown() == ""
+            window._select_combo(window.language_combo, language_label("fr"))
+            assert shown() == note_text
+            stub.cfg["language"] = "fr"
+            window.sync_language()
+            assert shown() == "", "the tray's language left the note behind"
             window.chk_o_enabled.toggle()
             assert shown() == note_text
             stub.cfg["overlay"]["enabled"] = window.chk_o_enabled.isChecked()
