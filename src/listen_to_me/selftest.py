@@ -29892,17 +29892,71 @@ def _forms_of_the_settings_pages_line_up():
 
 def _pages_share_their_edges():
     """What a page of the settings window starts with, and every card on it,
-    has the same left and right edge as on the other pages. On History "Show
-    more" begins where the transcript above it does, and so does "Show less"."""
+    has the same left and right edge as on the other pages, also where the
+    window is wider than a page gets: then the page is in the middle. On History
+    "Show more" begins where the transcript above it does, and so does "Show
+    less"."""
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtGui import QColor
     from PySide6.QtWidgets import QFrame, QGroupBox, QLabel, QPushButton, QScrollArea
 
+    from listen_to_me import qtutil, theme
     from listen_to_me import settings_ui as _settings_module
-    from listen_to_me import theme
     from listen_to_me.settings_ui import SettingsWindow
 
     app = _themed_qapp()
+
+    def _edges(window) -> dict[tuple[int, int], set[str]]:
+        """The room left and right of every card, and the pages that have it."""
+        edges = {}
+        for name, index in window._page_index.items():
+            window.stack.setCurrentIndex(index)
+            for _ in range(3):
+                app.processEvents()
+            page = window.stack.currentWidget()
+            cards = page.findChildren(QGroupBox) + page.findChildren(QFrame, "hero")
+            if name == "History":
+                cards += [f for f in page.findChildren(QFrame) if f.property("card") == "row"]
+            areas = [
+                area for area in page.findChildren(QScrollArea)
+                if area.verticalScrollBar().isVisible()
+                and area.verticalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAlwaysOn
+            ]
+            for card in cards:
+                if card.isVisible():
+                    left = card.mapTo(page, QPoint(0, 0)).x()
+                    # A page's own bar lies in its margin (fit_page); only the
+                    # list of History makes room for one that comes and goes.
+                    bars = sum(
+                        area.width() - area.viewport().width()
+                        for area in areas if area.isAncestorOf(card)
+                    )
+                    right = page.width() - left - card.width() - bars
+                    edges.setdefault((left, right), set()).add(name)
+        return edges
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # A narrower page instead of a wider window: a small screen has no room for one.
+        real_width = qtutil.PAGE_WIDTH
+        qtutil.PAGE_WIDTH = 640
+        try:
+            window = SettingsWindow(_StubApp(Path(tmp)))
+        finally:
+            qtutil.PAGE_WIDTH = real_width
+        try:
+            window._refresh_history()
+            window.show()
+            edges = _edges(window)
+            assert len(edges) == 1, edges
+            (left, right), pages = edges.popitem()
+            width = window.stack.width()
+            assert abs(left - right) <= 1 and width - left - right == 640 - 40, (left, right, width)
+            assert {"Home", "Engine", "History"} <= pages, pages
+            assert window._help_browser.width() == 640 - 40, window._help_browser.width()
+        finally:
+            window.force_close()
+            _delete_now(app, window)
+
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
         for entry in stub.history.entries():
@@ -29913,31 +29967,7 @@ def _pages_share_their_edges():
         try:
             window._refresh_history()
             window.show()
-            edges = {}
-            for name, index in window._page_index.items():
-                window.stack.setCurrentIndex(index)
-                for _ in range(3):
-                    app.processEvents()
-                page = window.stack.currentWidget()
-                cards = page.findChildren(QGroupBox) + page.findChildren(QFrame, "hero")
-                if name == "History":
-                    cards += [f for f in page.findChildren(QFrame) if f.property("card") == "row"]
-                areas = [
-                    area for area in page.findChildren(QScrollArea)
-                    if area.verticalScrollBar().isVisible()
-                    and area.verticalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAlwaysOn
-                ]
-                for card in cards:
-                    if card.isVisible():
-                        left = card.mapTo(page, QPoint(0, 0)).x()
-                        # A page's own bar lies in its margin (keep_bar_room); only
-                        # the list of History makes room for one that comes and goes.
-                        bars = sum(
-                            area.width() - area.viewport().width()
-                            for area in areas if area.isAncestorOf(card)
-                        )
-                        right = page.width() - left - card.width() - bars
-                        edges.setdefault((left, right), set()).add(name)
+            edges = _edges(window)
             assert len(edges) == 1, edges
             assert {"Home", "Engine", "History"} <= next(iter(edges.values())), edges
 

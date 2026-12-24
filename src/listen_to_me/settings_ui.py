@@ -157,14 +157,15 @@ from .prompt_window import (
 )
 from .qtutil import (
     busy_cursor,
+    cap_page,
     clear_on_escape,
     copy_to_clipboard,
     copy_with_feedback,
     elastic_combo,
     elastic_label,
+    fit_page,
     flash_button,
     guard_wheel,
-    keep_bar_room,
     keep_return_in_field,
     level_form_labels,
     let_shrink,
@@ -1323,7 +1324,21 @@ class SettingsWindow(QDialog):
         layout.setContentsMargins(20, 14, 20, 16)
         layout.setSpacing(12)
         scroll.setWidget(inner)
-        keep_bar_room(scroll)
+        fit_page(scroll)
+        return page, layout
+
+    @staticmethod
+    def _still_page() -> tuple[QWidget, QVBoxLayout]:
+        """A page that does not scroll as a whole, for one that is mostly a list
+        or a document with a scroll bar of its own; as wide as `_page`."""
+        page, body = QWidget(), QWidget()
+        wrap = QHBoxLayout(page)
+        wrap.setContentsMargins(0, 0, 0, 0)
+        wrap.addWidget(body)
+        cap_page(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(20, 14, 20, 16)
+        layout.setSpacing(10)
         return page, layout
 
     @staticmethod
@@ -3447,10 +3462,7 @@ class SettingsWindow(QDialog):
         self.history_settings.set_summary(" · ".join(parts))
 
     def _build_history(self, title: str) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(20, 14, 20, 16)
-        layout.setSpacing(10)
+        page, layout = self._still_page()
 
         # Folded: set once, while the transcripts are what the page is opened for.
         top = QFrame()
@@ -3730,10 +3742,7 @@ class SettingsWindow(QDialog):
     def _build_help(self, title: str) -> QWidget:
         from . import help_content
 
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(20, 14, 20, 16)
-        layout.setSpacing(10)
+        page, layout = self._still_page()
 
         # Find in page + compact topic jump toolbar pinned above the document.
         find_row = QWidget()

@@ -2,9 +2,10 @@
 pixmaps/icons, the wheel guard for value widgets on scrollable pages, the
 Return and Escape guards for search fields inside a dialog, the width cap
 for combo boxes with unbounded item texts, the font-derived height for boxes that
-should show a fixed number of lines, one width for the number fields of a
-card, form labels level with their field, the Tab order of lists rebuilt at
-runtime, the wait cursor for a blocking main-thread call, and the one clipboard
+should show a fixed number of lines, the width of a settings page, one width
+for the number fields of a card, form labels level with their field, the Tab
+order of lists rebuilt at runtime, the wait cursor for a blocking main-thread
+call, and the one clipboard
 path every "Copy" in the app uses — plus the button feedback that reports how
 that copy went, and the generic on-the-button confirmation every one-shot
 action uses.
@@ -480,8 +481,20 @@ def pin_width(button, *labels: str) -> None:
     button.setMinimumWidth(width_for(button, *labels))
 
 
-def keep_bar_room(scroll) -> None:
-    """Keep the page in `scroll` as wide without its scroll bar as with it.
+# A settings page grows with the window up to this width, then it stays in the
+# middle: across a maximized window "Copy" stood a metre of pixels away from the
+# transcript it belongs to.
+PAGE_WIDTH = 1000
+
+
+def cap_page(body) -> None:
+    """Keep `body`, alone in its layout, within the width of a page."""
+    body.setMaximumWidth(PAGE_WIDTH)
+
+
+def fit_page(scroll) -> None:
+    """Keep the page in `scroll` as wide without its scroll bar as with it, and
+    within the width of a page.
 
     A bar that comes and goes takes its width off the page, so opening a
     section moved the very button that had been clicked. The bar keeps its
@@ -491,11 +504,14 @@ def keep_bar_room(scroll) -> None:
     scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
     bar.setEnabled(bar.maximum() > bar.minimum())
     bar.rangeChanged.connect(lambda low, high: bar.setEnabled(high > low))
-    layout = scroll.widget().layout()
-    margins = layout.contentsMargins()
+    page = scroll.widget()
+    margins = page.layout().contentsMargins()
     bar.ensurePolished()
-    margins.setRight(max(0, margins.right() - bar.sizeHint().width()))
-    layout.setContentsMargins(margins)
+    room = bar.sizeHint().width()
+    margins.setRight(max(0, margins.right() - room))
+    page.layout().setContentsMargins(margins)
+    page.setMaximumWidth(PAGE_WIDTH - room)  # in line with cap_page
+    scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
 
 
 def match_widths(*fields) -> None:
