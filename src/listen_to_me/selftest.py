@@ -31754,6 +31754,8 @@ _FRONT_CHECKS = {"tray menu gives the front back", "Windows names its front and 
 
 
 def _run_checks(checks, imports=()) -> int:
+    import gc
+
     from listen_to_me import foreground
 
     lines: list[str] = []
@@ -31779,6 +31781,10 @@ def _run_checks(checks, imports=()) -> int:
             lines.append(f"FAIL {name}\n{traceback.format_exc()}")
         finally:
             foreground._shell_in_front = shell_in_front
+            # Frees the windows a check has let go of. Left to run by itself, the
+            # collector did that at times in the middle of a later check's
+            # apply_theme(), where Qt walks over every widget there is: a crash.
+            gc.collect()
 
     for name, fn in checks:
         check(name, fn)
