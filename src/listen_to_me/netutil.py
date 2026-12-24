@@ -37,7 +37,7 @@ import os
 import re
 import threading
 import traceback
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +139,26 @@ def secret_forms(url: str, *plain: str) -> tuple[str, ...]:
     # urllib drops these three from a URL, wherever they are.
     found += [re.sub("[\t\r\n]", "", secret) for secret in found]
     return tuple({form for secret in found if secret for form in (secret, unquote(secret))})
+
+
+def url_tokens(url: str) -> tuple[str, ...]:
+    """What may be a token behind the host of `url`: every value of its query,
+    and a path segment too long to be a plain name like "v1" or "openai"."""
+    path, _, query = _authority(url)[1].partition("?")
+    values = [pair.partition("=")[2] or pair for pair in query.split("&")]
+    return tuple(values + [segment for segment in path.split("/") if len(segment) >= 16])
+
+
+def netrc_secrets(url: str) -> tuple[str, ...]:
+    """`secret_forms` of the `~/.netrc` entry `requests` uses for `url`. ()
+    without one, or without requests."""
+    try:
+        from requests.utils import get_netrc_auth
+
+        user, password = (quote(part, safe="") for part in get_netrc_auth(url) or ("", ""))
+    except Exception:  # not installed, or a URL it cannot read
+        return ()
+    return secret_forms(f"https://{user}:{password}@host") if password else ()
 
 
 @functools.lru_cache(maxsize=1)

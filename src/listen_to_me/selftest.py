@@ -7455,6 +7455,39 @@ def _assistant_config_is_checked():
             raise AssertionError(f"refine accepted an assistant config with no {named}")
 
 
+def _assistant_tokens_and_redirects():
+    """A token in the path or query of the base URL and a `~/.netrc` password
+    are redacted; a redirect to another server is refused (BACKLOG 102)."""
+    import types
+
+    from listen_to_me import assistant, netutil
+
+    for tail in ("/dummy0123456789abcdef/v1", "/v1?key=dummy01", "/v1?dummy01"):
+        url = f"https://h.example{tail}"
+        said = netutil.redact(f"404 for url: {url}/chat", assistant.secrets({"base_url": url}))
+        assert "dummy" not in said and "https://h.example/" in said and "/v1" in said, said
+    try:
+        import requests
+    except ImportError:
+        return "requests is not installed: .netrc and redirects not checked"
+    real, requests.utils.get_netrc_auth = requests.utils.get_netrc_auth, lambda url: ("me", "p:w")
+    try:
+        found = assistant.secrets({"base_url": "https://h.example/v1"})
+    finally:
+        requests.utils.get_netrc_auth = real
+    assert {"p:w", "bWU6cDp3"} <= set(found), found  # in clear, and in the Basic header
+    for target, refused in (("https://x.example/v1", True), ("http://h.example:81/", True),
+                            ("/v2", False), ("https://h.example/v1", False)):
+        response = types.SimpleNamespace(is_redirect=True, url="http://h.example/v1",
+                                         headers={"location": target}, close=lambda: None)
+        try:
+            assistant._refuse_foreign_redirect(response)
+        except assistant.AssistantError:
+            assert refused, target
+        else:
+            assert not refused, target
+
+
 @contextlib.contextmanager
 def _assistant_endpoint(answer):
     """`requests` faked for `assistant.refine` (absent in the light CI env):
@@ -13222,7 +13255,7 @@ def _config_clamps_out_of_range_values():
             def close(self):
                 pass
 
-        def _post(url, json=None, headers=None, timeout=None, verify=None, stream=None):
+        def _post(url, json=None, headers=None, timeout=None, verify=None, stream=None, hooks=None):
             sent.append(
                 {"url": url, "payload": json, "timeout": timeout, "stream": stream,
                  "headers": headers}
@@ -28263,6 +28296,7 @@ _LIGHT_CHECKS = [
     ("assistant answer comes without its thinking", _assistant_answer_comes_without_its_thinking),
     ("assistant credentials stay out of log and notification",
      _assistant_credentials_stay_out_of_log_and_notification),
+    ("assistant tokens and redirects", _assistant_tokens_and_redirects),
     ("credentials stay out of every failure shown",
      _credentials_stay_out_of_every_failure_shown),
     ("assistant profiles follow the source", _assistant_profiles_follow_the_source),

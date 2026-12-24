@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import time
-from urllib.parse import unquote
+from urllib.parse import unquote, urljoin, urlsplit
 
 from . import netutil
 from .choices import SOURCE_MIC, SOURCE_SYSTEM
@@ -196,9 +196,29 @@ def _api_key(acfg: dict) -> str:
 
 def secrets(acfg: dict) -> tuple[str, ...]:
     """What of `acfg` must not appear in a log line or a notification, for
-    `netutil.redact`: the API key, and the credentials of the base URL."""
+    `netutil.redact`: the API key, the credentials of the base URL, a token in
+    its path or query, and what `requests` sends from a `~/.netrc`."""
     url = str(acfg.get("base_url") or "").strip()
-    return netutil.secret_forms(url, _api_key(acfg))
+    found = netutil.secret_forms(url, _api_key(acfg), *netutil.url_tokens(url))
+    return (*found, *netutil.netrc_secrets(url))
+
+
+def _refuse_foreign_redirect(response, **_kwargs) -> None:
+    """Response hook, before a redirect is followed: where `requests` drops the
+    credentials (another host or port, no TLS any more), a 307/308 would still
+    repeat the body, the transcript."""
+    if not response.is_redirect:
+        return
+    import requests
+
+    target = urljoin(response.url, response.headers["location"])
+    if requests.Session().should_strip_auth(response.url, target):
+        response.close()
+        other = urlsplit(target).netloc.rpartition("@")[2]
+        raise AssistantError(
+            f"the server redirects to another one ({other}), which was not sent the text. "
+            "If it is the right one, enter its address as the API base URL"
+        )
 
 
 def config_problem(acfg: dict) -> tuple[str, str] | None:
@@ -385,6 +405,7 @@ def refine(text: str, acfg: dict) -> str:
         # against the deadline (see _read_body). Without it requests buffers
         # the whole response before this line returns.
         stream=True,
+        hooks={"response": _refuse_foreign_redirect},
     )
     try:
         response.raise_for_status()
