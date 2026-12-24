@@ -427,9 +427,9 @@ you.&rdquo; always lands at the cursor. Toggle the filter or edit its
 <p>Under <b>Settings → Integrations</b>, enable <b>Mute other apps while
 recording</b> so voice calls do not transmit your dictation while you speak.</p>
 <ul>
-<li><b>Ready-made presets:</b> use <b>Add app</b> for Discord, Zoom, Slack,
-Microsoft Teams, OBS Studio, or any custom app with a global mute keybind. All
-presets ship disabled until you turn them on.</li>
+<li><b>Ready-made presets:</b> Discord, Zoom, Slack, Microsoft Teams and OBS
+Studio. Tick the ones you want; <b>Edit</b> opens an app&rsquo;s keybind and
+mode. <b>Add app</b> adds any other app with a global mute keybind.</li>
 <li><b>Push-to-mute (hold) vs Toggle mute:</b> match the mode to the target
 app&rsquo;s keybind. <i>Push-to-mute</i> is stateless and self-correcting;
 <i>Toggle mute</i> taps the key at start and stop.</li>

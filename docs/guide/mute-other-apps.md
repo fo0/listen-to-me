@@ -6,8 +6,9 @@ the time you are recording and restore them when you stop.
 
 It uses the target app's own **global mute keybind** — no API, account or
 vendor approval is required, so it works with anything that exposes such a
-keybind. The **Add app** menu comes with the common ones ready-made, each with
-that app's documented mute keybind already filled in:
+keybind. The common ones are ready-made, each with that app's documented mute
+keybind already filled in. A fresh install lists them all; **Add app** brings
+back any that is not in the list:
 
 | Preset              | Keybind                      | Works from another window?                                                                         |
 | ------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -17,18 +18,18 @@ that app's documented mute keybind already filled in:
 | **Microsoft Teams** | `Ctrl+Shift+M`               | ❌ Teams reacts only while focused — no global keybind exists. On Windows 11 try `Win+Alt+K`       |
 | **OBS Studio**      | —                            | OBS ships no default; set one under _Settings → Hotkeys_ at your Mic/Aux source, then copy it here |
 
-Every preset ships **disabled** and repeats its caveat in the app, right under
-the row — because a keybind an app only honours while it has focus would do
-nothing at all here, silently. Discord is the one that just works.
+Every preset ships **disabled** and repeats its caveat in the app, under its
+**Edit** details — because a keybind an app only honours while it has focus would
+do nothing at all here, silently. Discord is the one that just works.
 
 To set an app up manually, the same combination has to exist in both places:
 
 1. In the app, bind a key to mute. In Discord: **User Settings → Keybinds → Add
    a Keybind** and choose either **Push to Mute** or **Toggle Mute**, then press
    your combination (e.g. `F9`).
-2. In Listen To Me, open **Settings → Integrations**, enable the app, set the
-   **same** combination (type it like `Ctrl + Shift + M` or use the _Change…_
-   picker) and pick the matching **mode**:
+2. In Listen To Me, open **Settings → Integrations**, tick the app, click
+   **Edit**, set the **same** combination (type it like `Ctrl + Shift + M` or use
+   the _Change…_ picker) and pick the matching **mode**:
    - **Push-to-mute (hold)** — the key is held down for the whole recording.
      Stateless and self-correcting, so it can never leave you stuck muted.
      Recommended, and the natural match for Discord's _Push to Mute_.
@@ -50,14 +51,16 @@ keybind shares a key with the hotkey or uses a modifier is skipped for that
 take and you are told so (pick a plain function key as the hotkey, or switch the
 target to hold mode). A **hold** target with a modifier in its keybind rules out
 live typing: text typed under a held `Ctrl` would be a shortcut. Settings names
-the app and refuses the pair. Add as many apps as you like; the master
-switch turns the whole feature off without losing your entries. Two apps that
+the app and refuses the pair. Add as many apps as you like (**Add app → Other
+app…**); the master switch turns the whole feature off without losing your
+entries: the list turns grey but stays editable. Each app's line shows its
+keybind and mode, or that a ticked app has no keybind or an invalid one. Two apps that
 share a keybind (Discord and Teams both default to `Ctrl+Shift+M`) are sent it
 **once** — one press reaches both, and sending it twice would toggle each of
 them right back.
 
 Both the `mute_while_recording` master switch and every preset **ship
-disabled** — turn the switch on, check the keybind, then enable the entries you
+disabled** — turn the switch on, check the keybind, then tick the apps you
 want:
 
 ```jsonc

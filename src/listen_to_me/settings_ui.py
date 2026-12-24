@@ -2853,7 +2853,7 @@ class SettingsWindow(QDialog):
         icfg = self.cfg["integrations"] if isinstance(self.cfg.data.get("integrations"), dict) else {}
 
         mute_tip = (
-            "Master switch. While you dictate, each enabled app below is sent its "
+            "Master switch. While you dictate, each ticked app below is sent its "
             "mute keybind so your dictation isn't transmitted into a voice call — "
             "then restored when recording stops. The SAME global keybind must be set "
             "both here and in the target app; for custom entries prefer a modifier "
@@ -2864,16 +2864,15 @@ class SettingsWindow(QDialog):
             icfg.get("mute_while_recording", False),
             mute_tip,
         )
-        layout.addWidget(
-            self._with_info(
-                self.chk_mute_enabled,
-                mute_tip,
-                accessible_name="About muting other apps",
-            )
+        master = self._with_info(
+            self.chk_mute_enabled,
+            mute_tip,
+            accessible_name="About muting other apps",
         )
-        layout.addWidget(self._hint(
-            "Set the same global mute keybind here and in each enabled app below."
-        ))
+        self._mute_info = master.findChild(InfoButton)
+        layout.addWidget(master)
+        self._mute_hint = self._hint("")
+        layout.addWidget(self._mute_hint)
 
         box = QGroupBox("Apps to mute")
         bv = QVBoxLayout(box)
@@ -2886,6 +2885,8 @@ class SettingsWindow(QDialog):
         for target in icfg.get("targets") or []:
             if isinstance(target, dict):
                 self._add_target_row(target)
+        self.chk_mute_enabled.toggled.connect(self._sync_mute_master)
+        self._sync_mute_master()
 
         add_row = QHBoxLayout()
         add_btn = QPushButton("Add app")
@@ -2898,11 +2899,14 @@ class SettingsWindow(QDialog):
         # target list on upgrade (a stored list replaces the defaults), so this
         # is the only way the presets reach anyone who is not a fresh install.
         add_menu = QMenu(add_btn)
+        preset_actions = []
         for preset in MUTE_PRESETS:
             keys = hotkey_label(preset["hotkey"]) or "no default key"
-            action = add_menu.addAction(f"{preset['name']} ({keys})")
+            label = f"{preset['name']} ({keys})"
+            action = add_menu.addAction(label)
+            preset_actions.append((action, preset["name"], label))
             action.triggered.connect(
-                lambda _checked=False, p=preset: self._add_target_row({
+                lambda _checked=False, p=preset: self._add_app({
                     "name": p["name"],
                     "enabled": True,
                     "mode": p["mode"],
@@ -2912,8 +2916,18 @@ class SettingsWindow(QDialog):
         add_menu.addSeparator()
         custom = add_menu.addAction("Other app…")
         custom.triggered.connect(
-            lambda: self._add_target_row({"name": "", "enabled": True, "mode": "hold", "hotkey": ""})
+            lambda: self._add_app({"name": "", "enabled": True, "mode": "hold", "hotkey": ""})
         )
+
+        def mark_added() -> None:
+            # The same app twice is never wanted. Asked on opening: a rename counts.
+            listed = {row.name_edit.text().strip().casefold() for row in self._target_rows}
+            for action, name, label in preset_actions:
+                added = name.casefold() in listed
+                action.setEnabled(not added)
+                action.setText(f"{label} — added" if added else label)
+
+        add_menu.aboutToShow.connect(mark_added)
         add_btn.setMenu(add_menu)
         add_row.addWidget(add_btn)
         add_row.addStretch(1)
@@ -2923,12 +2937,51 @@ class SettingsWindow(QDialog):
         layout.addStretch(1)
         return page
 
-    def _add_target_row(self, data: dict) -> None:
+    def _add_target_row(self, data: dict) -> MuteTargetRow:
         row = MuteTargetRow(data, self._capture_hotkey, self._remove_target_row)
         self._target_rows.append(row)
         self._targets_layout.addWidget(row)
+        row.chk_enabled.toggled.connect(self._sync_mute_master)
         self._watch_edits(row)
         self._on_edited()
+        return row
+
+    def _add_app(self, data: dict) -> None:
+        """"Add app": the new row, in view. It opens only when the app still
+        needs something, with the caret in the first field to fill in."""
+        previous = self._target_rows[-1].change_button if self._target_rows else self._mute_info
+        row = self._add_target_row(data)
+        # Qt appends the new row behind the footer's Save. Not tab_after: it
+        # would lose its way in the list the mode dropdown keeps for its popup.
+        for stop in row.tab_stops():
+            QWidget.setTabOrder(previous, stop)
+            previous = stop
+        self._sync_mute_master()
+        field = row.first_empty_field()
+        row.set_expanded(field is not None)
+        # Shown and laid out on the next event-loop turn otherwise, but the
+        # scroll position is worked out from the geometry now.
+        row.show()
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        scroll = self.stack.widget(self._page_index["Integrations"]).findChild(QScrollArea)
+        if scroll is not None:
+            scroll.ensureWidgetVisible(row)
+        if field is not None:
+            field.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _sync_mute_master(self, *_args) -> None:
+        """Show what the master switch means for the list: while it is off a
+        ticked app does nothing, so the rows step back and the help line says
+        so. The list stays editable either way."""
+        on = self.chk_mute_enabled.isChecked()
+        for row in self._target_rows:
+            row.set_active(on)
+        ticked = any(row.chk_enabled.isChecked() for row in self._target_rows)
+        self._mute_hint.setText(
+            "Switched off — the ticked apps are not muted."
+            if ticked and not on
+            else "Set the same global mute keybind here and in each ticked app below."
+        )
 
     def _remove_target_row(self, row: MuteTargetRow) -> None:
         """Take one app off the mute list, asking first when it holds anything.
@@ -2967,6 +3020,7 @@ class SettingsWindow(QDialog):
             self._target_rows.remove(row)
         self._targets_layout.removeWidget(row)
         row.deleteLater()
+        self._sync_mute_master()
         self._on_edited()
 
     def _build_assistant(self, title: str) -> QWidget:
@@ -8794,13 +8848,14 @@ class SettingsWindow(QDialog):
         # the message means. The caret goes into the offending field for the
         # same reason the hotkey and assistant branches above put it there —
         # focus is otherwise still on Save, and a screen reader never reads
-        # the row the box just named. Focusing also scrolls the row into view.
+        # the row the box just named. _go_to_setting opens the row and scrolls
+        # to it before the box, so that both are on screen together.
         blocker = modifier_hold_target(values["integrations"]) if live_typing else None
         for row, target in zip(self._target_rows, values["integrations"]["targets"]):
             if not target["enabled"]:
                 continue
             if not Hotkeys.validate(target["hotkey"]):
-                self._show_page("Integrations")
+                self._go_to_setting("Integrations", row.hotkey_edit)
                 QMessageBox.critical(
                     self,
                     APP_NAME,
@@ -8821,7 +8876,7 @@ class SettingsWindow(QDialog):
             for combo, source_name in ((hotkey, "microphone"), (sys_hotkey, "system audio")):
                 if not combo or not Hotkeys.equal(target["hotkey"], combo):
                     continue
-                self._show_page("Integrations")
+                self._go_to_setting("Integrations", row.hotkey_edit)
                 QMessageBox.critical(
                     self,
                     APP_NAME,
@@ -8836,7 +8891,7 @@ class SettingsWindow(QDialog):
             # integrations.py answers that, so the two cannot disagree.
             fired = own_hotkey_fired(values, target["hotkey"], target["mode"])
             if fired is not None:
-                self._show_page("Integrations")
+                self._go_to_setting("Integrations", row.hotkey_edit)
                 QMessageBox.critical(
                     self,
                     APP_NAME,
@@ -8848,7 +8903,7 @@ class SettingsWindow(QDialog):
                 row.hotkey_edit.setFocus()
                 return False
             if target is blocker:
-                self._show_page("Integrations")
+                self._go_to_setting("Integrations", row.hotkey_edit)
                 QMessageBox.critical(
                     self,
                     APP_NAME,

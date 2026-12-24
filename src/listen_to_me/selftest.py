@@ -10023,6 +10023,288 @@ def _mute_presets_are_usable():
     assert mute_preset_note("My Own App") == ""  # a custom row simply shows none
 
 
+@contextlib.contextmanager
+def _integrations_page(targets=None, muting=True):
+    """The settings window at its default size on the Integrations page, with
+    `targets` as the stored list (None = the shipped five)."""
+    from PySide6.QtWidgets import QScrollArea
+
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with _fake_pynput(), tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["integrations"]["mute_while_recording"] = muting
+        if targets is not None:
+            stub.cfg["integrations"]["targets"] = targets
+        window = SettingsWindow(stub)
+        try:
+            window.show()
+            window._show_page("Integrations")
+            app.processEvents()
+            yield app, window, window.stack.currentWidget().findChild(QScrollArea)
+        finally:
+            window.force_close()
+            _delete_now(app, window)
+
+
+def _mute_apps_are_one_line_each():
+    """Integrations lists one line per app: a check box with its name, what it
+    is sent — or what is missing, visible while folded — and Edit, which opens
+    the fields in place. The shipped five fit without scrolling."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    with _integrations_page() as (app, window, scroll):
+        rows = window._target_rows
+        assert window.width() == 980 and window.height() == 720
+        assert scroll.verticalScrollBar().maximum() == 0, "the shipped apps need scrolling"
+        assert not any(row.is_expanded() or row.name_edit.isVisible() for row in rows)
+        assert [row.chk_enabled.shown_name() for row in rows] == [
+            "Discord", "Zoom", "Slack", "Microsoft Teams", "OBS Studio"
+        ], "a name is cut although it fits"
+
+        def said(row) -> tuple[str, str]:
+            text = row.summary_label.text()
+            assert row.chk_enabled.accessibleDescription() == text
+            return text, row.summary_label.property("role")
+
+        discord, obs = rows[0], rows[-1]
+        assert said(discord) == ("Ctrl + Shift + M · toggle", "hint")
+        assert said(obs) == ("No keybind yet", "hint"), "an app nobody ticked complains"
+        obs.chk_enabled.click()
+        assert said(obs) == ("No keybind yet", "warning")
+        obs.hotkey_edit.setText("Ctrl + F9")
+        assert said(obs) == ("Ctrl + F9 · push-to-mute", "hint")
+        obs.hotkey_edit.setText("nonsense")
+        assert said(obs) == ("Invalid keybind", "error")
+        obs.chk_enabled.click()
+        assert said(obs)[1] == "hint"
+        obs.hotkey_edit.setText("")
+
+        # Edit opens the row and turns into Done on the same spot.
+        edit = discord.edit_button
+        place = (edit.mapTo(discord, QPoint(0, 0)), edit.size())
+        assert (edit.text(), edit.accessibleDescription()) == ("Edit", "Collapsed")
+        assert edit.accessibleName() == "Edit Discord"
+        QTest.mouseClick(edit, Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert discord.is_expanded() and discord.name_edit.isVisible()
+        assert (edit.text(), edit.accessibleDescription()) == ("Done", "Expanded")
+        assert edit.accessibleName() == "Done editing Discord"
+        assert (edit.mapTo(discord, QPoint(0, 0)), edit.size()) == place, "Done moved"
+        discord.mode_combo.setCurrentIndex(0)
+        assert said(discord)[0] == "Ctrl + Shift + M · push-to-mute"
+        discord.name_edit.setText("Chat & talk")
+        app.processEvents()
+        assert discord.chk_enabled.shown_name() == "Chat & talk"
+        assert discord.chk_enabled.accessibleName() == "Mute Chat & talk while recording"
+        assert edit.accessibleName() == "Done editing Chat & talk"
+
+        # Tab: the line from left to right, then the details, then the next app.
+        def tab_stops(start, count) -> list:
+            stops, widget = [start], start.nextInFocusChain()
+            while len(stops) < count:
+                if widget.focusPolicy() & Qt.FocusPolicy.TabFocus and widget.isVisible():
+                    stops.append(widget)
+                widget = widget.nextInFocusChain()
+            return stops
+
+        line = [discord.chk_enabled, edit, discord.remove_button]
+        details = [
+            discord.name_edit, discord.mode_combo, discord.hotkey_edit, discord.change_button
+        ]
+        assert tab_stops(discord.chk_enabled, 8) == [*line, *details, rows[1].chk_enabled]
+
+        # Folding takes the focus along; Enter folds instead of reaching Save.
+        discord.hotkey_edit.setFocus()
+        discord.set_expanded(False)
+        assert window.focusWidget() is edit, repr(window.focusWidget())
+        assert tab_stops(discord.chk_enabled, 4) == [*line, rows[1].chk_enabled]
+        for expanded in (True, False):
+            QTest.keyClick(edit, Qt.Key.Key_Return)
+            assert discord.is_expanded() is expanded
+        assert window.isVisible() and window.result() == 0, "Enter reached Save"
+
+        # Neither a long name nor a long keybind widens the page.
+        discord.name_edit.setText("A very long name of an application " * 5)
+        discord.hotkey_edit.setText("not-a-keybind-at-all-" * 20)
+        for _ in range(4):  # one nested layout per turn
+            app.processEvents()
+        assert scroll.widget().minimumSizeHint().width() <= scroll.viewport().width()
+        assert discord.chk_enabled.shown_name().endswith("…")
+
+
+def _mute_apps_step_back_without_the_master_switch():
+    """A ticked app under a switched-off "Mute other apps" does nothing: the
+    help line and the app's own check box say so. Opening the window with odd
+    stored entries is no edit."""
+    from PySide6.QtGui import QColor
+
+    from listen_to_me import theme
+
+    odd = [
+        7,
+        {"name": "Zoom", "enabled": True, "mode": "toggle", "hotkey": "<alt>+a", "extra": 1},
+        {"name": "", "enabled": 1, "mode": "nonsense", "hotkey": "???"},
+        {},
+    ]
+    with _integrations_page(odd, muting=False) as (app, window, _scroll):
+        assert not window._is_dirty(), "opening the window counts as an edit"
+        stored = window._collect()["integrations"]["targets"]
+        assert stored == [
+            {"name": "Zoom", "enabled": True, "mode": "toggle", "hotkey": "<alt>+a"},
+            {"name": "App", "enabled": True, "mode": "hold", "hotkey": "???"},
+            {"name": "App", "enabled": False, "mode": "hold", "hotkey": ""},
+        ], stored
+        zoom = window._target_rows[0]
+        box, hint = zoom.chk_enabled, window._mute_hint
+
+        def filled() -> bool:
+            """Whether the tick sits on the accent fill, as an active one does."""
+            image = box.grab().toImage()
+            fill = QColor(theme.ACCENT_FILL).rgb()
+            return any(
+                image.pixel(x, y) == fill for x in range(20) for y in range(image.height())
+            )
+
+        assert "not muted" in hint.text() and "No effect" in box.accessibleDescription()
+        assert not filled(), "a tick without effect looks like an active one"
+        assert box.isEnabled() and zoom.edit_button.isEnabled(), "the list is locked"
+        assert not window._target_rows[1].summary_label.text().startswith("???")
+        window.chk_mute_enabled.setChecked(True)
+        assert "not muted" not in hint.text() and "keybind" in hint.text()
+        assert box.accessibleDescription() == "Alt + A · toggle" and filled()
+        window.chk_mute_enabled.setChecked(False)
+        for row in window._target_rows:
+            row.chk_enabled.setChecked(False)
+        assert "not muted" not in hint.text(), "nothing is ticked"
+
+
+def _mute_app_problem_opens_its_row():
+    """Save opens the folded row of the app it refuses, scrolls to it and puts
+    the caret in the field; "Find a setting" still lists the page's options."""
+    from PySide6.QtCore import QPoint
+
+    from listen_to_me import settings_ui
+    from listen_to_me.settings_search import SEPARATOR
+
+    class _Box:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        seen: list = []
+
+        @classmethod
+        def critical(cls, *args, **_kwargs):
+            # What is on screen behind the box, not only after it.
+            cls.seen.append((args[-1], window._target_rows[-1].is_expanded()))
+
+    targets = [
+        {"name": f"App {number}", "enabled": False, "mode": "toggle", "hotkey": "<f8>"}
+        for number in range(25)
+    ] + [{"name": "Last", "enabled": True, "mode": "toggle", "hotkey": ""}]
+    real_box = settings_ui.QMessageBox
+    with _integrations_page(targets) as (app, window, scroll):
+        last = window._target_rows[-1]
+        assert last.visibleRegion().isEmpty(), "the list is too short for this check"
+
+        window.settings_search.refresh()
+        found = {
+            key.rsplit(SEPARATOR, 1)[0]: target
+            for key, (page, target) in window.settings_search._index.items()
+            if page == "Integrations"
+        }
+        assert found["Mute other apps while recording"] is window.chk_mute_enabled
+        assert found["Last"] is last.chk_enabled
+        for name in ("Name", "Mode", "Mute keybind"):
+            assert f"Apps to mute: {name}" in found, sorted(found)
+        assert "Apps to mute" in found
+
+        settings_ui.QMessageBox = _Box
+        try:
+            for keybind, part in (("", "not a valid"), ("nonsense", "nonsense")):
+                window._show_page("General")
+                last.set_expanded(False)
+                last.hotkey_edit.setText(keybind)
+                scroll.verticalScrollBar().setValue(0)
+                app.processEvents()
+                assert window._validate(window._collect()) is False
+                message, opened = _Box.seen[-1]
+                assert part in message and "“Last”" in message, message
+                assert opened and last.is_expanded(), "the refused row stayed folded"
+                assert window.focusWidget() is last.hotkey_edit
+                app.processEvents()
+                top = last.hotkey_edit.mapTo(scroll.viewport(), QPoint(0, 0)).y()
+                assert 0 <= top < scroll.viewport().height(), f"the field is at {top}"
+            assert not any(row.is_expanded() for row in window._target_rows[:-1])
+        finally:
+            settings_ui.QMessageBox = real_box
+
+
+def _add_app_opens_only_what_is_unfinished():
+    """"Add app" adds a complete preset folded and ticked, opens an incomplete
+    one on its first empty field, and never offers an app that is listed."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMenu
+
+    filler = [
+        {"name": f"App {number}", "enabled": False, "mode": "toggle", "hotkey": "<f8>"}
+        for number in range(25)
+    ]
+    with _integrations_page(filler) as (app, window, scroll):
+        menu = next(
+            menu for menu in window.stack.currentWidget().findChildren(QMenu)
+            if menu.actions()[-1].text() == "Other app…"
+        )
+
+        def entry(name):
+            menu.aboutToShow.emit()  # what opening the menu does first
+            return next(a for a in menu.actions() if a.text().startswith(name))
+
+        def add(name):
+            scroll.verticalScrollBar().setValue(0)
+            before = len(window._target_rows)
+            entry(name).trigger()
+            app.processEvents()
+            row = window._target_rows[-1]
+            assert len(window._target_rows) == before + 1
+            assert not row.visibleRegion().isEmpty(), f"{name}: added out of sight"
+            return row
+
+        assert entry("Discord").isEnabled() and "added" not in entry("Discord").text()
+        discord = add("Discord")
+        assert discord.values() == {
+            "name": "Discord", "enabled": True, "mode": "toggle", "hotkey": "<ctrl>+<shift>+m"
+        }
+        assert not discord.is_expanded(), "a complete preset asks for something"
+        assert not entry("Discord").isEnabled() and "added" in entry("Discord").text()
+        entry("Discord").trigger()
+        assert window._target_rows[-1] is discord, "added twice"
+
+        obs = add("OBS Studio")
+        assert obs.is_expanded() and window.focusWidget() is obs.hotkey_edit
+        for _ in range(2):  # any number of them
+            other = add("Other app…")
+            assert other.is_expanded() and window.focusWidget() is other.name_edit
+        # By name, whatever its case; free again once no row has it.
+        other.name_edit.setText(" zoom ")
+        assert not entry("Zoom").isEnabled()
+        other.name_edit.setText("Mine")
+        assert entry("Zoom").isEnabled()
+
+        # Rows added later sit in the Tab order where they are on screen: after
+        # the last stored one, before "Add app" — not behind the footer.
+        def next_stop(widget):
+            while True:
+                widget = widget.nextInFocusChain()
+                if widget.focusPolicy() & Qt.FocusPolicy.TabFocus and widget.isVisible():
+                    return widget
+
+        assert next_stop(window._target_rows[24].remove_button) is discord.chk_enabled
+        assert next_stop(other.change_button) is menu.parentWidget()
+
+
 def _single_instance_guard():
     """The OS-level guard (mutex on Windows, flock elsewhere) admits exactly
     one holder; a refused second acquire pings the winner's activation
@@ -31109,6 +31391,11 @@ _LIGHT_CHECKS = [
     ("mute keybind does not wait for itself", _mute_keybind_does_not_wait_for_itself),
     ("mute keybind worker failure is logged", _mute_keybind_worker_failure_is_logged),
     ("mute presets are usable", _mute_presets_are_usable),
+    ("mute apps are one line each", _mute_apps_are_one_line_each),
+    ("mute apps step back without the master switch",
+     _mute_apps_step_back_without_the_master_switch),
+    ("mute app problem opens its row", _mute_app_problem_opens_its_row),
+    ("mute add app opens only what is unfinished", _add_app_opens_only_what_is_unfinished),
     ("mute targets are validated", _mute_targets_are_validated),
     ("mute keybind hold-mode guard", _mute_keybind_hold_mode_guard),
     ("mute keybind spares the own hotkeys", _mute_keybind_spares_the_own_hotkeys),
