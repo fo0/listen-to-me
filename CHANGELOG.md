@@ -473,6 +473,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 - **The microphone test colors its verdict** like the other tests: works, too
   quiet, no signal. **Cancel** and the level bar are there only while a test
   runs. (#541)
+- **A maximized settings window stays readable.** Its pages grow up to 1,000
+  pixels and then keep to the middle, so a button no longer stands a screen's
+  width away from the line it belongs to. (#541)
 - **The full changelog takes the keyboard when it opens.** In the Home
   page's **What's new** dialog, **Show full changelog** now moves the focus
   into the release history, so the arrow keys and Page Down scroll it at once
@@ -687,6 +690,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   color schemes, and menus and sliders follow the app's colors. (#541)
 - **Settings → Engine no longer cuts off long status lines**, and at the
   smallest window size no page is cut off at the right edge any more. (#541)
+- **The keyboard no longer gets stuck in the settings' text boxes.** Tab leaves
+  them like any other field, and Enter in an app's row under Integrations
+  finishes that row instead of saving and closing the window. (#541)
 - **The assistant sends a transcript only to the server you entered.** One that
   redirects to another host or port is refused, and the notification names the
   address. A token in the path or query of the base URL and a password from
