@@ -387,8 +387,10 @@ def _configure_huggingface(enabled: bool) -> None:
         from huggingface_hub import set_client_factory  # >= 1.0 (httpx/httpx2)
     except ImportError:
         _configure_huggingface_legacy(enabled)
+        _redact_hub_console()
         _hub_bounded = True
         return
+    _redact_hub_console()
     factory = _insecure_hub_client if enabled else _default_hub_client
     # Built once now, not first when the hub calls the factory: a client
     # that cannot be built then fails this call (logged, the hub keeps the
@@ -401,6 +403,14 @@ def _configure_huggingface(enabled: bool) -> None:
         raise RuntimeError(f"no HTTP client package for huggingface_hub: {exc}") from exc
     set_client_factory(factory)
     _hub_bounded = True
+
+
+def _redact_hub_console() -> None:
+    """huggingface_hub prints its warnings to stderr through a handler of its
+    own, which would show the password in a mirror's URL to whoever started the
+    app from a terminal. Our own handlers get the same lines, redacted."""
+    for handler in logging.getLogger("huggingface_hub").handlers:
+        handler.setFormatter(RedactingFormatter())
 
 
 def _insecure_hub_client():

@@ -12077,10 +12077,16 @@ def _insecure_ssl_hub_httpx():
     package is whichever one the hub's own module binds — httpx on 1.x, httpx2
     on 2.x, httpx2 first should both be bound —
     and each switch builds one client up front (#312)."""
+    import io
+    import logging
     import types
 
     from listen_to_me import netutil
 
+    # The hub's own console handler, as importing the package attaches it: no
+    # password of a mirror's URL on stderr (BACKLOG 112).
+    console, hub_log = logging.StreamHandler(io.StringIO()), logging.getLogger("huggingface_hub")
+    hub_log.addHandler(console)
     built: list = []
 
     def fake_http_package(name):
@@ -12128,7 +12134,10 @@ def _insecure_ssl_hub_httpx():
             netutil.bound_hub_requests()
             netutil.bound_hub_requests()
             assert calls[2:] == [netutil._default_hub_client], bound
+        console.handle(hub_log.makeRecord("x", 30, "", 0, "GET http://u:pw@mirror/x", (), None))
+        assert console.stream.getvalue() == "GET http://***@mirror/x\n", console.stream.getvalue()
     finally:
+        hub_log.removeHandler(console)
         netutil.apply_insecure_ssl(False)
         for name, module in saved.items():
             if module is None:
