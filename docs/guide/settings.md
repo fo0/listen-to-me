@@ -147,6 +147,7 @@ place to look when reporting a bug or cleaning up:
 | `history.json`                    | The transcript **text** of recent recordings (the audio is kept elsewhere, see below). Switch it off or clear it in Settings → History                                                               |
 | `listen-to-me.log` (+ `.1`, `.2`) | Rotating log, 512 KB per file — the first thing to attach to a bug report                                                                                                                            |
 | `instance.lock` _(Linux/macOS)_   | The single-instance lock; on Windows a named mutex does the same job without a file                                                                                                                  |
+| `auto-update.json`                | Windows `.exe` with **Install updates automatically** only: which update was last tried and how it went, so one that failed is not tried over and over. State, not a setting                         |
 | `cache/openvino-cache/`           | OpenVINO on a GPU or NPU only: the compiled model, so a restart on the same model, device and driver skips a recompile of up to minutes. A custom `model_dir` holds it instead. Safe to delete       |
 
 When `config.json` cannot be read at start (locked by a virus scanner at logon,
