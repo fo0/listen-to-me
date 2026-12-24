@@ -21,11 +21,12 @@ import html
 import logging
 import time
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -42,16 +43,25 @@ from .choices import (
     SOURCE_MIC,
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
+    duration_label,
     language_label,
     microphone_in_use,
     source_label,
 )
-from .config import inserts_system_audio
+from .config import DEFAULTS, inserts_system_audio
 from .engine_fallback import running_config
 from .glyphs import glyph_icon
-from .history import preview_text
+from .history import entry_timestamp, friendly_time, next_midnight, preview_text
 from .keymap import pretty_keys
-from .qtutil import copy_with_feedback, elastic_label, tab_after
+from .qtutil import (
+    COPY_OUTCOMES,
+    copy_with_feedback,
+    elastic_label,
+    fit_page,
+    quiet_button,
+    tab_after,
+    width_for,
+)
 from .transcriber import _GPU_ONLY_COMPUTE
 
 # From the tray, like the floating icon does: the take clock is rendered on
@@ -64,7 +74,7 @@ log = logging.getLogger(__name__)
 
 # How many of the latest transcripts the Home page shows; the full list lives
 # on the History page.
-_RECENT_LIMIT = 3
+_RECENT_LIMIT = 5
 # Hard cap per shown transcript — QLabel has no automatic elide and a huge
 # dictation would blow the card up.
 _RECENT_CHARS = 160
@@ -75,6 +85,14 @@ _RECENT_TOOLTIP_CHARS = 1200
 _RECENT_TOOLTIP_LINES = 20
 
 _QUICK_ICON_SIZE = 16
+
+# The page's vertical rhythm: `_BLOCK_GAP` between the blocks of one section,
+# `_SECTION_GAP` above each section and `_HEADING_GAP` under its heading. The
+# heading's own row adds the same few pixels above and below the text (see
+# HomePage._section), so a heading sits clearly closer to what it names.
+_BLOCK_GAP = 8
+_SECTION_GAP = 10
+_HEADING_GAP = 1
 
 
 def recent_tooltip(raw: str, shown: str) -> str:
@@ -227,7 +245,9 @@ class _StatCard(QAbstractButton):
 
 class HomePage(QWidget):
     """Built by SettingsWindow as its first page. `window` provides `.app`
-    (App or the self-test stub), `.cfg` and `._show_page(title)`."""
+    (App or the self-test stub), `.cfg` and `._show_page(title)`; the cards and
+    quick actions also use its `._go_to_setting(title, widget)` and the option
+    widgets, looked up on click because they are built after this page."""
 
     def __init__(self, window):
         super().__init__()
@@ -245,6 +265,15 @@ class HomePage(QWidget):
         # Debounces the hero record button (monotonic seconds of the last
         # accepted click) — see _toggle.
         self._last_toggle = 0.0
+        # (label, stored time) of every listed transcript: "Today" is only true
+        # until midnight — see _update_stamps.
+        self._stamps: list[tuple[QLabel, object]] = []
+        self._midnight_timer = QTimer(self)
+        self._midnight_timer.setSingleShot(True)
+        # Within a second of midnight; the default type may be 5 % off, which
+        # is over an hour on a wait this long.
+        self._midnight_timer.setTimerType(Qt.TimerType.VeryCoarseTimer)
+        self._midnight_timer.timeout.connect(self._update_stamps)
 
         from .theme import ACCENT, tokens
 
@@ -261,9 +290,10 @@ class HomePage(QWidget):
         wrap.addWidget(scroll)
         inner = QWidget()
         layout = QVBoxLayout(inner)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(9)
+        layout.setContentsMargins(20, 14, 20, 12)  # as SettingsWindow._page
+        layout.setSpacing(_SECTION_GAP)
         scroll.setWidget(inner)
+        fit_page(scroll)
 
         # Contextual alert bar: hidden until an actionable condition holds. --
         self._alert_bar = QFrame()
@@ -275,6 +305,9 @@ class HomePage(QWidget):
         self._alert_label = QLabel("")
         self._alert_label.setTextFormat(Qt.TextFormat.PlainText)
         elastic_label(self._alert_label, min_chars=16)
+        self._alert_label.setAlignment(  # level with the button beside it
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         alert_row.addWidget(self._alert_label, 1)
         self._alert_action = QPushButton("")
         self._alert_action.setAutoDefault(False)
@@ -289,7 +322,7 @@ class HomePage(QWidget):
         hero.setProperty("state", "idle")  # QSS switches the gradient per state
         self._hero = hero
         hero_root = QVBoxLayout(hero)
-        hero_root.setContentsMargins(18, 13, 18, 13)
+        hero_root.setContentsMargins(18, 11, 18, 11)
         hero_root.setSpacing(6)
 
         hero_top = QHBoxLayout()
@@ -371,63 +404,11 @@ class HomePage(QWidget):
         hero_root.addLayout(hv)
         layout.addWidget(hero)
 
-        # At a glance: what setup a recording would use right now. -----------
-        layout.addWidget(self._section("At a glance"))
-        stats = QHBoxLayout()
-        stats.setSpacing(10)
-        self.card_model = _StatCard("Engine & model", lambda: window._show_page("Engine"))
-        self.card_language = _StatCard("Language", lambda: window._show_page("Engine"))
-        self.card_mic = _StatCard("Microphone", lambda: window._show_page("Audio"))
-        for card in (self.card_model, self.card_language, self.card_mic):
-            card.setToolTip("Click to change this in Settings.")
-            elastic_label(card.head, card.value, card.detail, min_chars=10)
-            stats.addWidget(card, 1)
-        layout.addLayout(stats)
-
-        # Active features strip: 1-line muted summary, hidden when none active.
-        self._active_features_label = QLabel("")
-        self._active_features_label.setProperty("role", "hint")
-        elastic_label(self._active_features_label, min_chars=16)
-        self._active_features_label.setVisible(False)
-        layout.addWidget(self._active_features_label)
-
-        # Quick strip: compact single-row shortcuts to top settings pages. ---
-        quick_row = QHBoxLayout()
-        quick_row.setSpacing(6)
-        quick = [
-            ("keyboard", "Hotkey", "General", "Pick the global key combination and its mode."),
-            ("wave", "Engine", "Engine", "Choose the speech model, backend and device."),
-            ("mic", "Mic", "Audio", "Record 3 seconds and check the microphone input level."),
-            ("download", "Updates", "Updates", "Check for updates, release notes and changelogs."),
-            ("help", "Help", "Help", "Troubleshooting guides and tips."),
-        ]
-        # (button, glyph name) of every code-painted icon, so a live OS
-        # light/dark switch can repaint them in the new palette (the QSS is
-        # re-applied by theme.py, but a pixmap keeps the colours it was built
-        # with) — see restyle_icons / recolor_icons.
-        self._glyph_buttons: list[tuple[QPushButton, str]] = []
         icon_size = QSize(_QUICK_ICON_SIZE, _QUICK_ICON_SIZE)
-        for glyph, label, page, tip in quick:
-            button = QPushButton(label)
-            button.setProperty("quick", True)
-            button.setAutoDefault(False)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setIconSize(icon_size)
-            button.setIcon(
-                glyph_icon(glyph, colors["muted"], active_color=ACCENT, size=_QUICK_ICON_SIZE)
-            )
-            button.setToolTip(tip)
-            button.clicked.connect(lambda _checked=False, p=page: self._go(p))
-            self._glyph_buttons.append((button, glyph))
-            quick_row.addWidget(button, 1)
-        layout.addLayout(quick_row)
-
-        # Recent transcripts. -------------------------------------------------
-        recent_head = QHBoxLayout()
-        recent_head.addWidget(self._section("Recent transcripts"))
-        recent_head.addStretch(1)
         open_history = QPushButton("Open history")
-        open_history.setProperty("quick", True)
+        # Quiet text on the heading's line: a raised button would make that
+        # row twice as tall as the heading it belongs to.
+        open_history.setProperty("link", True)
         open_history.setAutoDefault(False)
         open_history.setCursor(Qt.CursorShape.PointingHandCursor)
         open_history.setIconSize(icon_size)
@@ -437,16 +418,81 @@ class HomePage(QWidget):
         open_history.setToolTip("Open the full transcript history and the kept recordings.")
         open_history.clicked.connect(lambda: self._go("History"))
         self._open_history_button = open_history  # the rows' Tab anchor
+        # Both headings get the height of the row that carries the link.
+        heading_height = open_history.sizeHint().height()
+
+        # At a glance: what setup a recording would use right now. -----------
+        glance = self._section("At a glance", heading_height)
+        layout.addLayout(glance)
+        glance_blocks = QVBoxLayout()
+        glance_blocks.setSpacing(_BLOCK_GAP)
+        glance.addLayout(glance_blocks)
+        stats = QHBoxLayout()
+        stats.setSpacing(10)
+        self.card_model = _StatCard("Engine & model", self._go_to_model)
+        self.card_language = _StatCard("Language", lambda: self._go("Engine", "language_combo"))
+        self.card_mic = _StatCard("Microphone", lambda: self._go("Audio", "input_combo"))
+        for card in (self.card_model, self.card_language, self.card_mic):
+            card.setToolTip("Click to change this in Settings.")
+            elastic_label(card.head, card.value, card.detail, min_chars=10)
+            stats.addWidget(card, 1)
+        glance_blocks.addLayout(stats)
+
+        # Active features strip: 1-line muted summary, hidden when none active.
+        self._active_features_label = QLabel("")
+        self._active_features_label.setProperty("role", "hint")
+        elastic_label(self._active_features_label, min_chars=16)
+        self._active_features_label.setVisible(False)
+        glance_blocks.addWidget(self._active_features_label)
+
+        # Quick strip: compact single-row shortcuts to the options (the window's
+        # field in the fourth place) and pages people come back to. ----------
+        quick_row = QHBoxLayout()
+        quick_row.setSpacing(6)
+        quick = [
+            ("keyboard", "Hotkey", "General", "hotkey_edit",
+             "Pick the global key combination and its mode."),
+            ("wave", "Engine", "Engine", "backend_combo",
+             "Choose the speech model, backend and device."),
+            ("mic", "Mic", "Audio", "mic_test_button",
+             "Record 3 seconds and check the microphone input level."),
+            ("download", "Updates", "Updates", "",
+             "Check for updates, release notes and changelogs."),
+            ("help", "Help", "Help", "", "Troubleshooting guides and tips."),
+        ]
+        # (button, glyph name) of every code-painted icon, so a live OS
+        # light/dark switch can repaint them in the new palette (the QSS is
+        # re-applied by theme.py, but a pixmap keeps the colours it was built
+        # with) — see restyle_icons / recolor_icons.
+        self._glyph_buttons: list[tuple[QPushButton, str]] = []
+        for glyph, label, page, field, tip in quick:
+            button = QPushButton(label)
+            button.setProperty("quick", True)
+            button.setAutoDefault(False)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setIconSize(icon_size)
+            button.setIcon(
+                glyph_icon(glyph, colors["muted"], active_color=ACCENT, size=_QUICK_ICON_SIZE)
+            )
+            button.setToolTip(tip)
+            button.clicked.connect(lambda _checked=False, p=page, f=field: self._go(p, f))
+            self._glyph_buttons.append((button, glyph))
+            quick_row.addWidget(button, 1)
+        glance_blocks.addLayout(quick_row)
+
+        # Recent transcripts. -------------------------------------------------
         self._glyph_buttons.append((open_history, "clock"))
-        recent_head.addWidget(open_history)
-        layout.addLayout(recent_head)
+        recent = self._section("Recent transcripts", heading_height, open_history)
+        layout.addLayout(recent)
 
         self._recent_frame = QFrame()
         self._recent_frame.setProperty("card", "stat")
         self._recent_layout = QVBoxLayout(self._recent_frame)
-        self._recent_layout.setContentsMargins(12, 8, 12, 8)
-        self._recent_layout.setSpacing(6)
-        layout.addWidget(self._recent_frame)
+        # As tight as five two-line rows need to fit the window's default height
+        # in Segoe UI, whose lines are taller than those of most fonts.
+        self._recent_layout.setContentsMargins(12, 6, 12, 6)
+        self._recent_layout.setSpacing(4)
+        recent.addWidget(self._recent_frame)
 
         layout.addStretch(1)
         self.refresh()
@@ -454,10 +500,21 @@ class HomePage(QWidget):
     # ---------------------------------------------------------------- helpers
 
     @staticmethod
-    def _section(text: str) -> QLabel:
+    def _section(text: str, height: int, action: QWidget | None = None) -> QVBoxLayout:
+        """A section's own layout, opened by its heading line: `text`, `height`
+        pixels tall and centred, with `action` at the far end."""
         label = QLabel(text.upper())
         label.setProperty("role", "section")
-        return label
+        label.setMinimumHeight(height)
+        line = QHBoxLayout()
+        line.addWidget(label)
+        line.addStretch(1)
+        if action is not None:
+            line.addWidget(action)
+        section = QVBoxLayout()
+        section.setSpacing(_HEADING_GAP)
+        section.addLayout(line)
+        return section
 
     def restyle_icons(self, color: str, selected_color: str) -> None:
         """Repaint the quick-action icons in the given colours. Called by
@@ -492,11 +549,24 @@ class HomePage(QWidget):
             except Exception:
                 log.exception("alert bar action failed")
 
-    def _go(self, page: str) -> None:
+    def _go(self, page: str, field: str = "") -> None:
+        """Open `page` — on the option in the window's attribute `field`, when
+        one is named and the window has it, else at the top."""
         try:
-            self._window._show_page(page)
+            widget = getattr(self._window, field, None) if field else None
+            if widget is not None:
+                self._window._go_to_setting(page, widget)
+            else:
+                self._window._show_page(page)
         except Exception:
             log.exception("could not open page %r", page)
+
+    def _go_to_model(self) -> None:
+        """Parakeet has a model list of its own, and the Engine page shows it
+        only while that backend is selected (the other one is hidden then)."""
+        parakeet = getattr(self._window, "pk_model_combo", None)
+        shown = parakeet is not None and not parakeet.isHidden()
+        self._go("Engine", "pk_model_combo" if shown else "model_combo")
 
     def _system_setting(self, key: str, fallback: str) -> str:
         """One string out of `cfg["system_audio"]`, never raising.
@@ -799,11 +869,9 @@ class HomePage(QWidget):
         else:
             mic_label = SYSTEM_DEFAULT_DEVICE
         self.card_mic.value.setText(mic_label)
-        try:  # a hand-edited config value must not break the Home page
-            max_seconds = int(float(self.cfg["max_seconds"]))
-        except (TypeError, ValueError):
-            max_seconds = 300
-        self.card_mic.detail.setText(f"max. {max_seconds} s per recording")
+        # A hand-edited value that is no length: the default is what counts.
+        longest = duration_label(self.cfg["max_seconds"]) or duration_label(DEFAULTS["max_seconds"])
+        self.card_mic.detail.setText(f"up to {longest} per recording")
         # One pass at the end rather than after each branch above: every card
         # is written on some path through this method, and a description left
         # behind by the previous refresh would be read out as the current one.
@@ -874,15 +942,16 @@ class HomePage(QWidget):
             )
         failed_count = self._failed_takes_count()
         if failed_count > 0:
-            noun = "recording" if failed_count == 1 else "recordings"
+            noun, them = ("recording", "it") if failed_count == 1 else ("recordings", "them")
             return (
                 f"{failed_count} failed {noun} waiting for retry — open History "
-                "to retry or remove them."
+                f"to retry or remove {them}."
             )
         return "No transcripts yet — the text of your next dictation shows up here."
 
     def _refresh_recent(self) -> None:
         self._clear_layout(self._recent_layout)
+        self._stamps = []
         entries = []
         unreadable = False
         try:
@@ -906,26 +975,53 @@ class HomePage(QWidget):
         # Rebuilt rows join the end of the window's Tab chain, behind Save.
         tab_after(self._open_history_button, self._recent_frame)
 
+    def _update_stamps(self) -> None:
+        """Say anew which listed transcripts are from today, and come back at
+        the next midnight while the page is on screen.
+
+        The window can stay open for days, so a "Today" set when the row was
+        built would be wrong the next morning. The timer covers a window left
+        open; it does not run on while the computer sleeps, so showing the page
+        and activating its window (showEvent, event) ask as well. Only the
+        labels change: rebuilding the rows would take the focus or a text
+        selection from someone using them."""
+        for label, when in self._stamps:
+            label.setText(friendly_time(when))
+        if not self.isVisible():
+            return
+        now = time.time()
+        self._midnight_timer.start(int(max(0.0, next_midnight(now) - now) * 1000) + 1000)
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().showEvent(event)
+        self._update_stamps()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().hideEvent(event)
+        self._midnight_timer.stop()
+
+    def event(self, event) -> bool:
+        # Qt hands a window's activation down to its visible children.
+        if event.type() == QEvent.Type.WindowActivate:
+            self._update_stamps()
+        return super().event(event)
+
     def _recent_row(self, entry: dict) -> QWidget:
         row = QWidget()
-        rh = QHBoxLayout(row)
+        rh = QGridLayout(row)
         rh.setContentsMargins(0, 0, 0, 0)
-        rh.setSpacing(10)
+        rh.setHorizontalSpacing(10)
+        rh.setColumnStretch(0, 1)
         body = QVBoxLayout()
-        body.setSpacing(2)
-        stamp = ""
+        body.setSpacing(0)
+        # Neither helper raises: a corrupt history.json must never prevent this
+        # window from opening (this runs during SettingsWindow construction).
+        stamp = entry_timestamp(entry)
         when = entry.get("time")
-        if when:
-            # Broad tuple on purpose: float() raises TypeError on a non-numeric
-            # value and localtime() OverflowError on an out-of-range one — a
-            # corrupt history.json must never prevent this window from opening
-            # (this runs during SettingsWindow construction).
-            try:
-                stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(when)))
-            except (TypeError, ValueError, OverflowError, OSError):
-                stamp = ""
-        stamp_label = QLabel(stamp)
+        stamp_label = QLabel(friendly_time(when))
         stamp_label.setProperty("role", "hint")
+        stamp_label.setToolTip(stamp)
+        self._stamps.append((stamp_label, when))
         body.addWidget(stamp_label)
         raw = str(entry.get("text", ""))
         # Flattened/truncated for the label only — Copy hands back the raw
@@ -961,18 +1057,21 @@ class HomePage(QWidget):
             )
             text_label.setAccessibleDescription(full)
         body.addWidget(text_label)
-        rh.addLayout(body, 1)
-        copy_btn = QPushButton("Copy")
+        rh.addLayout(body, 0, 0)
+        copy_btn = quiet_button("Copy")
         copy_btn.setAutoDefault(False)
         copy_btn.setToolTip("Put the full transcript back on the clipboard.")
         # One "Copy" per listed transcript: without a per-row name a screen
-        # reader announces the same button three times over, and the timestamp
+        # reader announces the same button once per row, and the timestamp
         # above it is a sibling label, not a label relation (see _StatCard).
+        # The full stamp, which stays true when the label's "Today" does not.
         copy_btn.setAccessibleName(
             f"Copy the transcript from {stamp}" if stamp else "Copy this transcript"
         )
         copy_btn.clicked.connect(lambda _checked=False, t=raw, b=copy_btn: self._copy(t, b))
-        rh.addWidget(copy_btn, 0, Qt.AlignmentFlag.AlignTop)
+        rh.addWidget(copy_btn, 0, 1, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
+        # Room for what it says after a click, or the text would wrap anew.
+        rh.setColumnMinimumWidth(1, width_for(copy_btn, "Copy", *COPY_OUTCOMES))
         return row
 
     def _copy(self, text: str, button: QPushButton) -> None:

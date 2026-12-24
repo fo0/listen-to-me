@@ -106,14 +106,15 @@ Everything Listen To Me does, in detail. The short version is in the
   known by its number alone: the first recording stores the name of the device
   that has that number by then, and a notification names it — if it is not
   yours, select yours again.
-- **Live typing (experimental)** — start typing while you are still speaking:
-  parts of the transcript that have become stable are typed at the cursor
-  during the recording, the rest follows right after you stop. Strictly
-  append-only (never deletes or corrects) and plain text only — no Enter/Tab,
-  and typing pauses while Ctrl/Alt/Shift/Win is held so no accidental key
-  combination can ever fire (modifier detection is Windows-only; with a hold
-  hotkey the feature requires a modifier-free key such as F9 on any platform,
-  and so does the keybind of an app muted by **push-to-mute**).
+- **Live typing (experimental)** — start typing while you are still speaking
+  (Settings → General → _Type while you speak (live)_): parts of the transcript
+  that have become stable are typed at the cursor during the recording, the rest
+  follows right after you stop. Strictly append-only (never deletes or corrects)
+  and plain text only — no Enter/Tab, and typing pauses while Ctrl/Alt/Shift/Win
+  is held so no accidental key combination can ever fire (modifier detection is
+  Windows-only; with a hold hotkey the feature requires a modifier-free key such
+  as F9 on any platform, and so does the keybind of an app muted by
+  **push-to-mute**).
 - **Floating status icon** — a small animated always-on-top icon you can drag
   anywhere, in one of three sizes (Settings → Overlay → _Icon size_) and, if
   you like, faded while idle (_Fade the icon while idle_ — solid again while
@@ -155,12 +156,12 @@ Everything Listen To Me does, in detail. The short version is in the
   changes, explorer restarts) — including re-applying the **always-on-top**
   state that Windows silently takes away, which is the usual reason the icon
   seems to have vanished when it is really just buried behind another window
-  (switchable in Settings → Overlay). **Reset icon position** — in its right-click
-  menu, in the tray menu (**Reset floating icon position**) and on the Overlay
+  (switchable in Settings → Overlay). **Reset floating icon position** — in its
+  right-click menu, in the tray menu under **More** and on the Overlay
   settings page — brings it back from wherever a drag or a rearranged monitor
   left it. The tray entry is the one that still works when the icon itself
   cannot be found or hit any more. **Unload model** — in the same right-click
-  menu and in the tray menu — frees the memory the transcription model occupies,
+  menu and in the tray menu under **More** — frees the memory the transcription model occupies,
   including the copy a Settings test loaded; the next recording loads it back
   automatically, normally from the local cache — it downloads again only if the
   cache was deleted or the model folder changed. While something is
@@ -234,12 +235,14 @@ Everything Listen To Me does, in detail. The short version is in the
   row with the new error. Nothing is kept while the history is off, and the audio stays on this computer — out of roaming profiles and backups (the folder for each platform is named in [settings.md](settings.md)). Searchable (`Ctrl+F` puts the caret straight into the
   search field, `Esc` clears it again without closing the window) by word
   **or by date** — a term made of digits, `-` and `:`
-  such as `2026-09-05` or `14:` also matches the date and time each row shows,
-  so a whole day's dictations are one search away. `"release notes"` in
+  such as `2026-09-05` or `14:` also matches the date and time of each row, and
+  `today` and `yesterday` match the rows that say so, so a whole day's
+  dictations are one search away. `"release notes"` in
   quotes finds those words as one phrase, and a leading `-` leaves out what
   you do not want (`budget -meeting`, `-2025`) — which keeps long meeting
   recordings, which mention everything, out of a search for a short note.
-  Bounded in size (_Transcripts to keep_; applying a lower number deletes the
+  The options for it are folded under **History settings** at the top of the
+  page. Bounded in size (_Transcripts to keep_; applying a lower number deletes the
   older ones at once), optionally **deleted after a number of days**
   (Settings → History → _Delete transcripts after_, off by default) for
   dictations that should not stay on the computer, and easy to switch off or
@@ -265,7 +268,9 @@ Everything Listen To Me does, in detail. The short version is in the
   whichever of the two icons you work from, and ends with **Open history…**
   for everything older. The entries are numbered `1`–`5`, newest first: with
   the submenu open, pressing a digit copies that transcript and `H` opens the
-  history, no arrow keys needed. With nothing to copy it says why —
+  history, no arrow keys needed. Every other entry of the two menus has an
+  underlined letter to press, the same one in both. With nothing to copy
+  **Copy last transcript** is greyed out and its tooltip says why —
   no transcript yet, the history switched off (and where to turn it on), or a
   history file that could not be read — instead of promising one is coming.
   If the history file itself ever **cannot be read** — a hand-edit gone wrong,
@@ -315,11 +320,12 @@ Everything Listen To Me does, in detail. The short version is in the
 - **Home hub** — the main window opens on a **Home page**: the live recording
   state with a big **Start/Stop** button (red while recording), your hotkey
   shown as key caps, at-a-glance cards for the active engine/model, language
-  and microphone, quick actions into the right settings page, and your most
-  recent transcripts with one-click copy. While you dictate the headline
-  **counts the take up** ("Recording 1:12 — speak now"), the same clock the
-  tray and the floating icon carry, right above the card naming the maximum
-  recording length. Once a **system audio** hotkey is set, a second row of key
+  and microphone, quick actions, and your five most recent transcripts
+  ("Today 10:34", the full date on hover) with one-click copy. A card or quick
+  action that names an option opens its page right at that field. While you
+  dictate the headline **counts the take up** ("Recording 1:12 — speak now"),
+  the same clock the tray and the floating icon carry, right above the card
+  naming the maximum recording length. Once a **system audio** hotkey is set, a second row of key
   caps appears and both rows are captioned with the source they start, so the
   two combinations are never confused for one another.
 - **Settings window** — language, model, hotkey (with a press-the-keys
@@ -329,7 +335,7 @@ Everything Listen To Me does, in detail. The short version is in the
   live level bar), download the model ahead of time and run a 5-second
   end-to-end transcription test, all from the settings window before the first
   real dictation. Every running test or download has a **Cancel** button, and
-  a **status card** shows what was actually detected: NVIDIA GPU (CUDA) found?
+  the Engine page shows what was actually detected: NVIDIA GPU (CUDA) found?
   OpenVINO installed and which Intel devices (GPU/NPU/CPU)? Selected model
   already downloaded?
 - **Choose your spoken language** for better accuracy, or let Whisper

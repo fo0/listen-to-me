@@ -77,12 +77,14 @@ pages.</li>
 <b>Help</b> first; pressing <code>Esc</code> again closes the window.</li>
 <li><code>1</code>&ndash;<code>5</code> &mdash; With the tray or floating icon
 <b>Recent transcripts</b> submenu open, copies that numbered transcript directly.</li>
+<li><b>Tray and floating icon menu:</b> the underlined letter of an entry chooses
+it, the same letter in both menus.</li>
 </ul>
 <p><b>Logs &amp; configuration files</b></p>
 <ul>
-<li><b>Tray menu → Open log file</b> opens <code>listen-to-me.log</code>
+<li><b>Tray menu → More → Open log file</b> opens <code>listen-to-me.log</code>
 directly (the file named in error notifications).</li>
-<li><b>Tray menu → Open config folder</b> opens the directory holding
+<li><b>Tray menu → More → Open config folder</b> opens the directory holding
 <code>config.json</code>, <code>history.json</code>, and the rotating log files.</li>
 <li><b>Clickable notifications:</b> clicking a notification that names a page
 (e.g. <i>Settings → Audio</i>, <i>Settings → History</i>) or the log file opens
@@ -97,8 +99,8 @@ that destination directly.</li>
         "title": "Pick the best engine for this PC (Auto-configure)",
         "body": """
 <p>Not sure which backend, model or device to choose? <b>Settings → Engine →
-Auto-configure for this PC</b> (in the <b>Detected hardware &amp; model
-status</b> box) picks the most accurate setup that still runs well on your
+Auto-configure for this PC</b> (in the <b>Detected hardware</b>
+box) picks the most accurate setup that still runs well on your
 computer, for the <b>spoken language</b> selected on that page.</p>
 <ul>
 <li>It prefers an NVIDIA graphics card, then the fast <a href="#parakeet">Parakeet</a>
@@ -117,8 +119,8 @@ fast CPU &mdash; German keeps its fine-tunes); <b>Speed</b> chooses a lighter
 Whisper model on the CPU.</li>
 <li>With <a href="#live-typing">live typing</a> ticked, Auto-configure stays on
 faster-whisper, the only engine that can type while you speak.</li>
-<li>A GPU or NPU that no installed engine can use is greyed out with the reason
-below the list.</li>
+<li>A GPU or NPU that no installed engine can use is greyed out, with the
+reason in its tooltip.</li>
 <li><b>Use these settings</b> only fills in the fields: nothing is saved until
 you press <b>Apply</b> or <b>Save</b>, and your spoken language is never changed.</li>
 </ul>
@@ -169,8 +171,8 @@ missing, so transcription keeps working &mdash; you will see a one-time notice
 that it switched to CPU for the session. The steps below are only needed if you
 want to make CPU the permanent choice, or to run on the GPU on purpose.</p>
 
-<p><b>Quick fix &mdash; works on any PC.</b> Open <b>Settings → Engine → Device</b>
-and set it to <b>CPU</b>. No CUDA required. It is a bit slower but reliable; for
+<p><b>Quick fix &mdash; works on any PC.</b> Open <b>Settings → Engine →
+Advanced → Device</b> and set it to <b>CPU</b>. No CUDA required. It is a bit slower but reliable; for
 the small models the difference is minor.</p>
 
 <p><b>The recording that failed is not lost.</b> While the history is on, its
@@ -259,7 +261,7 @@ fine-tune &mdash; higher accuracy across all 25 languages, about half as fast as
 <code>fp32</code>).</li>
 <li><b>Automatic language detection:</b> the Whisper model preset, language
 dropdown, initial prompt, beam size, VAD filter, and <a href="#live-typing">live
-typing</a> do not apply to Parakeet and are greyed out while it is selected.</li>
+typing</a> do not apply to Parakeet and are hidden or greyed out while it is selected.</li>
 <li><b>Hardware:</b> runs on NVIDIA GPUs (CUDA) or any CPU via ONNX Runtime;
 <code>int8</code> is recommended on CPU, <code>fp32</code> on GPU. The portable
 Windows build ships it already; from source install
@@ -282,7 +284,7 @@ load model</b> to fetch the selected model before your first dictation. Progress
 is shown inline (with a <b>Cancel</b> button) and mirrored on the floating icon
 and tray tooltip.</li>
 <li><b>Model storage folder:</b> view or change the location under
-<b>Settings → Engine → Model download folder</b> (a full path, or
+<b>Settings → Engine → Model folder</b> (a full path, or
 <code>~/…</code> for one in your home folder). When left empty, {APP_NAME}
 uses the standard Hugging Face cache (honouring <code>HF_HOME</code> and
 <code>HF_HUB_CACHE</code> if set in your environment).</li>
@@ -339,9 +341,9 @@ to the wheel&rsquo;s PortAudio (disables WASAPI loopback).</li>
         "category": "Features",
         "title": "Live typing while you speak (experimental)",
         "body": """
-<p>Enable <b>Settings → General → Live typing</b> to type stable parts of your
-dictation into the focused field while you are still speaking, with the
-remainder inserted as soon as you stop.</p>
+<p>Enable <b>Settings → General → Type while you speak (live)</b> to type stable
+parts of your dictation into the focused field while you are still speaking, with
+the remainder inserted as soon as you stop.</p>
 <ul>
 <li><b>Append-only plain text:</b> never sends Backspace, Enter, or Tab, and
 pauses automatically while <code>Ctrl</code>, <code>Alt</code>,
@@ -369,14 +371,14 @@ off by default.</p>
 <ul>
 <li><b>Shared connection, two independent profiles:</b> configure the API base
 URL (default <code>http://localhost:11434/v1</code>), model, API key,
-temperature, and <b>request timeout</b> (default 120&nbsp;s) once under
-<b>Settings → Assistant → Connection</b>. Then enable and customize
-<b>Microphone dictation</b> and <b>System audio</b> independently &mdash; each
-has its own switch and editable system prompt (with <b>Reset to default…</b>),
-and <b>System audio</b> also accepts an optional <b>model override</b>.</li>
+and, behind <b>Advanced</b>, temperature and <b>request timeout</b> (default
+120&nbsp;s) once under <b>Settings → Assistant → Connection</b>. Then enable and
+customize <b>Microphone dictation</b> and <b>System audio</b> independently &mdash; each
+has its own switch and, behind <b>Instructions</b>, an editable system prompt
+(with <b>Reset to default…</b>), and <b>System audio</b> also accepts an optional <b>model override</b>.</li>
 <li><b>Verify before dictating:</b> pick a profile next to <b>Test connection</b>
-to send a sample sentence and inspect the reply. A running test can be stopped
-at any time with <b>Cancel</b>.</li>
+to send a sample sentence and inspect the reply. <b>Cancel</b> appears while a
+test runs and stops it at any time.</li>
 <li><b>From the tray:</b> <b>Tray menu → Assistant post-processing</b> turns the
 <b>Microphone dictation</b> profile on or off; when the assistant rewrote the
 newest transcript, <b>Copy last transcript without the assistant</b> copies the
@@ -412,8 +414,8 @@ closing phrases (&ldquo;Thank you.&rdquo;, &ldquo;Vielen Dank.&rdquo;, subtitle
 credits) when given silence. {APP_NAME} checks the recording&rsquo;s audio level
 first &mdash; a listed phrase is dropped <b>only</b> when the take itself was
 silent or too quiet. Real speech is never filtered, so a dictated &ldquo;Thank
-you.&rdquo; always lands at the cursor. Edit the phrase list or toggle the
-filter under <b>Settings → Engine → Silent takes</b>.</li>
+you.&rdquo; always lands at the cursor. Toggle the filter or edit its
+<b>Phrases</b> under <b>Settings → Engine → Silent takes</b>.</li>
 </ul>
 """,
     },
@@ -425,9 +427,9 @@ filter under <b>Settings → Engine → Silent takes</b>.</li>
 <p>Under <b>Settings → Integrations</b>, enable <b>Mute other apps while
 recording</b> so voice calls do not transmit your dictation while you speak.</p>
 <ul>
-<li><b>Ready-made presets:</b> use <b>Add app</b> for Discord, Zoom, Slack,
-Microsoft Teams, OBS Studio, or any custom app with a global mute keybind. All
-presets ship disabled until you turn them on.</li>
+<li><b>Ready-made presets:</b> Discord, Zoom, Slack, Microsoft Teams and OBS
+Studio. Tick the ones you want; <b>Edit</b> opens an app&rsquo;s keybind and
+mode. <b>Add app</b> adds any other app with a global mute keybind.</li>
 <li><b>Push-to-mute (hold) vs Toggle mute:</b> match the mode to the target
 app&rsquo;s keybind. <i>Push-to-mute</i> is stateless and self-correcting;
 <i>Toggle mute</i> taps the key at start and stop.</li>
@@ -451,10 +453,11 @@ or right-click for quick actions.</p>
 or large (96&nbsp;px) under <b>Settings → Overlay → Icon size</b>. The icon
 remembers which monitor you dragged it to, and an always-on-top watchdog brings
 it back if Windows hides it behind another window.</li>
-<li><b>Lost the icon?</b> Choose <b>Reset icon position</b> from the Overlay
-page, the tray menu, or the icon&rsquo;s right-click menu.</li>
+<li><b>Lost the icon?</b> Choose <b>Reset floating icon position</b> from
+<b>Tray menu → More</b> or the icon&rsquo;s right-click menu, or reset it on the
+Overlay page.</li>
 <li><b>Transcript bubble at the mouse pointer:</b> set <b>Settings → Overlay →
-Show the transcript at</b> to <b>Mouse pointer</b> so the post-take flash and
+Show the transcript at</b> to <b>The mouse pointer</b> so the post-take flash and
 experimental live preview follow your cursor across monitors. This works even
 with the floating icon switched off, and clicks pass straight through the bubble.</li>
 </ul>
@@ -468,11 +471,12 @@ with the floating icon switched off, and clicks pass straight through the bubble
 <p>Every finished transcript is stored locally in <b>Settings → History</b>,
 and with it the audio of the take, for the days set under <b>Keep recordings
 for</b> (1&ndash;7, one by default) &mdash; then it is deleted automatically.
-Turning the history off stores neither.</p>
+Turning the history off stores neither. These options are at the top of the
+page, folded under <b>History settings</b>.</p>
 <ul>
 <li><b>Fast search (<code>Ctrl+F</code>):</b> search by words, exact
 <code>"quoted phrases"</code>, exclusions (<code>-meeting</code>), or date/time
-stamps (<code>2026-09-05</code>, <code>14:</code>). Press <code>Esc</code> to
+stamps (<code>2026-09-05</code>, <code>14:</code>, <code>yesterday</code>). Press <code>Esc</code> to
 clear and <code>F5</code> to refresh.</li>
 <li><b>Copy &amp; export:</b> copy individual entries, <b>Copy all</b> matching
 rows to the clipboard, or <b>Export…</b> them to a plain text file. The tray and
@@ -505,7 +509,8 @@ listener could not grab it.</p>
 <ul>
 <li><b>Test or change it:</b> open <b>Settings → General → Global hotkey</b>,
 click <b>Test hotkey</b> to verify the combination arrives, or click
-<b>Change…</b> to pick another chord (such as <code>Ctrl+Alt+Space</code>).</li>
+<b>Change…</b> to pick another chord. Typing it works too, for example
+<code>Ctrl + Alt + Space</code>.</li>
 <li><b>Check if paused:</b> make sure <b>Pause hotkey</b> is not ticked in the
 tray or floating icon menu.</li>
 <li><b>Hold (push-to-talk) mode:</b> if a key release is missed, stop recording
@@ -606,7 +611,7 @@ starts the command without your <code>PYTHONPATH</code>.</p>
 <p><b>Moved or replaced the program file?</b> Start {APP_NAME} once from the new
 location and it automatically updates the registered autostart path.</p>
 
-<p><b>Check the log:</b> open <b>Tray menu → Open log file</b> (or click any
+<p><b>Check the log:</b> open <b>Tray menu → More → Open log file</b> (or click any
 &ldquo;see the log file&rdquo; notification) to inspect
 <code>listen-to-me.log</code> directly &mdash; every launch writes a startup
 line there.</p>

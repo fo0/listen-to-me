@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QTextDocument,
 )
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QAbstractSpinBox,
     QApplication,
     QButtonGroup,
@@ -112,6 +113,7 @@ from .choices import (
     openvino_supports_model,
     testable_microphone,
 )
+from .collapsible import Collapsible, reveal
 from .cpuinfo import MAX_CPU_THREADS, resolve_cpu_threads
 from .config import (
     DEFAULT_ASSISTANT_PROMPT,
@@ -125,6 +127,7 @@ from .config import (
 )
 from .device_picks import Pick
 from .diagnostics import DiagnosticsEngine, model_cache_status
+from .duration_spin import DurationSpinBox
 from .failed_takes_text import (
     MAX_RETENTION_DAYS,
     MIN_RETENTION_DAYS,
@@ -133,10 +136,12 @@ from .failed_takes_text import (
 from .fillers import describe_filler_phrases
 from .glyphs import glyph_icon
 from .home_page import HomePage
+from .history import entry_timestamp, friendly_time, next_midnight
+from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .integrations import modifier_hold_target, own_hotkey_fired
-from .keymap import hotkey_label
-from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, app_busy
+from .keymap import readable_keys
+from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, StatusLabel, app_busy
 from .mute_target_row import MuteTargetRow
 # The transcript-bubble anchor's vocabulary lives with the placement that
 # reads it, so the dropdown can never offer a value overlay.py cannot place
@@ -152,14 +157,21 @@ from .prompt_window import (
 )
 from .qtutil import (
     busy_cursor,
+    cap_page,
     clear_on_escape,
     copy_to_clipboard,
     copy_with_feedback,
     elastic_combo,
     elastic_label,
+    fit_page,
     flash_button,
     guard_wheel,
     keep_return_in_field,
+    level_form_labels,
+    let_shrink,
+    match_widths,
+    pin_width,
+    quiet_button,
     set_status_error,
     set_status_feedback,
     tab_after,
@@ -178,7 +190,7 @@ from .system_audio import (
 from .engine_fallback import FallbackConfig, describe_transcriber, running_config
 from .engine_fallback_card import EngineFallbackCard
 from .update_switches import AutoUpdateSwitches
-from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info
+from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info, with_beta_badge
 
 log = logging.getLogger(__name__)
 
@@ -260,14 +272,19 @@ _HOTKEY_TEST_LINGER_MS = 1000
 # Status line under the Engine page's model/transcription test buttons while
 # nothing runs — restored whenever a "please wait" note is cleared.
 _DIAG_STATUS_IDLE = "Both buttons use the values currently entered — no Save needed."
-_DIAG_CANCEL_ACTIVE_TIP = "Stop the running model download / transcription test."
-_DIAG_CANCEL_IDLE_TIP = "No model download or transcription test is currently running."
-_A_CANCEL_ACTIVE_TIP = (
+# Settings → Engine → Detected hardware: how to get what the line says is missing.
+_CUDA_SETUP_TIP = (
+    "An NVIDIA graphics card needs its driver and CUDA 12 (cuBLAS) — Help says how to set it up."
+)
+_OPENVINO_SETUP_TIP = (
+    "From source: pip install openvino-genai. The portable Windows build includes it."
+)
+_DIAG_CANCEL_TIP = "Stop the running model download / transcription test."
+_A_CANCEL_TIP = (
     "Stop waiting for the endpoint's answer and hand the button back. "
     "The request itself cannot be recalled once sent — it is left to "
     "run out on its own and its answer is discarded."
 )
-_A_CANCEL_IDLE_TIP = "No connection test is currently running."
 # Shown on the page that is NOT running the diagnostic: its test buttons are
 # disabled meanwhile, and a greyed-out button with no reason reads as broken.
 _DIAG_BUSY_NOTE = "Another test is still running — it has to finish first."
@@ -296,6 +313,9 @@ _INSTALL_BUSY_TIP = "A download is running — cancel it to pick a different rel
 # Appended to the running build's row in the release history.
 _RELEASE_INSTALLED_MARK = "   (installed)"
 
+# Footer: shown while the window holds something neither Apply nor Save wrote.
+_UNSAVED_NOTE = "Unsaved changes"
+
 # History page: the folder the last successful "Export…" wrote to, for the rest
 # of this run — the next export's save dialog opens there (history.
 # export_start_path). Module level, not on the window: the settings window is
@@ -308,9 +328,6 @@ _last_export_dir: str | None = None
 # to the wider of the two for the same reason as the update check button.
 _A_TEST_LABEL = "Test connection"
 _A_TESTING_LABEL = "Testing…"
-# Status line under the button while nothing runs — the same promise the
-# Engine page's diagnostics make.
-_A_TEST_IDLE = "Uses the values entered above — no Save needed."
 # The API key's reveal toggle, both labels — the button is pinned to the
 # wider one so it does not move under the cursor when it flips.
 _A_KEY_SHOW_LABEL = "Show"
@@ -318,7 +335,7 @@ _A_KEY_HIDE_LABEL = "Hide"
 # One constant because the flash restores this label after "Reset ✓" — spelled
 # out in two places, the two would drift apart. Carries the "…" for the same
 # reason the other destructive buttons do: it asks first, whenever the prompt
-# below is not already the default one. Shared by both assistant profiles.
+# is not already the default one. Shared by both assistant profiles.
 _A_PROMPT_RESET_LABEL = "Reset to default…"
 # Engine page: the filler phrase list's reset button. Same contract as the
 # prompt reset above — the "…" promises the question an edited list gets.
@@ -363,14 +380,16 @@ _SYS_GROUP_UNCONFIRMED = "Selected earlier — not used until you pick it again 
 # to "where are my outputs?", in the list itself. Without it the group would
 # be empty and the microphones below it would read as the answer.
 _SYS_NO_LOOPBACK_ROW = "None found — nothing here can record the computer's output"
-# What the feature does, in the one place both the hint and the tooltips point
-# at. Kept short: the platform-specific instruction that follows it
-# (system_audio_help) is the part the user has to act on.
+# What the feature does: the (i) beside its hotkey. The line under the card is
+# left to what is wrong on this machine (_refresh_system_audio_hint).
 _SYSTEM_AUDIO_NOTE = (
-    "Records what the computer plays — a call, a meeting, a video — instead of the "
-    "microphone, transcribes it and inserts the text at the cursor. Leave the hotkey "
-    "empty to switch this second source off entirely."
+    "Records what the computer plays — a call, a meeting, a video — through a loopback "
+    "input device instead of the microphone, transcribes it and inserts the text at the "
+    "cursor. An empty hotkey switches this source off — you can still start a "
+    "system-audio recording from the tray menu."
 )
+# Without a loopback device: with the hotkey set as a warning, else as a hint.
+_SYS_REFUSED = "No loopback device found — a recording would be refused."
 
 # The config sections _collect returns as nested dicts. Named once so the flat
 # copy loop in _apply_values and the merge below can never disagree about which
@@ -405,14 +424,46 @@ _RETRYING_LABEL = "Retrying…"
 # failure being retried, but a second transcription that replaces the first.
 _RETRANSCRIBE_LABEL = "Transcribe again"
 _RETRANSCRIBING_LABEL = "Transcribing…"
+_RETRY_LABELS = (_RETRY_LABEL, _RETRYING_LABEL)
+_RETRANSCRIBE_LABELS = (_RETRANSCRIBE_LABEL, _RETRANSCRIBING_LABEL)
 # A kept recording's Play button, and what it reads while that one plays.
 _PLAY_LABEL = "Play"
 _STOP_PLAY_LABEL = "Stop"
+# The largest number a Qt spin box can be handed, whatever its range.
+_SPIN_LIMIT = 2**31 - 1
 
 
 def _days_suffix(days: int) -> str:
     """A day-count spin box's suffix: " day" for one, " days" otherwise."""
     return " day" if days == 1 else " days"
+
+
+class _HistoryRow(QFrame):
+    """One entry of the History list: when it was recorded and the actions on
+    the first line (`header`), the text below it (`lines`)."""
+
+    def __init__(self, entry: dict):
+        super().__init__()
+        self.setProperty("card", "row")
+        self.lines = QVBoxLayout(self)
+        self.lines.setContentsMargins(12, 6, 6, 8)
+        self.lines.setSpacing(2)
+        self.header = QHBoxLayout()
+        self.header.setSpacing(2)
+        self.lines.addLayout(self.header)
+        self._when = entry.get("time")
+        # Neither helper raises: a corrupt timestamp in history.json costs the
+        # stamp, never the page.
+        self.stamp = entry_timestamp(entry)
+        self._stamp_label = QLabel()
+        self._stamp_label.setProperty("role", "hint")
+        self._stamp_label.setToolTip(self.stamp)
+        self.show_day()
+        self.header.addWidget(self._stamp_label)
+
+    def show_day(self) -> None:
+        """Say anew whether this was today."""
+        self._stamp_label.setText(friendly_time(self._when))
 
 
 def _history_key(entry: dict) -> str:
@@ -628,6 +679,17 @@ class SettingsWindow(QDialog):
         self._history_filter_timer.setSingleShot(True)
         self._history_filter_timer.setInterval(200)
         self._history_filter_timer.timeout.connect(self._refresh_history)
+        # The same for the footer's "Unsaved changes" (see _watch_edits).
+        self._unsaved_timer = QTimer(self)
+        self._unsaved_timer.setSingleShot(True)
+        self._unsaved_timer.setInterval(200)
+        self._unsaved_timer.timeout.connect(self._refresh_unsaved_note)
+        # A row's "Today" is only true until midnight, see _update_history_days.
+        # Very coarse is within a second; the default type may be 5 % off.
+        self._history_midnight_timer = QTimer(self)
+        self._history_midnight_timer.setSingleShot(True)
+        self._history_midnight_timer.setTimerType(Qt.TimerType.VeryCoarseTimer)
+        self._history_midnight_timer.timeout.connect(self._update_history_days)
 
         # The sidebar groups the pages into sections: the Home hub (no header),
         # the settings proper, and the "around the app" pages
@@ -737,6 +799,9 @@ class SettingsWindow(QDialog):
         # Footer with the version and the action buttons.
         footer = QHBoxLayout()
         footer.setContentsMargins(14, 10, 14, 12)
+        # Every gap below is spelled out: the style's own default is 0 here, and
+        # Close, Apply and Save touched.
+        footer.setSpacing(0)
         self.version_label = QLabel(f"{APP_NAME} {__version__}")
         self.version_label.setProperty("role", "hint")
         # Selectable (mouse only, so the footer's Tab chain is unchanged): the
@@ -788,6 +853,11 @@ class SettingsWindow(QDialog):
         self.footer_status = QLabel("")
         self.footer_status.setProperty("role", "hint")
         elastic_label(self.footer_status, min_chars=12)
+        # elastic_label anchors to the top, for form rows; this one is a line
+        # among buttons.
+        self.footer_status.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         footer.addWidget(self.footer_status, 1)
         # "Close", not "Cancel": this is the app's main window, and the app
         # keeps running in the tray afterwards — "Cancel" reads like undoing
@@ -804,6 +874,7 @@ class SettingsWindow(QDialog):
         )
         close.setAutoDefault(False)
         close.clicked.connect(self.reject)
+        footer.addSpacing(8)
         footer.addWidget(close)
         # Ctrl+S (Cmd+S on macOS) is the key every editor binds to "save", and
         # until now it did nothing here — after changing one value deep in a
@@ -865,6 +936,7 @@ class SettingsWindow(QDialog):
         )
         apply_btn.setAutoDefault(False)
         apply_btn.clicked.connect(self._apply)
+        footer.addSpacing(8)
         footer.addWidget(apply_btn)
         self.apply_button = apply_btn
         save = QPushButton("&Save")
@@ -874,6 +946,7 @@ class SettingsWindow(QDialog):
         # auto-default button (Cancel), which would silently discard changes.
         save.setDefault(True)
         save.clicked.connect(self._save)
+        footer.addSpacing(8)
         footer.addWidget(save)
         outer.addLayout(footer)
 
@@ -892,6 +965,10 @@ class SettingsWindow(QDialog):
             *self.findChildren(QAbstractSpinBox),
             *self.findChildren(QSlider),
         )
+        # Tab leaves a text box like any other field, instead of getting stuck
+        # there typing tab characters into the rules or the prompt.
+        for box in self.findChildren(QPlainTextEdit):
+            box.setTabChangesFocus(True)
 
         # A live OS light/dark switch re-applies the palette and the QSS
         # (theme.py), but every pixmap painted in code keeps the colours it was
@@ -921,6 +998,8 @@ class SettingsWindow(QDialog):
         # Baseline for the unsaved-changes guard — taken after every page is
         # built, so "dirty" means the user actually changed something.
         self._saved_snapshot = self._collect()
+        self._watch_edits(self.stack)
+        level_form_labels(self.stack)
 
     # ------------------------------------------------------ page helpers
 
@@ -948,6 +1027,34 @@ class SettingsWindow(QDialog):
         """Clear transient footer feedback while leaving errors/warnings sticky."""
         if self.footer_status.property("role") not in ("error", "warning"):
             set_status_feedback(self.footer_status, "")
+            self._refresh_unsaved_note()
+
+    def _watch_edits(self, root: QWidget) -> None:
+        """Have every editor inside `root` re-check the footer's note. By kind,
+        not by name: an option added later needs no line here."""
+        for kind, signals in (
+            (QLineEdit, ("textChanged",)),
+            (QPlainTextEdit, ("textChanged",)),
+            # Both: the custom model's row is renamed without an index change.
+            (QComboBox, ("currentIndexChanged", "currentTextChanged")),
+            (QAbstractButton, ("toggled",)),
+            (QSpinBox, ("valueChanged",)),
+            (QDoubleSpinBox, ("valueChanged",)),
+            (QSlider, ("valueChanged",)),
+        ):
+            for widget in root.findChildren(kind):
+                for signal in signals:
+                    getattr(widget, signal).connect(self._on_edited)
+
+    def _on_edited(self, *_args) -> None:
+        self._unsaved_timer.start()
+
+    def _refresh_unsaved_note(self) -> None:
+        """Say in the footer whether something waits for Apply or Save. A
+        confirmation or an error on that line has priority — the confirmation's
+        own end comes back here."""
+        if self.footer_status.text() in ("", _UNSAVED_NOTE):
+            set_status_feedback(self.footer_status, _UNSAVED_NOTE if self._is_dirty() else "")
 
     def set_available_update(
         self,
@@ -1051,6 +1158,7 @@ class SettingsWindow(QDialog):
         """
         self._select_combo(self.language_combo, language_label(self.cfg["language"]))
         self._saved_snapshot["language"] = self._selected_language()
+        self._on_edited()  # an unsaved pick may equal the config now
         # The Home hub prints the language on a stat card; it is the surface
         # the user is most likely looking at when the tray menu closes.
         self.home.refresh()
@@ -1071,6 +1179,7 @@ class SettingsWindow(QDialog):
             pick = device_picks.stored(self.cfg, SOURCE_MIC)
             fill_microphone_combo(self.input_combo, pick, input_device_choices(pick.index)[0])
         self._saved_snapshot.update(self._microphone_values())
+        self._on_edited()
         # The Home hub names the microphone on a stat card.
         self.home.refresh()
 
@@ -1083,6 +1192,7 @@ class SettingsWindow(QDialog):
         on = assistant_profile(self.cfg["assistant"], SOURCE_MIC)["enabled"]
         self.chk_a_enabled.setChecked(on)
         self._saved_snapshot["assistant"]["enabled"] = self.chk_a_enabled.isChecked()
+        self._on_edited()
         # The Home hub lists "Assistant: On" among the active features.
         self.home.refresh()
 
@@ -1097,6 +1207,7 @@ class SettingsWindow(QDialog):
         """
         self.chk_o_enabled.setChecked(bool(self.cfg["overlay"]["enabled"]))
         self._saved_snapshot["overlay"]["enabled"] = self.chk_o_enabled.isChecked()
+        self._on_edited()
         # "Reset position" follows the applied setting: there is an icon to
         # move back again, or there no longer is one.
         self._refresh_overlay_reset_button()
@@ -1211,30 +1322,22 @@ class SettingsWindow(QDialog):
         layout.setContentsMargins(20, 14, 20, 16)
         layout.setSpacing(12)
         scroll.setWidget(inner)
+        fit_page(scroll)
         return page, layout
 
     @staticmethod
-    def _with_beta_badge(
-        widget: QWidget, info_tooltip: str | None = None, *, info_name: str = "More information"
-    ) -> QWidget:
-        """Place a subtle BETA pill (and optional InfoButton) beside `widget`.
-
-        Pass `info_name` with the tooltip, as "About <topic>" like every other
-        InfoButton: the default name tells a screen reader nothing about which
-        option the button explains."""
-        row = QWidget()
-        hl = QHBoxLayout(row)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(6)
-        hl.addWidget(widget)
-        badge = QLabel("BETA")
-        badge.setProperty("role", "beta")
-        badge.setToolTip("Experimental feature — behavior may change in future releases.")
-        hl.addWidget(badge)
-        if info_tooltip:
-            hl.addWidget(InfoButton(info_tooltip, accessible_name=info_name, parent=row))
-        hl.addStretch(1)
-        return row
+    def _still_page() -> tuple[QWidget, QVBoxLayout]:
+        """A page that does not scroll as a whole, for one that is mostly a list
+        or a document with a scroll bar of its own; as wide as `_page`."""
+        page, body = QWidget(), QWidget()
+        wrap = QHBoxLayout(page)
+        wrap.setContentsMargins(0, 0, 0, 0)
+        wrap.addWidget(body)
+        cap_page(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(20, 14, 20, 16)
+        layout.setSpacing(10)
+        return page, layout
 
     @staticmethod
     def _with_info(widget: QWidget, tooltip: str, *, accessible_name: str = "More information") -> QWidget:
@@ -1243,8 +1346,13 @@ class SettingsWindow(QDialog):
         hl = QHBoxLayout(row)
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(6)
-        hl.addWidget(widget)
-        hl.addWidget(InfoButton(tooltip, accessible_name=accessible_name, parent=row))
+        widget.setParent(row)  # before the button: Tab follows this order
+        info = InfoButton(tooltip, accessible_name=accessible_name, parent=row)
+        if isinstance(widget, QLabel) and widget.wordWrap():
+            info.follow_text(hl, widget)
+            return row
+        hl.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        hl.addWidget(info, 0, Qt.AlignmentFlag.AlignVCenter)
         hl.addStretch(1)
         return row
 
@@ -1260,22 +1368,23 @@ class SettingsWindow(QDialog):
         return box, form
 
     @staticmethod
-    def _pin_width(button: QPushButton, *labels: str) -> None:
-        """Stop `button` from resizing when its label is swapped at runtime.
+    def _section(title: str) -> tuple[Collapsible, QFormLayout]:
+        """A folding section inside a card, its options laid out as the card's."""
+        section = Collapsible(title)
+        form = QFormLayout(section.content)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+        return section, form
 
-        A control that changes width while the user is pressing it can move out
-        from under the cursor, so the release lands nowhere and the click is
-        lost — the very failure the Updates page was already reported for.
-        Measured through the real size hint (style, padding and font all count)
-        rather than by comparing string lengths.
-        """
-        original = button.text()
-        widest = 0
-        for label in labels:
-            button.setText(label)
-            widest = max(widest, button.sizeHint().width())
-        button.setText(original)
-        button.setMinimumWidth(widest)
+    @staticmethod
+    def _pin_width(button: QPushButton, *labels: str) -> None:
+        """Stop `button` from resizing when its label is swapped at runtime —
+        see qtutil.pin_width, which the row actions share."""
+        pin_width(button, *labels)
 
     @staticmethod
     def _hint(text: str, *, elastic: bool = False, selectable: bool = False) -> QLabel:
@@ -1327,16 +1436,19 @@ class SettingsWindow(QDialog):
 
     @staticmethod
     def _to_int(value, default: int) -> int:
+        """A stored number for a spin box. The box keeps it to its own range but
+        takes no more than 32 bits: one larger number in a hand-edited
+        config.json, and the settings window did not open."""
         try:
-            return int(float(value))
-        except (TypeError, ValueError):
+            return min(max(int(float(value)), -_SPIN_LIMIT), _SPIN_LIMIT)
+        except (TypeError, ValueError, OverflowError):
             return default
 
     @staticmethod
     def _to_float(value, default: float) -> float:
         try:
             return float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
 
     # -------------------------------------------------------------- pages
@@ -1348,10 +1460,10 @@ class SettingsWindow(QDialog):
         hotkey_row = QWidget()
         hk = QHBoxLayout(hotkey_row)
         hk.setContentsMargins(0, 0, 0, 0)
-        self.hotkey_edit = QLineEdit(self.cfg["hotkey"])
+        self.hotkey_edit = HotkeyEdit(self.cfg["hotkey"])
         self.hotkey_edit.setToolTip(
             "The key combination that starts/stops recording from any application. "
-            "pynput format, e.g. <ctrl>+<alt>+<space>. Easiest: click “Change…” and press the keys."
+            "Type it like “Ctrl + Alt + Space”, or click “Change…” and press the keys."
         )
         self.hotkey_edit.setAccessibleName("Global hotkey")
         hk.addWidget(self.hotkey_edit, 1)
@@ -1360,6 +1472,14 @@ class SettingsWindow(QDialog):
         pick.setToolTip("Records the next key combination you press — no typing needed.")
         pick.clicked.connect(self._pick_hotkey)
         hk.addWidget(pick)
+        self.hotkey_test_button = QPushButton("Test hotkey")
+        self.hotkey_test_button.setAutoDefault(False)
+        self.hotkey_test_button.setToolTip(
+            "Listen for the combination on the left for 10 seconds and confirm it "
+            "arrives — recording stays paused during the test, nothing is transcribed."
+        )
+        self.hotkey_test_button.clicked.connect(self._test_hotkey)
+        hk.addWidget(self.hotkey_test_button)
         form.addRow(
             make_label_with_info(
                 "Global hotkey:",
@@ -1378,6 +1498,8 @@ class SettingsWindow(QDialog):
         self._general_form = form
         self.hotkey_edit.textChanged.connect(self._refresh_hotkey_error)
         self._refresh_hotkey_error()
+        self.hotkey_test_status = StatusLabel()
+        self.hotkey_test_status.add_to_form(form)
 
         modes = QWidget()
         mv = QVBoxLayout(modes)
@@ -1395,22 +1517,6 @@ class SettingsWindow(QDialog):
         mv.addWidget(self.rb_hold)
         form.addRow("Hotkey mode:", modes)
 
-        hotkey_test = QWidget()
-        ht = QHBoxLayout(hotkey_test)
-        ht.setContentsMargins(0, 0, 0, 0)
-        ht.setSpacing(8)
-        self.hotkey_test_button = QPushButton("Test hotkey")
-        self.hotkey_test_button.setAutoDefault(False)
-        self.hotkey_test_button.setToolTip(
-            "Listen for the combination above for 10 seconds and confirm it "
-            "arrives — recording stays paused during the test, nothing is transcribed."
-        )
-        self.hotkey_test_button.clicked.connect(self._test_hotkey)
-        ht.addWidget(self.hotkey_test_button)
-        self.hotkey_test_status = self._hint("", elastic=True, selectable=True)
-        ht.addWidget(self.hotkey_test_status, 1)
-        form.addRow("", hotkey_test)
-
         insert = QWidget()
         iv = QVBoxLayout(insert)
         iv.setContentsMargins(0, 0, 0, 0)
@@ -1425,6 +1531,7 @@ class SettingsWindow(QDialog):
         (self.rb_type if self.cfg["injection_mode"] == "type" else self.rb_paste).setChecked(True)
         iv.addWidget(self.rb_paste)
         iv.addWidget(self.rb_type)
+        iv.addSpacing(8)  # how it is inserted above, what is inserted below
         self.chk_append_space = self._checkbox(
             "Add a space after each transcript",
             self.cfg["append_space"],
@@ -1461,7 +1568,7 @@ class SettingsWindow(QDialog):
             live_typing_tip,
         )
         iv.addWidget(
-            self._with_beta_badge(
+            with_beta_badge(
                 self.chk_live_typing, info_tooltip=live_typing_tip, info_name="About live typing"
             )
         )
@@ -1485,7 +1592,7 @@ class SettingsWindow(QDialog):
         clipboard_row = QWidget()
         cr = QHBoxLayout(clipboard_row)
         cr.setContentsMargins(0, 0, 0, 0)
-        cr.setSpacing(8)
+        cr.setSpacing(12)  # as between label and field on the other cards
         clipboard_label = QLabel("Copy the transcript to the clipboard:")
         cr.addWidget(clipboard_label)
         self.clipboard_combo = QComboBox()
@@ -1504,6 +1611,7 @@ class SettingsWindow(QDialog):
             "A notification confirms every transcript that stays on the clipboard."
         )
         elastic_combo(self.clipboard_combo)
+        let_shrink(self.clipboard_combo)
         # The visible label sits beside the combo in a plain row, so make the
         # relation explicit — otherwise the dropdown is announced unnamed.
         clipboard_label.setBuddy(self.clipboard_combo)
@@ -1601,6 +1709,8 @@ class SettingsWindow(QDialog):
             "⚠ Disables TLS certificate verification for all connections, including updates.",
             warning=True,
         )
+        ssl_warn.setVisible(self.chk_insecure_ssl.isChecked())
+        self.chk_insecure_ssl.toggled.connect(ssl_warn.setVisible)
         nv.addWidget(ssl_warn)
         layout.addWidget(network)
 
@@ -1636,7 +1746,7 @@ class SettingsWindow(QDialog):
     def _build_engine(self, title: str) -> QWidget:
         page, layout = self._page(title)
 
-        engine, form = self._card("Backend && model")
+        engine, form = self._card("Backend and model")
         self.backend_combo = QComboBox()
         self.backend_combo.addItems([label for _, label in BACKENDS])
         self._select_combo(self.backend_combo, backend_label(self.cfg["backend"]))
@@ -1676,90 +1786,6 @@ class SettingsWindow(QDialog):
         elastic_combo(self.model_combo)
         form.addRow("Model:", self.model_combo)
 
-        self.language_combo = QComboBox()
-        self.language_combo.addItems([language_label(code) for code, _ in LANGUAGES])
-        self._select_combo(self.language_combo, language_label(self.cfg["language"]))
-        self.language_combo.setToolTip(
-            "The language you dictate in. Fixing it improves accuracy and speed over auto-detect."
-        )
-        elastic_combo(self.language_combo)
-        form.addRow("Spoken language:", self.language_combo)
-        # Text swapped by _on_backend_changed: greying these fields out without
-        # saying why would just look broken.
-        self._speech_hint = self._hint("")
-        form.addRow(self._speech_hint)
-
-        self.device_combo = QComboBox()
-        self.device_combo.addItems(DEVICES)
-        self._select_combo(self.device_combo, self.cfg["device"])
-        self.device_combo.setToolTip(
-            "Where the model runs. auto picks an NVIDIA GPU (CUDA) when available, otherwise the CPU."
-        )
-        form.addRow("Device:", self.device_combo)
-
-        self.compute_combo = QComboBox()
-        self.compute_combo.addItems(COMPUTE_TYPES)
-        self._select_combo(self.compute_combo, self.cfg["compute_type"])
-        self.compute_combo.setToolTip(
-            "faster-whisper's numeric precision (the CTranslate2 compute type). "
-            "auto = int8 on the CPU (2–4× faster than float32, same accuracy in "
-            "practice) and float16 on a GPU. int8 is fastest on CPU; float16 and "
-            "int8_float16 need a GPU and count as auto on the CPU; float32 is the "
-            "slow reference."
-        )
-        # One "Precision:" label for all three backend-specific rows below —
-        # only one of them is ever visible, and each tooltip says what its
-        # backend means by it.
-        form.addRow("Precision:", self.compute_combo)
-
-        self.beam_spin = QSpinBox()
-        self.beam_spin.setRange(1, 10)
-        self.beam_spin.setValue(max(1, int(self.cfg["beam_size"] or 5)))
-        self.beam_spin.setToolTip(
-            "How many decoding hypotheses faster-whisper explores. 5 (default) is "
-            "the accuracy sweet spot; 1 (greedy) is roughly 1.5–2× faster with "
-            "slightly lower accuracy."
-        )
-        form.addRow("Beam size:", self.beam_spin)
-
-        self.cpu_threads_spin = QSpinBox()
-        self.cpu_threads_spin.setRange(0, MAX_CPU_THREADS)
-        # 0 reads as what it does, with the number it resolves to here — a
-        # bare "0 threads" looks like a broken value.
-        self.cpu_threads_spin.setSpecialValueText(f"Automatic ({resolve_cpu_threads(0)})")
-        self.cpu_threads_spin.setValue(
-            min(MAX_CPU_THREADS, max(0, self._to_int(self.cfg["cpu_threads"], 0)))
-        )
-        self.cpu_threads_spin.setToolTip(
-            "How many CPU threads faster-whisper transcribes with when it runs "
-            "on the CPU. 0 = automatic: uses the performance cores, at least 4 "
-            "and at most 8 — hyper-threads and the slower efficiency cores of a "
-            "hybrid CPU add little. Ignored on an NVIDIA GPU."
-        )
-        form.addRow("CPU threads:", self.cpu_threads_spin)
-
-        self.ov_device_combo = QComboBox()
-        self.ov_device_combo.addItems(OPENVINO_DEVICES)
-        self._select_combo(self.ov_device_combo, self.cfg["openvino_device"])
-        self.ov_device_combo.setToolTip(
-            "Which Intel device runs the model. auto prefers the GPU, then the NPU "
-            "(Core Ultra “AI Boost”), then the CPU. GPU/NPU need a current Intel driver."
-        )
-        form.addRow("Intel device:", self.ov_device_combo)
-
-        self.ov_precision_combo = QComboBox()
-        self.ov_precision_combo.addItems(choice_labels(OPENVINO_PRECISIONS))
-        ov_precision = choice_label(OPENVINO_PRECISIONS, self.cfg["openvino_precision"])
-        self._select_combo(self.ov_precision_combo, ov_precision)
-        self.ov_precision_combo.setToolTip(
-            "OpenVINO model precision — which pre-converted variant of the model to "
-            "download: int8 is small and fast (recommended), fp16 the most accurate, "
-            "int4 the smallest. Changing this downloads the model again in the new "
-            "precision."
-        )
-        elastic_combo(self.ov_precision_combo)  # long items widen the page
-        form.addRow("Precision:", self.ov_precision_combo)
-
         self.pk_model_combo = QComboBox()
         self.pk_model_combo.addItems(choice_labels(PARAKEET_MODELS))
         pk_model = choice_label(PARAKEET_MODELS, self.cfg["parakeet_model"])
@@ -1776,6 +1802,93 @@ class SettingsWindow(QDialog):
         elastic_combo(self.pk_model_combo)  # long items widen the page
         form.addRow("Parakeet model:", self.pk_model_combo)
 
+        self.language_combo = QComboBox()
+        self.language_combo.addItems([language_label(code) for code, _ in LANGUAGES])
+        self._select_combo(self.language_combo, language_label(self.cfg["language"]))
+        self.language_combo.setToolTip(
+            "The language you dictate in. Fixing it improves accuracy and speed over auto-detect."
+        )
+        elastic_combo(self.language_combo)
+        form.addRow("Spoken language:", self.language_combo)
+        # Text swapped by _on_backend_changed: greying the language out without
+        # saying why would just look broken.
+        self._speech_hint = self._hint("")
+        form.addRow(self._speech_hint)
+
+        # What auto-configure and the defaults already answer, folded away. Only
+        # the rows of the selected backend show (_on_backend_changed).
+        self.engine_advanced, advanced = self._section("Advanced")
+        self.device_combo = QComboBox()
+        self.device_combo.addItems(DEVICES)
+        self._select_combo(self.device_combo, self.cfg["device"])
+        self.device_combo.setToolTip(
+            "Where the model runs. auto picks an NVIDIA GPU (CUDA) when available, otherwise the CPU."
+        )
+        advanced.addRow("Device:", self.device_combo)
+
+        self.compute_combo = QComboBox()
+        self.compute_combo.addItems(COMPUTE_TYPES)
+        self._select_combo(self.compute_combo, self.cfg["compute_type"])
+        self.compute_combo.setToolTip(
+            "faster-whisper's numeric precision (the CTranslate2 compute type). "
+            "auto = int8 on the CPU (2–4× faster than float32, same accuracy in "
+            "practice) and float16 on a GPU. int8 is fastest on CPU; float16 and "
+            "int8_float16 need a GPU and count as auto on the CPU; float32 is the "
+            "slow reference."
+        )
+        # One "Precision:" label for all three backend-specific rows below —
+        # only one of them is ever visible, and each tooltip says what its
+        # backend means by it.
+        advanced.addRow("Precision:", self.compute_combo)
+
+        self.beam_spin = QSpinBox()
+        self.beam_spin.setRange(1, 10)
+        self.beam_spin.setValue(self._to_int(self.cfg["beam_size"] or 5, 5))
+        self.beam_spin.setToolTip(
+            "How many decoding hypotheses faster-whisper explores. 5 (default) is "
+            "the accuracy sweet spot; 1 (greedy) is roughly 1.5–2× faster with "
+            "slightly lower accuracy."
+        )
+        advanced.addRow("Beam size:", self.beam_spin)
+
+        self.cpu_threads_spin = QSpinBox()
+        self.cpu_threads_spin.setRange(0, MAX_CPU_THREADS)
+        # 0 reads as what it does, with the number it resolves to here — a
+        # bare "0 threads" looks like a broken value.
+        self.cpu_threads_spin.setSpecialValueText(f"Automatic ({resolve_cpu_threads(0)})")
+        self.cpu_threads_spin.setValue(
+            min(MAX_CPU_THREADS, max(0, self._to_int(self.cfg["cpu_threads"], 0)))
+        )
+        self.cpu_threads_spin.setToolTip(
+            "How many CPU threads faster-whisper transcribes with when it runs "
+            "on the CPU. 0 = automatic: uses the performance cores, at least 4 "
+            "and at most 8 — hyper-threads and the slower efficiency cores of a "
+            "hybrid CPU add little. Ignored on an NVIDIA GPU."
+        )
+        advanced.addRow("CPU threads:", self.cpu_threads_spin)
+
+        self.ov_device_combo = QComboBox()
+        self.ov_device_combo.addItems(OPENVINO_DEVICES)
+        self._select_combo(self.ov_device_combo, self.cfg["openvino_device"])
+        self.ov_device_combo.setToolTip(
+            "Which Intel device runs the model. auto prefers the GPU, then the NPU "
+            "(Core Ultra “AI Boost”), then the CPU. GPU/NPU need a current Intel driver."
+        )
+        advanced.addRow("Intel device:", self.ov_device_combo)
+
+        self.ov_precision_combo = QComboBox()
+        self.ov_precision_combo.addItems(choice_labels(OPENVINO_PRECISIONS))
+        ov_precision = choice_label(OPENVINO_PRECISIONS, self.cfg["openvino_precision"])
+        self._select_combo(self.ov_precision_combo, ov_precision)
+        self.ov_precision_combo.setToolTip(
+            "OpenVINO model precision — which pre-converted variant of the model to "
+            "download: int8 is small and fast (recommended), fp16 the most accurate, "
+            "int4 the smallest. Changing this downloads the model again in the new "
+            "precision."
+        )
+        elastic_combo(self.ov_precision_combo)  # long items widen the page
+        advanced.addRow("Precision:", self.ov_precision_combo)
+
         self.pk_quant_combo = QComboBox()
         self.pk_quant_combo.addItems(choice_labels(PARAKEET_QUANTIZATIONS))
         pk_quant = choice_label(PARAKEET_QUANTIZATIONS, self.cfg["parakeet_quantization"])
@@ -1786,7 +1899,7 @@ class SettingsWindow(QDialog):
             "best with a GPU. Changing this downloads the model again."
         )
         elastic_combo(self.pk_quant_combo)
-        form.addRow("Precision:", self.pk_quant_combo)
+        advanced.addRow("Precision:", self.pk_quant_combo)
 
         self.chk_vad = self._checkbox(
             "Filter silence with VAD (recommended)",
@@ -1794,27 +1907,42 @@ class SettingsWindow(QDialog):
             "Voice activity detection removes silent stretches — faster and avoids hallucinated "
             "text in silence. faster-whisper backend only.",
         )
-        form.addRow("", self.chk_vad)
-        self._engine_form = form
+        advanced.addRow("", self.chk_vad)
+        form.addRow(self.engine_advanced)
+        self._engine_form, self._engine_advanced_form = form, advanced
+        match_widths(self.beam_spin, self.cpu_threads_spin)
+        # The section's options in the column of the ones above it.
+        column = form.labelForField(self.language_combo).sizeHint().width()
+        for field in (
+            self.device_combo, self.compute_combo, self.beam_spin, self.cpu_threads_spin,
+            self.ov_device_combo, self.ov_precision_combo, self.pk_quant_combo,
+        ):
+            label = advanced.labelForField(field)
+            label.setMinimumWidth(column)
+            label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        for signal in (
+            self.device_combo.currentIndexChanged,
+            self.compute_combo.currentIndexChanged,
+            self.beam_spin.valueChanged,
+            self.cpu_threads_spin.valueChanged,
+            self.ov_device_combo.currentIndexChanged,
+            self.ov_precision_combo.currentIndexChanged,
+            self.pk_quant_combo.currentIndexChanged,
+            self.chk_vad.toggled,
+        ):
+            signal.connect(self._refresh_advanced_summary)
         layout.addWidget(engine)
-        layout.addWidget(self._hint(
-            "NVIDIA GPUs use CUDA 12 (cuBLAS) and fall back to CPU automatically if unavailable — see Help for details."
-        ))
 
-        status, sform = self._card("Detected hardware && model status")
+        status, sform = self._card("Detected hardware")
         self.hw_cuda_label = self._status_value("Not checked yet.")
-        sform.addRow("NVIDIA GPU (CUDA):", self.hw_cuda_label)
-        self.hw_ov_label = self._status_value("Not checked yet.")
-        sform.addRow("Intel (OpenVINO):", self.hw_ov_label)
-        self.hw_model_label = self._status_value("Not checked yet.")
-        sform.addRow("Selected model:", self.hw_model_label)
-        # What the loaded model really runs with — the pair "auto" resolved
-        # to. Read from the transcriber on the main thread, never probed.
-        self.hw_runtime_label = self._status_value("")
-        sform.addRow("Running on:", self.hw_runtime_label)
+        # Beside the refresh button, which is taller than one line of text.
+        self.hw_cuda_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         status_row = QWidget()
         sh = QHBoxLayout(status_row)
         sh.setContentsMargins(0, 0, 0, 0)
+        sh.addWidget(self.hw_cuda_label, 1)
         self.hw_refresh_button = QPushButton("Refresh status")
         self.hw_refresh_button.setAutoDefault(False)
         self.hw_refresh_button.setToolTip(
@@ -1823,8 +1951,11 @@ class SettingsWindow(QDialog):
         )
         self.hw_refresh_button.clicked.connect(self._refresh_hw_status)
         sh.addWidget(self.hw_refresh_button)
-        sh.addStretch(1)
-        sform.addRow("", status_row)
+        cuda_label = QLabel("NVIDIA GPU (CUDA):")
+        cuda_label.setBuddy(self.hw_cuda_label)
+        sform.addRow(cuda_label, status_row)
+        self.hw_ov_label = self._status_value("Not checked yet.")
+        sform.addRow("Intel (OpenVINO):", self.hw_ov_label)
         # "Focus:" — accuracy against speed, read by the next recommendation
         # like the target below; it changes no engine field either.
         self.autoconfig_focus_combo = QComboBox()
@@ -1866,6 +1997,7 @@ class SettingsWindow(QDialog):
         # the combo reaches a screen reader on Windows with no name at all.
         self.autoconfig_target_combo.setAccessibleName("Optimize for")
         elastic_combo(self.autoconfig_target_combo, min_chars=14)
+        let_shrink(self.autoconfig_target_combo)
         th.addWidget(self.autoconfig_target_combo, 1)
         self.autoconfig_button = QPushButton("Auto-configure for this PC")
         self.autoconfig_button.setAutoDefault(False)
@@ -1877,12 +2009,11 @@ class SettingsWindow(QDialog):
         )
         self.autoconfig_button.clicked.connect(self._auto_configure)
         th.addWidget(self.autoconfig_button)
-        th.addStretch(1)
         target_label = QLabel("Optimize for:")
         target_label.setBuddy(self.autoconfig_target_combo)
         sform.addRow(target_label, target_row)
-        # Why a greyed-out target is unavailable, from the last probe; the
-        # row is hidden while every target is available (or nothing probed).
+        # Which targets are greyed out, from the last probe; the row is hidden
+        # while every target is available (or nothing probed).
         self.autoconfig_target_hint = self._hint("", elastic=True)
         sform.addRow("", self.autoconfig_target_hint)
         sform.setRowVisible(self.autoconfig_target_hint, False)
@@ -1895,14 +2026,13 @@ class SettingsWindow(QDialog):
         self._hw_form = sform
         layout.addWidget(status)
 
-        # The second engine for the time the graphics memory is full (#524):
-        # the card owns its widgets and answers the whole config section.
-        self.fallback_card = EngineFallbackCard(self, self.cfg)
-        layout.addWidget(self.fallback_card.box)
-
-        folder = QGroupBox("Model download folder")
-        fv = QVBoxLayout(folder)
-        fv.setSpacing(8)
+        model_card, mform = self._card("Model status and test")
+        self.hw_model_label = self._status_value("Not checked yet.")
+        mform.addRow("Selected model:", self.hw_model_label)
+        # What the loaded model really runs with — the pair "auto" resolved
+        # to. Read from the transcriber on the main thread, never probed.
+        self.hw_runtime_label = self._status_value("")
+        mform.addRow("Running on:", self.hw_runtime_label)
         dir_row = QWidget()
         dh = QHBoxLayout(dir_row)
         dh.setContentsMargins(0, 0, 0, 0)
@@ -1920,8 +2050,8 @@ class SettingsWindow(QDialog):
             "Hugging Face cache, whose path is shown greyed out in the field. Type a "
             "full path; ~ stands for your home folder."
         )
-        # Only a group-box title above it — that is not an accessible name.
-        self.model_dir_edit.setAccessibleName("Model download folder")
+        # Its label sits outside the row widget: no buddy Qt names it from.
+        self.model_dir_edit.setAccessibleName("Model folder")
         dh.addWidget(self.model_dir_edit, 1)
         browse = QPushButton("Browse…")
         browse.setToolTip("Pick the folder models are downloaded to and loaded from.")
@@ -1942,16 +2072,12 @@ class SettingsWindow(QDialog):
         open_btn.clicked.connect(self._open_model_dir)
         for b in (browse, default_btn, open_btn):
             dh.addWidget(b)
-        fv.addWidget(dir_row)
-        # The default path itself is in the field's placeholder, not repeated
-        # here: two copies of a long path drift and widen the page.
-        fv.addWidget(self._hint(
-            "Leave empty for the default Hugging Face cache (shown as placeholder above)."
-        ))
-        layout.addWidget(folder)
-
-        tools = QGroupBox("Model check && transcription test")
+        dir_label = QLabel("Model folder:")
+        dir_label.setBuddy(self.model_dir_edit)
+        mform.addRow(dir_label, dir_row)
+        tools = QWidget()
         tv = QVBoxLayout(tools)
+        tv.setContentsMargins(0, 0, 0, 0)
         tv.setSpacing(8)
         tools_row = QHBoxLayout()
         self.model_download_button = QPushButton("Download / load model")
@@ -1974,8 +2100,10 @@ class SettingsWindow(QDialog):
         tools_row.addWidget(self.tx_test_button)
         self.diag_cancel_button = QPushButton("Cancel")
         self.diag_cancel_button.setAutoDefault(False)
+        # On screen only while there is something to stop (_set_diag_busy).
         self.diag_cancel_button.setEnabled(False)
-        self.diag_cancel_button.setToolTip(_DIAG_CANCEL_IDLE_TIP)
+        self.diag_cancel_button.setVisible(False)
+        self.diag_cancel_button.setToolTip(_DIAG_CANCEL_TIP)
         self.diag_cancel_button.clicked.connect(self._cancel_diagnostic)
         tools_row.addWidget(self.diag_cancel_button)
         tools_row.addStretch(1)
@@ -1994,38 +2122,16 @@ class SettingsWindow(QDialog):
         self.diag_status = self._hint(_DIAG_STATUS_IDLE, elastic=True)
         self.diag_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         tv.addWidget(self.diag_status)
-        layout.addWidget(tools)
+        mform.addRow(tools)
+        layout.addWidget(model_card)
 
-        prompt = QGroupBox("Initial prompt (domain vocabulary hint)")
-        pv = QVBoxLayout(prompt)
-        self.initial_prompt_edit = QPlainTextEdit(self.cfg["initial_prompt"])
-        self.initial_prompt_edit.setToolTip(
-            "Names, acronyms and spellings Whisper should prefer (e.g. “Kubernetes, PostgreSQL, Jira”). "
-            "It biases recognition — it is NOT an instruction prompt."
-        )
-        self.initial_prompt_edit.setAccessibleName("Initial prompt (domain vocabulary hint)")
-        self.initial_prompt_edit.setFixedHeight(text_rows_height(self.initial_prompt_edit, 4))
-        pv.addWidget(self.initial_prompt_edit)
-        # A prompt longer than Whisper's window loses its start without a
-        # word anywhere (#293): only its last ~223 tokens are read. This line
-        # says so while it is typed; `elastic` because it is composed here.
-        self.initial_prompt_window_hint = self._hint("", elastic=True)
-        pv.addWidget(self.initial_prompt_window_hint)
-        self.initial_prompt_edit.textChanged.connect(self._refresh_prompt_window_hint)
-        self._refresh_prompt_window_hint()
-        pv.addWidget(
-            self._with_info(
-                self._hint("Vocabulary bias only — use Assistant for rewriting or cleanup."),
-                "Names, acronyms and spellings Whisper should prefer (e.g. “Kubernetes, "
-                "PostgreSQL, Jira”). Only roughly the last 223 tokens are read; put the "
-                "most important terms last.",
-                accessible_name="About initial prompt",
-            )
-        )
-        layout.addWidget(prompt)
+        # The second engine for the time the graphics memory is full (#524):
+        # the card owns its widgets and answers the whole config section.
+        self.fallback_card = EngineFallbackCard(self, self.cfg)
+        layout.addWidget(self.fallback_card.box)
 
         # Deliberately its own card, not a second field in the prompt box
-        # above: that one is greyed out for the Parakeet backend (it has no
+        # below: that one is greyed out for the Parakeet backend (it has no
         # initial prompt), while these rules run after every backend.
         replacements = QGroupBox("Text replacements")
         rv = QVBoxLayout(replacements)
@@ -2088,9 +2194,37 @@ class SettingsWindow(QDialog):
         )
         layout.addWidget(replacements)
 
+        prompt = QGroupBox("Initial prompt (domain vocabulary hint)")
+        pv = QVBoxLayout(prompt)
+        self.initial_prompt_edit = QPlainTextEdit(self.cfg["initial_prompt"])
+        self.initial_prompt_edit.setToolTip(
+            "Names, acronyms and spellings Whisper should prefer (e.g. “Kubernetes, PostgreSQL, Jira”). "
+            "It biases recognition — it is NOT an instruction prompt."
+        )
+        self.initial_prompt_edit.setAccessibleName("Initial prompt (domain vocabulary hint)")
+        self.initial_prompt_edit.setFixedHeight(text_rows_height(self.initial_prompt_edit, 4))
+        pv.addWidget(self.initial_prompt_edit)
+        # A prompt longer than Whisper's window loses its start without a
+        # word anywhere (#293): only its last ~223 tokens are read. This line
+        # says so while it is typed; `elastic` because it is composed here.
+        self.initial_prompt_window_hint = self._hint("", elastic=True)
+        pv.addWidget(self.initial_prompt_window_hint)
+        self.initial_prompt_edit.textChanged.connect(self._refresh_prompt_window_hint)
+        self._refresh_prompt_window_hint()
+        pv.addWidget(
+            self._with_info(
+                self._hint("Vocabulary bias only — use Assistant for rewriting or cleanup."),
+                "Names, acronyms and spellings Whisper should prefer (e.g. “Kubernetes, "
+                "PostgreSQL, Jira”). Only roughly the last 223 tokens are read; put the "
+                "most important terms last.",
+                accessible_name="About initial prompt",
+            )
+        )
+        layout.addWidget(prompt)
+
         # Its own card for the same reason the replacements above are one:
         # these rules run on the finished transcript of every backend, while
-        # the prompt card two boxes up is faster-whisper's alone.
+        # the prompt card above is faster-whisper's alone.
         fillers = QGroupBox("Silent takes (invented phrases)")
         sv = QVBoxLayout(fillers)
         self.chk_filler = self._checkbox(
@@ -2100,7 +2234,7 @@ class SettingsWindow(QDialog):
             "subtitles, so near-silence decodes to the phrase that ends a clip — "
             "“Vielen Dank.”, “Thank you.”, a subtitle credit — and that sentence is "
             "then inserted at your cursor. With this on, such a transcript is thrown "
-            "away instead — but a phrase below only counts when BOTH halves are true: "
+            "away instead — but a listed phrase only counts when BOTH halves are true: "
             "it is the WHOLE transcript, and the recording itself carried no usable "
             "signal (silent, or too quiet to recognize anything — the same verdict the "
             "microphone test on the Audio page reports). A take you really spoke into "
@@ -2108,7 +2242,18 @@ class SettingsWindow(QDialog):
             "Dank.” keeps it, and so does “Vielen Dank für die Datei”, which the "
             "phrase only occurs inside.",
         )
-        sv.addWidget(self.chk_filler)
+        sv.addWidget(
+            self._with_info(
+                self.chk_filler,
+                "A listed phrase only counts when it is the whole transcript AND the recording "
+                "carried no usable speech signal. Real speech is never filtered. Transcripts with "
+                "no letters or digits (“...”, “♪♪”) are always dropped. Skipped while live typing is on.",
+                accessible_name="About silent-take filtering",
+            )
+        )
+        self.filler_section = Collapsible("Phrases")
+        pl = QVBoxLayout(self.filler_section.content)
+        pl.setContentsMargins(0, 0, 0, 0)
         self.filler_edit = QPlainTextEdit(self.cfg["filler_phrases"])
         self.filler_edit.setToolTip(
             "One phrase per line — the base form is enough. Matching ignores upper/lower "
@@ -2121,12 +2266,12 @@ class SettingsWindow(QDialog):
         self.filler_edit.setAccessibleName("Phrases invented for silent takes")
         self.filler_edit.setPlaceholderText("Vielen Dank\nThank you\n[Musik]")
         self.filler_edit.setFixedHeight(text_rows_height(self.filler_edit, 6))
-        sv.addWidget(self.filler_edit)
+        pl.addWidget(self.filler_edit)
         # Same job as the replacements status line: a phrase list is skipped
         # line by line with nothing but a log warning, and a field full of
         # rejected lines looks exactly like one whose phrases all work.
         self.filler_status = self._hint("", elastic=True)
-        sv.addWidget(self.filler_status)
+        pl.addWidget(self.filler_status)
         reset_row = QWidget()
         rh = QHBoxLayout(reset_row)
         rh.setContentsMargins(0, 0, 0, 0)
@@ -2139,7 +2284,7 @@ class SettingsWindow(QDialog):
         )
         self.filler_reset_button.clicked.connect(self._reset_filler_phrases)
         rh.addWidget(self.filler_reset_button)
-        sv.addWidget(reset_row)
+        pl.addWidget(reset_row)
         self.filler_edit.textChanged.connect(self._refresh_filler_status)
         self._refresh_filler_status()
         # Wired here, and called once, so the field and the button are already
@@ -2147,15 +2292,7 @@ class SettingsWindow(QDialog):
         # toggle.
         self.chk_filler.toggled.connect(self._refresh_filler_enabled)
         self._refresh_filler_enabled()
-        sv.addWidget(
-            self._with_info(
-                self._hint("Only drops listed phrases when the recording itself was silent or too quiet."),
-                "A phrase above only counts when it is the whole transcript AND the recording "
-                "carried no usable speech signal. Real speech is never filtered. Transcripts with "
-                "no letters or digits (“...”, “♪♪”) are always dropped. Skipped while live typing is on.",
-                accessible_name="About silent-take filtering",
-            )
-        )
+        sv.addWidget(self.filler_section)
         layout.addWidget(fillers)
 
         # Wired last: _on_backend_changed also greys out the model/language
@@ -2163,6 +2300,8 @@ class SettingsWindow(QDialog):
         # General page, so every widget it touches must already exist when it
         # first runs.
         self.backend_combo.currentIndexChanged.connect(self._on_backend_changed)
+        for combo in (self.device_combo, self.ov_device_combo):
+            combo.currentIndexChanged.connect(self._show_hw_verdicts)
         self._on_backend_changed()
         self._refresh_runtime_status()
 
@@ -2248,6 +2387,20 @@ class SettingsWindow(QDialog):
         # placeholder instead of a blank line's worth of space.
         self.filler_status.setVisible(bool(status))
         self.filler_edit.setAccessibleDescription(status)
+        self._refresh_filler_summary()
+
+    def _refresh_filler_summary(self) -> None:
+        """What the folded "Phrases" section says: its status, a rejected line
+        first — cut off at the end, it would go unnoticed."""
+        status = self.filler_status.text().rstrip(".")
+        active, _, ignored = status.partition(" · ")
+        if not self.chk_filler.isChecked():
+            status = "not used while the switch is off"
+        elif ignored:
+            status = f"⚠ {ignored} · {active}"
+        elif not status:
+            status = "none"  # the switch is on and does nothing
+        self.filler_section.set_summary(status)
 
     def _refresh_filler_enabled(self) -> None:
         """Grey out the phrase list while the filter is off — the field, its
@@ -2258,6 +2411,7 @@ class SettingsWindow(QDialog):
         self.filler_edit.setEnabled(on)
         self.filler_reset_button.setEnabled(on)
         self.filler_status.setEnabled(on)
+        self._refresh_filler_summary()
 
     def _reset_filler_phrases(self) -> None:
         """Put the shipped phrase list back, and confirm on the button.
@@ -2297,6 +2451,7 @@ class SettingsWindow(QDialog):
         self.input_combo.setAccessibleName("Input device")
         # Device names come from the OS and can be arbitrarily long.
         elastic_combo(self.input_combo)
+        let_shrink(self.input_combo)
         dh.addWidget(self.input_combo, 1)
         refresh = QPushButton("Refresh")
         refresh.setAutoDefault(False)
@@ -2319,19 +2474,19 @@ class SettingsWindow(QDialog):
         # back the device that is stored.
         self.input_combo.addItem(SYSTEM_DEFAULT_DEVICE)
 
-        self.max_seconds_spin = QSpinBox()
+        self.max_seconds_spin = DurationSpinBox()
         self.max_seconds_spin.setRange(10, 3600)
-        self.max_seconds_spin.setSingleStep(10)
         self.max_seconds_spin.setValue(self._to_int(self.cfg["max_seconds"], 300))
         self.max_seconds_spin.setToolTip(
             "Safety cap for a single recording — it stops automatically when the limit is reached."
         )
-        self.max_seconds_spin.setAccessibleName("Microphone max recording length (s)")
-        form.addRow("Max recording length (s):", self.max_seconds_spin)
+        self.max_seconds_spin.setAccessibleName("Microphone max recording length")
+        form.addRow("Max recording length:", self.max_seconds_spin)
 
         self.auto_stop_spin = QSpinBox()
         self.auto_stop_spin.setRange(0, 30)
         self.auto_stop_spin.setSpecialValueText("Off")
+        self.auto_stop_spin.setSuffix(" s")
         self.auto_stop_spin.setValue(
             min(30, max(0, self._to_int(self.cfg["auto_stop_silence"], 0)))
         )
@@ -2340,8 +2495,8 @@ class SettingsWindow(QDialog):
             "once the microphone has been quiet for this many seconds after you spoke. "
             "Off keeps recording until you press the hotkey again."
         )
-        self.auto_stop_spin.setAccessibleName("Stop after silence, in seconds")
-        form.addRow("Stop after silence (s):", self.auto_stop_spin)
+        self.auto_stop_spin.setAccessibleName("Stop after silence")
+        form.addRow("Stop after silence:", self.auto_stop_spin)
         # Greyed out under a hold hotkey, where releasing the key is the stop
         # (app.auto_stop_seconds ignores the value there). The General page is
         # built first, so its mode buttons exist by now.
@@ -2383,12 +2538,12 @@ class SettingsWindow(QDialog):
         sys_hotkey_row = QWidget()
         shk = QHBoxLayout(sys_hotkey_row)
         shk.setContentsMargins(0, 0, 0, 0)
-        self.sys_hotkey_edit = QLineEdit(self.cfg["system_audio"]["hotkey"])
+        self.sys_hotkey_edit = HotkeyEdit(self.cfg["system_audio"]["hotkey"])
         self.sys_hotkey_edit.setToolTip(
             "The key combination that starts/stops recording what the computer plays. "
             "Leave it EMPTY to switch this source off — nothing is registered then. "
-            "pynput format, e.g. <ctrl>+<alt>+<shift>+<space>. Easiest: click “Change…” "
-            "and press the keys. It must differ from the microphone hotkey on the "
+            "Type it like “Ctrl + Alt + Shift + Space”, or click “Change…” and press the "
+            "keys. It must differ from the microphone hotkey on the "
             "General page; when one of the two contains the other, the larger one wins. "
             "Press its extra key first: a combination that is already complete fires at once."
         )
@@ -2418,9 +2573,7 @@ class SettingsWindow(QDialog):
         sys_form.addRow(
             make_label_with_info(
                 "System audio hotkey:",
-                "Records what your computer plays (calls, meetings, videos) using a "
-                "loopback input device. Leave empty to disable the hotkey — you can "
-                "still start system-audio recording from the tray menu.",
+                _SYSTEM_AUDIO_NOTE,
                 buddy=self.sys_hotkey_edit,
             ),
             sys_hotkey_row,
@@ -2448,7 +2601,7 @@ class SettingsWindow(QDialog):
         )
         # Not labelled "push-to-talk" like the microphone's: nobody talks here,
         # the keys are held while the machine plays.
-        self.rb_sys_hold = QRadioButton("Hold — record only while the keys are held down")
+        self.rb_sys_hold = QRadioButton("Hold — record while keys are held")
         self.rb_sys_hold.setToolTip(
             "Recording runs while the full combination is held and stops the moment you "
             "release it — for grabbing a single sentence out of a video."
@@ -2484,6 +2637,7 @@ class SettingsWindow(QDialog):
         # The hint says what a take would do, and that depends on the pick.
         self.sys_device_combo.activated.connect(self._refresh_system_audio_hint)
         elastic_combo(self.sys_device_combo)
+        let_shrink(self.sys_device_combo)
         sdh.addWidget(self.sys_device_combo, 1)
         sys_refresh = QPushButton("Refresh")
         sys_refresh.setAutoDefault(False)
@@ -2508,9 +2662,8 @@ class SettingsWindow(QDialog):
         # device that is stored instead of "Automatic".
         self.sys_device_combo.addItem(_SYSTEM_AUDIO_AUTO)
 
-        self.sys_max_seconds_spin = QSpinBox()
+        self.sys_max_seconds_spin = DurationSpinBox()
         self.sys_max_seconds_spin.setRange(10, 3600)
-        self.sys_max_seconds_spin.setSingleStep(10)
         self.sys_max_seconds_spin.setValue(
             self._to_int(self.cfg["system_audio"]["max_seconds"], 900)
         )
@@ -2520,8 +2673,9 @@ class SettingsWindow(QDialog):
             "recorded meeting is not a dictation; the whole take is held in memory and "
             "transcribed in one go, so a very long cap costs RAM and a long wait at the end."
         )
-        self.sys_max_seconds_spin.setAccessibleName("System audio max recording length (s)")
-        sys_form.addRow("Max recording length (s):", self.sys_max_seconds_spin)
+        self.sys_max_seconds_spin.setAccessibleName("System audio max recording length")
+        sys_form.addRow("Max recording length:", self.sys_max_seconds_spin)
+        match_widths(self.max_seconds_spin, self.auto_stop_spin, self.sys_max_seconds_spin)
         self.chk_sys_insert = self._checkbox(
             "Insert the transcript at the cursor",
             self.cfg["system_audio"]["insert_at_cursor"],
@@ -2532,13 +2686,16 @@ class SettingsWindow(QDialog):
         )
         sys_form.addRow("", self.chk_sys_insert)
 
-        # Visible, not a tooltip: on a machine with no loopback device this
-        # hint is the only thing between the user and a feature that looks
+        # Visible, not a tooltip: on a machine with no loopback device these
+        # lines are the only thing between the user and a feature that looks
         # broken — every take would be refused with nothing recorded. Text and
         # visibility are owned by _refresh_system_audio_hint.
-        self._sys_audio_hint = self._hint("", elastic=True)
-        self._refresh_system_audio_hint()
-        sys_form.addRow("", self._sys_audio_hint)
+        self._sys_audio_warning = StatusLabel()
+        self._sys_audio_warning.add_to_form(sys_form)
+        self._sys_audio_hint = StatusLabel()
+        self._sys_audio_hint.add_to_form(sys_form)
+        # An empty hotkey is the off switch, and that decides the tone.
+        self.sys_hotkey_edit.textChanged.connect(self._refresh_system_audio_hint)
         layout.addWidget(sys_card)
 
         layout.addStretch(1)
@@ -2548,16 +2705,27 @@ class SettingsWindow(QDialog):
         page, layout = self._page(title)
         ocfg = self.cfg["overlay"]
 
-        card = QGroupBox("Floating icon")
-        cv = QVBoxLayout(card)
-        cv.setSpacing(4)
-        self.chk_o_enabled = self._checkbox(
-            "Show floating microphone icon",
-            ocfg["enabled"],
-            "A small round icon that shows the recording state and doubles as a start/stop button.",
+        def add_card(name: str) -> QFormLayout:
+            box, form = self._card(name)
+            # Left, unlike the other pages: most rows here are check boxes over
+            # the full width, and the labels start where those do.
+            form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            layout.addWidget(box)
+            return form
+
+        form = add_card("Floating icon")
+        icon_tip = (
+            "A small round icon that shows the recording state. Click it to start or stop, "
+            "drag it to move it (the position is saved), right-click it for a menu."
         )
-        cv.addWidget(self.chk_o_enabled)
-        cv.addWidget(self._hint("Click = start/stop • drag = move (position is saved) • right-click = menu."))
+        self.chk_o_enabled = self._checkbox(
+            "Show floating microphone icon", ocfg["enabled"], icon_tip
+        )
+        form.addRow(
+            self._with_info(
+                self.chk_o_enabled, icon_tip, accessible_name="About the floating icon"
+            )
+        )
         self.chk_o_on_top = self._checkbox(
             "Keep the icon above all other windows",
             ocfg.get("always_on_top", True),
@@ -2565,13 +2733,19 @@ class SettingsWindow(QDialog):
             "the always-on-top state away (explorer restarts, fullscreen apps), which makes the "
             "icon look like it vanished when it is only buried. Turn off to let windows cover it.",
         )
-        cv.addWidget(self.chk_o_on_top)
+        form.addRow(self.chk_o_on_top)
+        self.chk_o_fade = self._checkbox(
+            "Fade the icon while idle",
+            ocfg.get("fade_when_idle", False),
+            "Draws the icon see-through while nothing is happening, so it no longer covers "
+            "what is underneath. It turns solid while you record, while a transcript is "
+            "being made and whenever the pointer is on it.",
+        )
+        form.addRow(self.chk_o_fade)
         size_row = QWidget()
         sr = QHBoxLayout(size_row)
         sr.setContentsMargins(0, 0, 0, 0)
         sr.setSpacing(8)
-        size_label = QLabel("Icon size:")
-        sr.addWidget(size_label)
         self.icon_size_combo = QComboBox()
         for value, label in ICON_SIZES:
             self.icon_size_combo.addItem(label, value)
@@ -2588,29 +2762,44 @@ class SettingsWindow(QDialog):
             "How big the floating icon is drawn. Small leaves more of the screen free, "
             "Large is easier to see and to hit. It stays where you parked it."
         )
-        elastic_combo(self.icon_size_combo)
-        size_label.setBuddy(self.icon_size_combo)
-        sr.addWidget(self.icon_size_combo, 1)
-        cv.addWidget(size_row)
-        self.chk_o_fade = self._checkbox(
-            "Fade the icon while idle",
-            ocfg.get("fade_when_idle", False),
-            "Draws the icon see-through while nothing is happening, so it no longer covers "
-            "what is underneath. It turns solid while you record, while a transcript is "
-            "being made and whenever the pointer is on it.",
+        sr.addWidget(self.icon_size_combo)
+        sr.addStretch(1)
+        self.overlay_reset_button = QPushButton("Reset position")
+        self.overlay_reset_button.setAutoDefault(False)
+        self.overlay_reset_button.clicked.connect(self._reset_overlay_position)
+        self._refresh_overlay_reset_button()
+        sr.addWidget(self.overlay_reset_button)
+        sr.addWidget(
+            InfoButton(
+                "The floating icon remembers which monitor you dragged it to across restarts. "
+                "Use this if it landed off-screen or on a disconnected monitor. "
+                "Applies immediately — no Save needed.",
+                accessible_name="About resetting icon position",
+                parent=size_row,
+            )
         )
-        cv.addWidget(self.chk_o_fade)
-        # Neither of these two says *where* the text appears: "Show the
-        # transcript at" below owns that, and with it set to the mouse pointer
-        # a label promising "next to the icon" describes the wrong place — the
+        size_label = QLabel("Icon size:")
+        size_label.setBuddy(self.icon_size_combo)
+        form.addRow(size_label, size_row)
+
+        form = add_card("Transcript bubble")
+        # Neither of the two check boxes says *where* the text appears: "Show
+        # the transcript at" owns that, and with it set to the mouse pointer a
+        # label promising "next to the icon" describes the wrong place — the
         # more so as the row that overrules it sits directly underneath.
         self.chk_o_preview = self._checkbox(
             "Show the transcribed text after each recording",
             ocfg["show_preview"],
-            "After a recording, the text pops up in a small bubble for a few seconds — "
+            "After a recording, the text pops up in a small bubble for the display time — "
             "“Show the transcript at” below decides where.",
         )
-        cv.addWidget(self.chk_o_preview)
+        form.addRow(self.chk_o_preview)
+        self.preview_seconds_spin = QSpinBox()
+        self.preview_seconds_spin.setRange(2, 60)
+        self.preview_seconds_spin.setSuffix(" s")
+        self.preview_seconds_spin.setValue(self._to_int(ocfg["preview_seconds"], 6))
+        self.preview_seconds_spin.setToolTip("How long the finished transcript bubble stays visible.")
+        form.addRow("Display time:", self.preview_seconds_spin)
         live_preview_tip = (
             "A rolling preview of the recognized text while you speak, in the same bubble. "
             "Transcribes in parallel while recording — works best on a fast machine or with "
@@ -2621,19 +2810,13 @@ class SettingsWindow(QDialog):
             ocfg["live_preview"],
             live_preview_tip,
         )
-        cv.addWidget(
-            self._with_beta_badge(
+        form.addRow(
+            with_beta_badge(
                 self.chk_o_live,
                 info_tooltip=live_preview_tip,
                 info_name="About the live transcript preview",
             )
         )
-        # With the two previews above rather than in a card of its own: it
-        # says where their text appears, and it governs both of them.
-        anchor_row = QWidget()
-        ar = QHBoxLayout(anchor_row)
-        ar.setContentsMargins(0, 0, 0, 0)
-        ar.setSpacing(8)
         anchor_tip = (
             "Where both transcript previews above are drawn. “The floating icon” keeps "
             "them beside the icon. “The mouse pointer” follows your pointer across "
@@ -2649,52 +2832,12 @@ class SettingsWindow(QDialog):
             self.preview_anchor_combo.findData(preview_anchor(ocfg.get("preview_anchor")))
         )
         self.preview_anchor_combo.setToolTip(anchor_tip)
-        elastic_combo(self.preview_anchor_combo)
-        ar.addWidget(
+        form.addRow(
             make_label_with_info(
-                "Show the transcript at:",
-                anchor_tip,
-                buddy=self.preview_anchor_combo,
-                parent=anchor_row,
-            )
+                "Show the transcript at:", anchor_tip, buddy=self.preview_anchor_combo
+            ),
+            self.preview_anchor_combo,
         )
-        ar.addWidget(self.preview_anchor_combo, 1)
-        cv.addWidget(anchor_row)
-        layout.addWidget(card)
-
-        position, pform = self._card("Position")
-        reset_row = QWidget()
-        rh = QHBoxLayout(reset_row)
-        rh.setContentsMargins(0, 0, 0, 0)
-        rh.setSpacing(8)
-        self.overlay_reset_button = QPushButton("Reset position")
-        self.overlay_reset_button.setAutoDefault(False)
-        self.overlay_reset_button.setToolTip(
-            "Move the floating icon back to the bottom right of the main screen."
-        )
-        self.overlay_reset_button.clicked.connect(self._reset_overlay_position)
-        rh.addWidget(self.overlay_reset_button)
-        rh.addWidget(
-            InfoButton(
-                "The floating icon remembers which monitor you dragged it to across restarts. "
-                "Use this if it landed off-screen or on a disconnected monitor. Applies immediately.",
-                accessible_name="About resetting icon position",
-                parent=reset_row,
-            )
-        )
-        rh.addStretch(1)
-        pform.addRow("", reset_row)
-        pform.addRow(self._hint("Moves the icon back to the primary screen immediately — no Save needed."))
-        self._refresh_overlay_reset_button()
-        layout.addWidget(position)
-
-        timing, form = self._card("Timing")
-        self.preview_seconds_spin = QSpinBox()
-        self.preview_seconds_spin.setRange(2, 60)
-        self.preview_seconds_spin.setValue(self._to_int(ocfg["preview_seconds"], 6))
-        self.preview_seconds_spin.setToolTip("How long the finished transcript bubble stays visible.")
-        form.addRow("Preview display time (s):", self.preview_seconds_spin)
-        layout.addWidget(timing)
 
         layout.addStretch(1)
         return page
@@ -2704,7 +2847,7 @@ class SettingsWindow(QDialog):
         icfg = self.cfg["integrations"] if isinstance(self.cfg.data.get("integrations"), dict) else {}
 
         mute_tip = (
-            "Master switch. While you dictate, each enabled app below is sent its "
+            "Master switch. While you dictate, each ticked app below is sent its "
             "mute keybind so your dictation isn't transmitted into a voice call — "
             "then restored when recording stops. The SAME global keybind must be set "
             "both here and in the target app; for custom entries prefer a modifier "
@@ -2715,16 +2858,15 @@ class SettingsWindow(QDialog):
             icfg.get("mute_while_recording", False),
             mute_tip,
         )
-        layout.addWidget(
-            self._with_info(
-                self.chk_mute_enabled,
-                mute_tip,
-                accessible_name="About muting other apps",
-            )
+        master = self._with_info(
+            self.chk_mute_enabled,
+            mute_tip,
+            accessible_name="About muting other apps",
         )
-        layout.addWidget(self._hint(
-            "Set the same global mute keybind here and in each enabled app below."
-        ))
+        self._mute_info = master.findChild(InfoButton)
+        layout.addWidget(master)
+        self._mute_hint = self._hint("")
+        layout.addWidget(self._mute_hint)
 
         box = QGroupBox("Apps to mute")
         bv = QVBoxLayout(box)
@@ -2737,6 +2879,8 @@ class SettingsWindow(QDialog):
         for target in icfg.get("targets") or []:
             if isinstance(target, dict):
                 self._add_target_row(target)
+        self.chk_mute_enabled.toggled.connect(self._sync_mute_master)
+        self._sync_mute_master()
 
         add_row = QHBoxLayout()
         add_btn = QPushButton("Add app")
@@ -2749,11 +2893,14 @@ class SettingsWindow(QDialog):
         # target list on upgrade (a stored list replaces the defaults), so this
         # is the only way the presets reach anyone who is not a fresh install.
         add_menu = QMenu(add_btn)
+        preset_actions = []
         for preset in MUTE_PRESETS:
-            keys = hotkey_label(preset["hotkey"]) or "no default key"
-            action = add_menu.addAction(f"{preset['name']} ({keys})")
+            keys = readable_keys(preset["hotkey"]) or "no default key"
+            label = f"{preset['name']} ({keys})"
+            action = add_menu.addAction(label)
+            preset_actions.append((action, preset["name"], label))
             action.triggered.connect(
-                lambda _checked=False, p=preset: self._add_target_row({
+                lambda _checked=False, p=preset: self._add_app({
                     "name": p["name"],
                     "enabled": True,
                     "mode": p["mode"],
@@ -2763,9 +2910,20 @@ class SettingsWindow(QDialog):
         add_menu.addSeparator()
         custom = add_menu.addAction("Other app…")
         custom.triggered.connect(
-            lambda: self._add_target_row({"name": "", "enabled": True, "mode": "hold", "hotkey": ""})
+            lambda: self._add_app({"name": "", "enabled": True, "mode": "hold", "hotkey": ""})
         )
+
+        def mark_added() -> None:
+            # The same app twice is never wanted. Asked on opening: a rename counts.
+            listed = {row.name_edit.text().strip().casefold() for row in self._target_rows}
+            for action, name, label in preset_actions:
+                added = name.casefold() in listed
+                action.setEnabled(not added)
+                action.setText(f"{label} — added" if added else label)
+
+        add_menu.aboutToShow.connect(mark_added)
         add_btn.setMenu(add_menu)
+        self._add_app_button = add_btn
         add_row.addWidget(add_btn)
         add_row.addStretch(1)
         bv.addLayout(add_row)
@@ -2774,10 +2932,52 @@ class SettingsWindow(QDialog):
         layout.addStretch(1)
         return page
 
-    def _add_target_row(self, data: dict) -> None:
+    def _add_target_row(self, data: dict) -> MuteTargetRow:
         row = MuteTargetRow(data, self._capture_hotkey, self._remove_target_row)
         self._target_rows.append(row)
         self._targets_layout.addWidget(row)
+        row.chk_enabled.toggled.connect(self._sync_mute_master)
+        self._watch_edits(row)
+        level_form_labels(row)
+        self._on_edited()
+        return row
+
+    def _add_app(self, data: dict) -> None:
+        """"Add app": the new row, in view. It opens only when the app still
+        needs something, with the caret in the first field to fill in."""
+        previous = self._target_rows[-1].change_button if self._target_rows else self._mute_info
+        row = self._add_target_row(data)
+        # Qt appends the new row behind the footer's Save. Not tab_after: it
+        # would lose its way in the list the mode dropdown keeps for its popup.
+        for stop in row.tab_stops():
+            QWidget.setTabOrder(previous, stop)
+            previous = stop
+        self._sync_mute_master()
+        field = row.first_empty_field()
+        row.set_expanded(field is not None)
+        # Shown and laid out on the next event-loop turn otherwise, but the
+        # scroll position is worked out from the geometry now.
+        row.show()
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        scroll = self.stack.widget(self._page_index["Integrations"]).findChild(QScrollArea)
+        if scroll is not None:
+            scroll.ensureWidgetVisible(row)
+        if field is not None:
+            field.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _sync_mute_master(self, *_args) -> None:
+        """Show what the master switch means for the list: while it is off a
+        ticked app does nothing, so the rows step back and the help line says
+        so. The list stays editable either way."""
+        on = self.chk_mute_enabled.isChecked()
+        for row in self._target_rows:
+            row.set_active(on)
+        ticked = any(row.chk_enabled.isChecked() for row in self._target_rows)
+        self._mute_hint.setText(
+            "Switched off — the ticked apps are not muted."
+            if ticked and not on
+            else "Set the same global mute keybind here and in each ticked app below."
+        )
 
     def _remove_target_row(self, row: MuteTargetRow) -> None:
         """Take one app off the mute list, asking first when it holds anything.
@@ -2795,14 +2995,10 @@ class SettingsWindow(QDialog):
         the app and its keybind rather than asking about "this entry".
         """
         name = row.name_edit.text().strip()
-        keys = row.hotkey_edit.text().strip()
+        keys = row.hotkey_edit.combo().strip()
         if name or keys:
             described = name or "the unnamed app"
-            # hotkey_label() renders nothing for a combination it cannot parse
-            # (the Add menu guards the same way) — naming the app alone beats
-            # an empty pair of brackets in the question.
-            pretty = hotkey_label(keys) if keys else ""
-            detail = f" ({pretty})" if pretty else ""
+            detail = f" ({readable_keys(keys)})" if keys else ""
             confirm = QMessageBox.question(
                 self,
                 APP_NAME,
@@ -2813,9 +3009,18 @@ class SettingsWindow(QDialog):
             if confirm != QMessageBox.StandardButton.Yes:
                 return
         if row in self._target_rows:
+            place = self._target_rows.index(row)
             self._target_rows.remove(row)
+            focused = self.window().focusWidget()
+            if focused is not None and row.isAncestorOf(focused):
+                # Gone with the row, the focus would be nowhere (WCAG 2.4.3).
+                after = self._target_rows[place:place + 1] or self._target_rows[-1:]
+                heir = after[0].chk_enabled if after else self._add_app_button
+                heir.setFocus(Qt.FocusReason.OtherFocusReason)
         self._targets_layout.removeWidget(row)
         row.deleteLater()
+        self._sync_mute_master()
+        self._on_edited()
 
     def _build_assistant(self, title: str) -> QWidget:
         page, layout = self._page(title)
@@ -2827,7 +3032,7 @@ class SettingsWindow(QDialog):
         # microphone one on?") for a feature that is already opt-in twice.
         layout.addWidget(
             self._with_info(
-                self._hint("Optional LLM post-processing via any OpenAI-compatible endpoint (e.g. local Ollama)."),
+                self._hint("Optional LLM cleanup via any OpenAI-compatible endpoint, e.g. Ollama."),
                 "Sends finished transcripts to an OpenAI-compatible /chat/completions API "
                 "(Ollama, LM Studio, llama.cpp, OpenWebUI, or a hosted service). "
                 "One shared connection drives two independent profiles below: "
@@ -2872,16 +3077,17 @@ class SettingsWindow(QDialog):
         kh.addWidget(self.a_key_show_button)
         form.addRow("API key (optional):", key_row)
         self._set_api_key_shown(False)
+        advanced, advanced_form = self._section("Advanced")
         self.a_temp_spin = QDoubleSpinBox()
         self.a_temp_spin.setRange(0.0, 2.0)
         self.a_temp_spin.setSingleStep(0.1)
         self.a_temp_spin.setDecimals(2)
         self.a_temp_spin.setValue(self._to_float(acfg["temperature"], 0.2))
         self.a_temp_spin.setToolTip("Keep low (0.0–0.3) for faithful cleanup; higher values rewrite more freely.")
-        form.addRow("Temperature:", self.a_temp_spin)
         self.a_timeout_spin = QSpinBox()
         self.a_timeout_spin.setRange(5, 600)
         self.a_timeout_spin.setSingleStep(10)
+        self.a_timeout_spin.setSuffix(" s")
         self.a_timeout_spin.setValue(self._to_int(acfg.get("timeout"), 120))
         self.a_timeout_spin.setToolTip(
             "How long to wait for the endpoint's answer before giving up. The "
@@ -2890,7 +3096,28 @@ class SettingsWindow(QDialog):
             "before the raw text is inserted instead. Raise it for a slow local "
             "model, lower it to fail fast."
         )
-        form.addRow("Request timeout (s):", self.a_timeout_spin)
+        for text, spin in (
+            ("Temperature:", self.a_temp_spin),
+            ("Request timeout:", self.a_timeout_spin),
+        ):
+            advanced_form.addRow(text, spin)
+            # As wide as the label column of the card's own form, so that the
+            # fields stay below one another.
+            label = advanced_form.labelForField(spin)
+            label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            label.setMinimumWidth(form.labelForField(key_row).sizeHint().width())
+
+        match_widths(self.a_temp_spin, self.a_timeout_spin)
+
+        def summarize(*_args) -> None:
+            advanced.set_summary(
+                f"Temperature {self.a_temp_spin.text()} · timeout {self.a_timeout_spin.text()}"
+            )
+
+        self.a_temp_spin.valueChanged.connect(summarize)
+        self.a_timeout_spin.valueChanged.connect(summarize)
+        summarize()
+        form.addRow(advanced)
 
         test_row = QWidget()
         th = QHBoxLayout(test_row)
@@ -2906,6 +3133,7 @@ class SettingsWindow(QDialog):
         self.a_test_source_combo.addItem("Microphone dictation", SOURCE_MIC)
         self.a_test_source_combo.addItem("System audio", SOURCE_SYSTEM)
         self.a_test_source_combo.setAccessibleName("Profile to test")
+        let_shrink(self.a_test_source_combo)  # Cancel joins the row during a test
         self.a_test_source_combo.setToolTip(
             "Which profile the sample sentence goes through. The connection is "
             "shared between the two, the model override and the system prompt "
@@ -2926,20 +3154,19 @@ class SettingsWindow(QDialog):
         th.addWidget(self.a_test_button)
         # Every other test and download in this window can be called off; this
         # one held the page for the configured request timeout, which goes up
-        # to 600 s. Disabled while nothing is running, like the mic and model
-        # Cancel buttons.
+        # to 600 s. On screen only while a test runs, as in the microphone test.
         self.a_test_cancel_button = QPushButton("Cancel")
         self.a_test_cancel_button.setAutoDefault(False)
-        self.a_test_cancel_button.setEnabled(False)
-        self.a_test_cancel_button.setToolTip(_A_CANCEL_IDLE_TIP)
+        self.a_test_cancel_button.setToolTip(_A_CANCEL_TIP)
         self.a_test_cancel_button.clicked.connect(self._cancel_assistant_test)
         th.addWidget(self.a_test_cancel_button)
+        self._show_assistant_cancel(False)
         th.addStretch(1)
         form.addRow("", test_row)
-        # elastic: the line carries a URL, an endpoint reply or an exception —
-        # all of them unbreakable words that would widen the whole page.
-        self.a_test_status = self._hint(_A_TEST_IDLE, elastic=True, selectable=True)
-        form.addRow("", self.a_test_status)
+        # Empty while idle: that the test uses unsaved values is in the button's
+        # tooltip.
+        self.a_test_status = StatusLabel()
+        self.a_test_status.add_to_form(form)
         layout.addWidget(conn)
 
         # One card per recording source. The switch lives in the card whose
@@ -2955,7 +3182,7 @@ class SettingsWindow(QDialog):
             "exactly as the speech model produced it.",
         )
         mv.addWidget(self.chk_a_enabled)
-        self.a_prompt_edit, self.a_prompt_reset_button = self._add_prompt_editor(
+        self.a_prompt_edit, self.a_prompt_reset_button, instructions = self._add_prompt_editor(
             mv,
             acfg["system_prompt"],
             DEFAULT_ASSISTANT_PROMPT,
@@ -2964,7 +3191,9 @@ class SettingsWindow(QDialog):
             "whatever the model returns is inserted instead of the raw transcript.",
         )
         self.a_prompt_reset_button.setAccessibleName("Reset microphone prompt to default")
-        layout.addWidget(mic, 1)
+        layout.addWidget(mic)
+        # Only a card with its prompt open takes the height the window has left.
+        instructions.toggled.connect(lambda on: layout.setStretchFactor(mic, int(on)))
 
         sacfg = acfg["system_audio"]
         sys_box = QGroupBox("System audio")
@@ -2977,7 +3206,15 @@ class SettingsWindow(QDialog):
             "Independent of the microphone switch above — the connection is shared, "
             "the prompt is not.",
         )
-        sysv.addWidget(self.chk_a_sys_enabled)
+        sysv.addWidget(
+            self._with_info(
+                self.chk_a_sys_enabled,
+                "Applies to transcripts recorded via the system-audio hotkey, never microphone "
+                "dictation. Replace the default cleanup prompt under “Instructions” with "
+                "whatever output format you want (minutes, action items, summary, translation).",
+                accessible_name="About system audio assistant profile",
+            )
+        )
         # Where the recording ends up, in the card that switches it on. The
         # endpoint itself is configured two cards above, so ticking the box
         # above can start sending recorded meetings to a host set months ago
@@ -2996,6 +3233,7 @@ class SettingsWindow(QDialog):
         model_row = QWidget()
         mrh = QHBoxLayout(model_row)
         mrh.setContentsMargins(0, 0, 0, 0)
+        mrh.setSpacing(12)  # as between label and field on the other cards
         model_label_widget = QLabel("Model override:")
         mrh.addWidget(model_label_widget)
         self.a_sys_model_edit = QLineEdit(str(sacfg["model"] or ""))
@@ -3009,7 +3247,11 @@ class SettingsWindow(QDialog):
         model_label_widget.setBuddy(self.a_sys_model_edit)
         mrh.addWidget(self.a_sys_model_edit, 1)
         sysv.addWidget(model_row)
-        self.a_sys_prompt_edit, self.a_sys_prompt_reset_button = self._add_prompt_editor(
+        (
+            self.a_sys_prompt_edit,
+            self.a_sys_prompt_reset_button,
+            sys_instructions,
+        ) = self._add_prompt_editor(
             sysv,
             sacfg["system_prompt"],
             DEFAULT_SYSTEM_AUDIO_PROMPT,
@@ -3019,17 +3261,10 @@ class SettingsWindow(QDialog):
             "of the raw transcript.",
         )
         self.a_sys_prompt_reset_button.setAccessibleName("Reset system audio prompt to default")
-        sysv.addWidget(
-            self._with_info(
-                self._hint("Runs only on system-audio recordings — customize for meeting notes or summaries."),
-                "Applies to transcripts recorded via the system-audio hotkey, never microphone "
-                "dictation. Replace the default cleanup prompt with whatever output format you "
-                "want (minutes, action items, summary, translation).",
-                accessible_name="About system audio assistant profile",
-            )
-        )
-        layout.addWidget(sys_box, 1)
+        layout.addWidget(sys_box)
+        sys_instructions.toggled.connect(lambda on: layout.setStretchFactor(sys_box, int(on)))
 
+        layout.addStretch(0)
         return page
 
     def _add_prompt_editor(
@@ -3039,34 +3274,47 @@ class SettingsWindow(QDialog):
         default: str,
         name: str,
         tip: str,
-    ) -> tuple[QPlainTextEdit, QPushButton]:
-        """A system-prompt box with its "Reset to default…" button above it.
+    ) -> tuple[QPlainTextEdit, QPushButton, Collapsible]:
+        """A folded "Instructions" section: a system-prompt box with its "Reset
+        to default…" button below, and whether the prompt was changed as summary.
 
-        Both assistant profiles get the identical pair, and the reset carries a
+        Both assistant profiles get the identical set, and the reset carries a
         confirmation step that was a deliberate fix (see `_reset_prompt`) — one
         builder keeps that behaviour from being half-copied into the second
-        card. Returns (edit, button) so the caller can name them.
+        card. Returns (edit, button, section) so the caller can name them.
         """
-        header = QHBoxLayout()
-        header.addStretch(1)
-        reset = QPushButton(_A_PROMPT_RESET_LABEL)
-        reset.setAutoDefault(False)
-        reset.setToolTip(
-            "Replace the prompt below with the built-in default for this profile. "
-            "Asks first if you have edited it — the replacement cannot be undone."
-        )
-        header.addWidget(reset)
-        layout.addLayout(header)
+        section = Collapsible("Instructions")
+        content = QVBoxLayout(section.content)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(6)
         edit = QPlainTextEdit(text)
         edit.setToolTip(tip)
         edit.setAccessibleName(name)
-        edit.setMinimumHeight(text_rows_height(edit, 8))
-        layout.addWidget(edit)
+        # The whole default prompt: at the window's default width two or three
+        # of its lines wrap, and the box's padding takes most of another one.
+        edit.setMinimumHeight(text_rows_height(edit, default.count("\n") + 5))
+        content.addWidget(edit)
+        reset = QPushButton(_A_PROMPT_RESET_LABEL)
+        reset.setAutoDefault(False)
+        reset.setToolTip(
+            "Replace the prompt above with the built-in default for this profile. "
+            "Asks first if you have edited it — the replacement cannot be undone."
+        )
         # A lambda, not the bound method: `clicked` would hand its `checked`
         # argument to the first parameter, and this way the three arguments are
         # visible at the call site.
         reset.clicked.connect(lambda: self._reset_prompt(edit, default, reset))
-        return edit, reset
+        content.addWidget(reset, 0, Qt.AlignmentFlag.AlignRight)
+
+        def summarize() -> None:
+            # An empty box counts as the default: that is what runs then.
+            current = edit.toPlainText().strip()
+            section.set_summary("Default" if current in ("", default.strip()) else "Customized")
+
+        edit.textChanged.connect(summarize)
+        summarize()
+        layout.addWidget(section)
+        return edit, reset, section
 
     def _set_api_key_shown(self, shown: bool) -> None:
         """Show the API key in clear text or mask it again, and keep the
@@ -3169,12 +3417,12 @@ class SettingsWindow(QDialog):
             except ValueError:
                 loopback = False  # a hostname, not a literal address
         lead = (
-            "The transcript of every recorded playback is sent to"
+            "The transcript of every recording is sent to"
             if enabled
-            else "Switched on, this sends the transcript of every recorded playback to"
+            else "Switched on, this sends the transcript of every recording to"
         )
         if loopback:
-            return f"{lead} “{host}” — that is this computer, so the recording stays on it."
+            return f"{lead} “{host}” — it stays on this computer."
         note = (
             f"{lead} “{host}”, which is not this computer — a recording of other "
             "people then leaves this machine."
@@ -3191,13 +3439,36 @@ class SettingsWindow(QDialog):
         history off no recording is kept at all."""
         self.recording_days_spin.setEnabled(self.chk_history_enabled.isChecked())
 
-    def _build_history(self, title: str) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(20, 14, 20, 16)
-        layout.setSpacing(10)
+    def _sync_history_summary(self, *_args) -> None:
+        """What the folded "History settings" say: the values in the fields,
+        saved or not."""
+        if not self.chk_history_enabled.isChecked():
+            self.history_settings.set_summary("Off")
+            return
+        count, days = self.history_max_spin.value(), self.history_days_spin.value()
+        recordings = self.recording_days_spin.value()
+        parts = ["On", f"{count} transcripts"]
+        if days:
+            parts.append(f"deleted after {days}{_days_suffix(days)}")
+        parts.append(f"recordings {recordings}{_days_suffix(recordings)}")
+        self.history_settings.set_summary(" · ".join(parts))
 
-        top, form = self._card("History")
+    def _build_history(self, title: str) -> QWidget:
+        page, layout = self._still_page()
+
+        # Folded: set once, while the transcripts are what the page is opened for.
+        top = QFrame()
+        top.setProperty("card", "row")
+        top_layout = QVBoxLayout(top)
+        top_layout.setContentsMargins(8, 4, 8, 4)
+        self.history_settings = Collapsible("History settings")
+        top_layout.addWidget(self.history_settings)
+        form = QFormLayout(self.history_settings.content)
+        form.setContentsMargins(18, 2, 4, 8)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
         self.chk_history_enabled = self._checkbox(
             "Keep a history of transcribed text",
             self.cfg["history_enabled"],
@@ -3207,14 +3478,31 @@ class SettingsWindow(QDialog):
             "existing ones stay until cleared or, for recordings, until they expire.",
         )
         form.addRow("", self.chk_history_enabled)
+        self.history_max_spin = QSpinBox()
+        self.history_max_spin.setRange(10, 5000)
+        self.history_max_spin.setSingleStep(10)
+        self.history_max_spin.setValue(self._to_int(self.cfg["history_max"], 200))
+        self.history_max_spin.setToolTip(
+            "How many of the most recent transcripts to keep. Older ones are deleted: a "
+            "lower number takes effect when you apply it, and then with every new transcript."
+        )
+        form.addRow("Transcripts to keep:", self.history_max_spin)
+        self.history_days_spin = QSpinBox()
+        self.history_days_spin.setRange(0, 3650)
+        self.history_days_spin.setSpecialValueText("Never")
+        self.history_days_spin.setValue(self._to_int(self.cfg["history_days"], 0))
+        self.history_days_spin.setToolTip(
+            "Delete transcripts automatically once they are this many days old — for "
+            "dictations that should not stay on this computer. “Never” keeps them until "
+            "“Transcripts to keep” drops the oldest. Takes effect when you apply it, and "
+            "then hourly while the app runs."
+        )
+        form.addRow("Delete transcripts after:", self.history_days_spin)
         self.recording_days_spin = QSpinBox()
         self.recording_days_spin.setRange(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
-        self.recording_days_spin.valueChanged.connect(
-            lambda days: self.recording_days_spin.setSuffix(_days_suffix(days))
+        self.recording_days_spin.setValue(
+            clamp_retention_days(self.cfg["recording_retention_days"])
         )
-        days = clamp_retention_days(self.cfg["recording_retention_days"])
-        self.recording_days_spin.setValue(days)
-        self.recording_days_spin.setSuffix(_days_suffix(days))  # valueChanged skips an equal value
         self.recording_days_spin.setToolTip(
             "The audio of each take is kept so it can be played and transcribed again "
             "here, then deleted automatically. Only while the history is on."
@@ -3229,32 +3517,23 @@ class SettingsWindow(QDialog):
         form.addRow("", self.chk_auto_retry)
         self.chk_history_enabled.toggled.connect(self._sync_recording_controls)
         self._sync_recording_controls()
-        self.history_max_spin = QSpinBox()
-        self.history_max_spin.setRange(10, 5000)
-        self.history_max_spin.setSingleStep(10)
-        self.history_max_spin.setValue(self._to_int(self.cfg["history_max"], 200))
-        self.history_max_spin.setToolTip(
-            "How many of the most recent transcripts to keep. Older ones are deleted: a "
-            "lower number takes effect when you apply it, and then with every new transcript."
-        )
-        form.addRow("Transcripts to keep:", self.history_max_spin)
-        self.history_days_spin = QSpinBox()
-        self.history_days_spin.setRange(0, 3650)
-        self.history_days_spin.setSpecialValueText("Never")
-        self.history_days_spin.setSuffix(" days")
-        self.history_days_spin.setValue(self._to_int(self.cfg["history_days"], 0))
-        self.history_days_spin.setToolTip(
-            "Delete transcripts automatically once they are this many days old — for "
-            "dictations that should not stay on this computer. “Never” keeps them until "
-            "“Transcripts to keep” drops the oldest. Takes effect when you apply it, and "
-            "then hourly while the app runs."
-        )
-        form.addRow("Delete transcripts after:", self.history_days_spin)
+        stored = self._hint("Stored on this computer only.")
+        stored.setWordWrap(False)  # its size hint reserves a second line
+        form.addRow("", stored)
+        spins = (self.history_max_spin, self.history_days_spin, self.recording_days_spin)
+        for spin in spins[1:]:
+            spin.setSuffix(_days_suffix(2))  # the longer one, for the width
+        match_widths(*spins)
+        for spin in spins[1:]:
+            spin.valueChanged.connect(
+                lambda days, spin=spin: spin.setSuffix(_days_suffix(days))
+            )
+            spin.setSuffix(_days_suffix(spin.value()))
+        for spin in spins:
+            spin.valueChanged.connect(self._sync_history_summary)
+        self.chk_history_enabled.toggled.connect(self._sync_history_summary)
+        self._sync_history_summary()
         layout.addWidget(top)
-
-        layout.addWidget(self._hint(
-            "Stored locally on this computer only. Click a transcript's “Copy” button to put it back on the clipboard."
-        ))
 
         # Find a transcript. Up to `history_max` (5000) entries are kept and 300
         # are rendered — scrolling for the one dictation you remember a few words
@@ -3272,8 +3551,8 @@ class SettingsWindow(QDialog):
         self.history_filter_edit.setToolTip(
             "Show only transcripts containing these words (in any order, "
             "upper/lower case ignored). A term made of digits, “-” and “:” "
-            "also matches the date and time shown on each row, so “2026-09-05” "
-            "finds that day's dictations. Words in \"quotes\" are found as one "
+            "also matches the date and time of each row, so “2026-09-05” finds that "
+            "day's dictations, as do “today” and “yesterday”. Words in \"quotes\" are found as one "
             "phrase, and a “-” in front of a word or phrase leaves out the "
             "transcripts that contain it. Ctrl+F puts the caret here from "
             "anywhere on this page. Esc (or the clear button) empties the field "
@@ -3292,23 +3571,29 @@ class SettingsWindow(QDialog):
         clear_on_escape(self.history_filter_edit)
         fh.addWidget(self.history_filter_edit, 1)
         self.history_count_label = self._hint("")
+        self.history_count_label.setWordWrap(False)  # three lines would push the list down
         fh.addWidget(self.history_count_label)
         layout.addWidget(find_row)
 
         # Scrollable list of past transcripts, rendered lazily on first view.
         self._history_scroll = QScrollArea()
+        self._history_scroll.setObjectName("historyList")
         self._history_scroll.setWidgetResizable(True)
         self._history_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._history_scroll.setMinimumHeight(200)
+        # Two rows: more would squeeze the open settings above in the smallest window.
+        self._history_scroll.setMinimumHeight(120)
         # A Tab stop of its own, like the page around it (see _page).
         self._history_scroll.setAccessibleName("Transcripts")
         self._history_inner = QWidget()
         self._history_layout = QVBoxLayout(self._history_inner)
-        self._history_layout.setContentsMargins(2, 2, 2, 2)
+        self._history_layout.setContentsMargins(0, 2, 0, 2)
         self._history_layout.setSpacing(6)
         self._history_layout.addStretch(1)
         self._history_scroll.setWidget(self._history_inner)
         self._history_rendered = False
+        self._history_day: tuple = ()  # the day the list was made for
+        self._history_page = page
+        page.installEventFilter(self)  # shown, hidden, activated
         # (Retry or Transcribe again button, Delete… button, take id, row
         # name, retranscribe?) per rendered row with a kept recording, so a
         # state change can flip them (_sync_retry_buttons).
@@ -3323,7 +3608,7 @@ class SettingsWindow(QDialog):
         self._transcribing_take: str | None = None
         # The rendered rows, top to bottom, each with what it shows: its entry
         # and whether that is the take being transcribed.
-        self._history_shown: list[tuple[QWidget, tuple[dict, bool]]] = []
+        self._history_shown: list[tuple[_HistoryRow, tuple[dict, bool]]] = []
         # Whether listing the kept recordings has failed and been logged — the
         # page re-renders on every keystroke in the search field.
         self._failed_takes_logged = False
@@ -3411,6 +3696,34 @@ class SettingsWindow(QDialog):
             self._history_refresh_button, "Reloaded ✓" if readable else "Read failed", "Refresh"
         )
 
+    def _update_history_days(self) -> None:
+        """Say anew which rows are from today, and come back at the next
+        midnight while the page is on screen.
+
+        Same way as `HomePage._update_stamps`, for the same reasons: only the
+        labels change, and showing the page or activating the window asks as
+        well, because the timer stands still while the computer sleeps. A list
+        filtered by "today" is a different one the next day."""
+        for row, _shown in self._history_shown:
+            row.show_day()
+        # Not asked of the rows: a search that found none has none to ask.
+        stale = self._history_day != time.localtime(time.time())[:3]
+        if stale and self.history_filter_edit.text().strip():
+            self.history_changed()
+        if not self._history_page.isVisible():
+            return
+        now = time.time()
+        wait = max(0.0, next_midnight(now) - now)
+        self._history_midnight_timer.start(int(wait * 1000) + 1000)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt naming)
+        if obj is self._history_page:
+            if event.type() in (QEvent.Type.Show, QEvent.Type.WindowActivate):
+                self._update_history_days()
+            elif event.type() == QEvent.Type.Hide:
+                self._history_midnight_timer.stop()
+        return super().eventFilter(obj, event)
+
     def _focus_history_filter(self) -> None:
         """Put the caret in the search field and select what is in it, so
         Ctrl+F twice in a row replaces the old term instead of appending to
@@ -3421,10 +3734,7 @@ class SettingsWindow(QDialog):
     def _build_help(self, title: str) -> QWidget:
         from . import help_content
 
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(20, 14, 20, 16)
-        layout.setSpacing(10)
+        page, layout = self._still_page()
 
         # Find in page + compact topic jump toolbar pinned above the document.
         find_row = QWidget()
@@ -3879,8 +4189,16 @@ class SettingsWindow(QDialog):
 
     def _go_to_setting(self, title: str, widget: QWidget) -> None:
         """Open page `title` with `widget` scrolled into view and focused — a
-        pick in "Find a setting" lands on the option, not on top of its page."""
+        pick in "Find a setting" lands on the option, not on top of its page.
+        Folded sections around it open; one that is itself the target opens
+        too and takes the focus on its header."""
         self._show_page(title)
+        if isinstance(widget, Collapsible):
+            widget = widget.header
+        reveal(widget)
+        # What just opened is laid out on the next event-loop turn, and the
+        # scroll position is worked out from the geometry now.
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         scroll = self.stack.widget(self._page_index[title]).findChild(QScrollArea)
         if scroll is not None:
             scroll.ensureWidgetVisible(widget)
@@ -3955,7 +4273,7 @@ class SettingsWindow(QDialog):
     def _pick_hotkey(self) -> None:
         combo = self._capture_hotkey()
         if combo:
-            self.hotkey_edit.setText(combo)
+            self.hotkey_edit.set_combo(combo)
 
     def _pick_system_hotkey(self) -> None:
         """The key picker for the system-audio hotkey.
@@ -3967,7 +4285,7 @@ class SettingsWindow(QDialog):
         """
         combo = self._capture_hotkey()
         if combo:
-            self.sys_hotkey_edit.setText(combo)
+            self.sys_hotkey_edit.set_combo(combo)
 
     def _refresh_system_hotkey_error(self) -> None:
         """Show or clear the inline reason under the system-audio hotkey.
@@ -3982,16 +4300,17 @@ class SettingsWindow(QDialog):
           registers one listener per chord, `app.py` refuses the duplicate,
           and without this the user would find out at Save at the earliest.
         """
-        hotkey = self.sys_hotkey_edit.text().strip()
+        hotkey = self.sys_hotkey_edit.combo().strip()
         reason = ""
         if hotkey:
             try:
                 if not Hotkeys.validate(hotkey):
                     reason = (
-                        f"“{hotkey}” is not a valid combination — click “Change…” "
+                        f"“{self.sys_hotkey_edit.text().strip()}” is not a valid "
+                        "combination — click “Change…” "
                         "and press the keys."
                     )
-                elif Hotkeys.equal(hotkey, self.hotkey_edit.text().strip()):
+                elif Hotkeys.equal(hotkey, self.hotkey_edit.combo().strip()):
                     reason = (
                         "Same combination as the microphone hotkey — one chord "
                         "cannot start two recordings."
@@ -4005,73 +4324,57 @@ class SettingsWindow(QDialog):
         self.sys_hotkey_edit.setAccessibleDescription(reason)
         self._sys_form.setRowVisible(self._sys_hotkey_error, bool(reason))
 
-    def _refresh_system_audio_hint(self) -> None:
-        """The note under the System audio card: what the feature does, which
-        of this machine's outputs no loopback device covers, the platform's own
-        way to get one — and, when there is none at all, the Refresh press that
-        finishes the job.
+    def _refresh_system_audio_hint(self, *_args) -> None:
+        """The two lines under the System audio card: nothing while every
+        output has its loopback device, else what is missing and how to get it.
 
-        The help sentence stays on screen even when candidates were found —
-        picking the monitor that belongs to the output actually in use is the
-        part users get wrong. A scan that found nothing prepends the warning:
-        every take would then be refused with nothing recorded, and nothing
-        else on this page would say why. Unless a listed device is picked by
-        hand: that one is recorded from, whatever its name says.
+        The warning is for the state that needs one — a take would be refused
+        and the source is in use, i.e. its hotkey is set. With the source off
+        the hint states the same fact. A listed device picked by hand is
+        recorded from whatever its name says, so nothing is refused then.
 
         Naming the outputs is the half #195 was reported for: the dropdown can
         only ever offer input devices, so a user looking for "Speakers
-        (Realtek)" needs to read that their outputs exist, that none of them
-        can be recorded directly on this build, and what to do about it — in
-        that order, because that is the order they act in. `system_audio_help`
-        stays the single source of the platform instruction; the same sentence
-        goes into the notification that refuses a take, and two drifting copies
-        are how a user follows the one that no longer fits their system.
+        (Realtek)" needs to read that it cannot be recorded directly, and what
+        to do about it — in that order, because that is the order they act in.
+        `system_audio_help` stays the single source of the platform
+        instruction; the notification that refuses a take carries it too.
 
         Bounded on purpose (`output_list_phrase`): fifteen outputs must not
         turn this into a paragraph.
         """
-        parts = [_SYSTEM_AUDIO_NOTE]
         none_found = self._sys_candidates == 0
         picked = none_found and bool(
             self._selected_system_pick().name
             and self.sys_device_combo.currentIndex() != self._sys_absent_row
         )
+        warning, parts = "", []
         if picked:
-            parts.insert(0, "No loopback device was found on this system — a recording "
-                            "uses the input device selected above, whatever it captures.")
-        elif none_found:
-            parts.insert(0, "⚠ No loopback device was found on this system, so a "
-                            "recording would be refused with nothing captured.")
-        missing = self._sys_missing_outputs
-        if missing:
-            named = output_list_phrase(missing)
-            if none_found:
-                parts.append(
-                    f"Your outputs are {named} — none of them can be recorded "
-                    "directly on this build."
-                )
-            else:
-                subject = "that output" if len(missing) == 1 else "those outputs"
-                parts.append(
-                    f"No loopback device was found for {named} — {subject} cannot "
-                    "be recorded directly on this build."
-                )
-        parts.append(system_audio_help())
-        if none_found:
             parts.append(
-                "Then press “Refresh” next to the list — the new device shows up "
-                "there and “Automatic” picks it, no restart needed."
+                "No loopback device found — the device above is recorded, whatever it captures."
             )
-        set_status_feedback(
-            self._sys_audio_hint, " ".join(parts), warning=none_found and not picked
-        )
+        else:
+            if none_found:
+                if self.sys_hotkey_edit.text().strip():
+                    warning = f"⚠ {_SYS_REFUSED}"
+                else:
+                    parts.append(_SYS_REFUSED)
+            if self._sys_missing_outputs:
+                named = output_list_phrase(self._sys_missing_outputs)
+                parts.append(f"Not recordable directly: {named}.")
+            if none_found or self._sys_missing_outputs:
+                parts.append(system_audio_help())
+            if none_found:
+                parts.append("Then press “Refresh”.")
+        set_status_feedback(self._sys_audio_warning, warning, warning=bool(warning))
+        set_status_feedback(self._sys_audio_hint, " ".join(parts))
 
     def _refresh_hotkey_error(self) -> None:
         """Show or clear the inline reason under the hotkey field. The modal in
         _validate stays — a label is never announced to a screen reader whose
         focus is on the Save button that refused, which is also why the reason
         rides on the field itself (the wizard's _validate_hotkey rule)."""
-        hotkey = self.hotkey_edit.text().strip()
+        hotkey = self.hotkey_edit.combo().strip()
         try:
             valid = Hotkeys.validate(hotkey)
         except Exception:
@@ -4081,7 +4384,8 @@ class SettingsWindow(QDialog):
             log.debug("could not check the hotkey %r while editing", hotkey, exc_info=True)
             valid = True
         reason = "" if valid else (
-            f"“{hotkey}” is not a valid combination — click “Change…” and press the keys."
+            f"“{self.hotkey_edit.text().strip()}” is not a valid combination — "
+            "click “Change…” and press the keys."
         )
         self._hotkey_error.setText(reason)
         self.hotkey_edit.setAccessibleDescription(reason)
@@ -4198,6 +4502,7 @@ class SettingsWindow(QDialog):
         }
         saved.update(self._microphone_values(in_config[SOURCE_MIC]))
         saved["system_audio"].update(self._system_device_values(in_config[SOURCE_SYSTEM]))
+        self._on_edited()
         # The Home hub names the microphone on a stat card.
         self.home.refresh()
 
@@ -4420,7 +4725,8 @@ class SettingsWindow(QDialog):
         enabled = bool(self.cfg["overlay"]["enabled"])
         self.overlay_reset_button.setEnabled(enabled)
         self.overlay_reset_button.setToolTip(
-            "Move the floating icon back to the bottom right of the main screen."
+            "Move the floating icon back to the bottom right of the main screen. "
+            "Applies immediately — no Save needed."
             if enabled
             else "The floating icon is switched off — turn it on above and "
             "apply, then there is a position to reset."
@@ -4497,8 +4803,8 @@ class SettingsWindow(QDialog):
         An edited prompt is asked about first. It is free text the user wrote —
         the one field on this page with no second copy anywhere — and
         `setPlainText` drops the edit history with it, so Ctrl+Z does not bring
-        it back either. The button sits directly above the box, which makes it
-        an easy mis-click on the way to the text.
+        it back either. The button sits directly below the box, which makes it
+        an easy mis-click.
 
         A prompt that already matches the default has nothing to lose, so that
         click still acts at once and only flashes: the question would be
@@ -4615,10 +4921,9 @@ class SettingsWindow(QDialog):
         gen = self._assistant_gen
         # Cancel takes the keyboard focus before the button it sat on is
         # disabled, as in the microphone test: Qt would move it on to an
-        # unrelated control past the still-disabled Cancel.
+        # unrelated control.
         refocus = self.window().focusWidget() is self.a_test_button
-        self.a_test_cancel_button.setEnabled(True)
-        self.a_test_cancel_button.setToolTip(_A_CANCEL_ACTIVE_TIP)
+        self._show_assistant_cancel(True)
         if refocus:
             self.a_test_cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self.a_test_button.setEnabled(False)
@@ -4711,9 +5016,14 @@ class SettingsWindow(QDialog):
         self.a_test_button.setText(_A_TEST_LABEL)
         if refocus:
             self.a_test_button.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.a_test_cancel_button.setEnabled(False)
-        self.a_test_cancel_button.setToolTip(_A_CANCEL_IDLE_TIP)
+        self._show_assistant_cancel(False)
         self.a_test_source_combo.setEnabled(True)
+
+    def _show_assistant_cancel(self, shown: bool) -> None:
+        """Cancel is on screen only while a connection test runs. Whoever hides
+        it moves the keyboard focus off it first (see _end_assistant_test)."""
+        self.a_test_cancel_button.setEnabled(shown)
+        self.a_test_cancel_button.setVisible(shown)
 
     # --------------------------------------------------------- diagnostics
 
@@ -4781,13 +5091,14 @@ class SettingsWindow(QDialog):
             # place instead of in six handlers that would drift apart.
             self._report_progress(None, 0, 0)
         # Keyboard focus follows the run, as in the microphone test: Cancel is
-        # enabled before the start button it takes the focus from is disabled,
+        # shown before the start button it takes the focus from is disabled,
         # and that button is enabled again before Cancel gives the focus back —
-        # Qt alone moves it on past whichever of the two is disabled.
+        # Qt alone moves it on past whichever of the two is unavailable.
         starts = {"model": self.model_download_button, "tx": self.tx_test_button}
         focused = self.window().focusWidget()
         cancel_active = busy and kind in starts
         if cancel_active:
+            self.diag_cancel_button.setVisible(True)
             self.diag_cancel_button.setEnabled(True)
             if focused is starts[kind]:
                 self.diag_cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -4795,11 +5106,9 @@ class SettingsWindow(QDialog):
             button.setEnabled(not busy)
         if not busy and ended in starts and focused is self.diag_cancel_button:
             starts[ended].setFocus(Qt.FocusReason.OtherFocusReason)
-        # Only the Cancel button next to the running diagnostic is active.
+        # Only the Cancel button next to the running diagnostic is on screen.
         self.diag_cancel_button.setEnabled(cancel_active)
-        self.diag_cancel_button.setToolTip(
-            _DIAG_CANCEL_ACTIVE_TIP if cancel_active else _DIAG_CANCEL_IDLE_TIP
-        )
+        self.diag_cancel_button.setVisible(cancel_active)
         self.mic_cancel_button.setEnabled(busy and kind == "mic")
         # Only the tests that record own the microphone; a model download can
         # run for minutes and must not take dictation away for that long.
@@ -5147,7 +5456,7 @@ class SettingsWindow(QDialog):
             # — including a press still sitting in the queue (see _app_busy).
             self._set_hotkey_test_status("Finish the current recording first, then run the test.")
             return
-        combo = self.hotkey_edit.text().strip()
+        combo = self.hotkey_edit.combo().strip()
         if not Hotkeys.validate(combo):
             self._set_hotkey_test_status(
                 "Invalid hotkey — fix the combination first.", error=True
@@ -5175,10 +5484,7 @@ class SettingsWindow(QDialog):
         self.hotkey_test_button.setEnabled(False)
         if focused is self.hotkey_test_button:
             self._hotkey_test_refocus = (focused, self.window().focusWidget())
-        # Key caps ("Ctrl+Alt+Space"), as every other surface names a hotkey —
-        # the field holds the pynput token, and "Press <ctrl>+<alt>+<space>"
-        # reads as an instruction to type angle brackets.
-        self._set_hotkey_test_status(f"Press {hotkey_label(combo) or 'the hotkey'} now…")
+        self._set_hotkey_test_status(f"Press {readable_keys(combo)} now…")
         QTimer.singleShot(
             _HOTKEY_TEST_TIMEOUT_MS, lambda: self._hotkey_test_timeout(generation)
         )
@@ -5232,7 +5538,7 @@ class SettingsWindow(QDialog):
     ) -> None:
         """Show the hotkey test's status and voice it on its button, where
         the focus comes back when the test ends (see _finish_hotkey_test) —
-        the label beside it is never read out."""
+        the label below it is never read out."""
         set_status_feedback(
             self.hotkey_test_status,
             text,
@@ -5290,10 +5596,7 @@ class SettingsWindow(QDialog):
 
             # hardware_status never raises — each probe reports its own error.
             result = diagnostics.hardware_status(snapshot)
-            # The backend the probe was taken for: _format_cuda_status names
-            # it, and the combo may have moved on before the result lands.
-            result["backend"] = snapshot["backend"]
-            # And the values the "model" entry is about, which auto-configure
+            # The values the "model" entry is about, which auto-configure
             # compares before it calls a model already downloaded.
             result["snapshot"] = snapshot
             self._dsig.hw_done.emit(gen, result)
@@ -5339,27 +5642,46 @@ class SettingsWindow(QDialog):
         self._hw_busy = False
         self._set_hw_buttons_enabled(True)
         self._hw_last = result
-        # A result from before the backend was recorded (or a synthetic one)
-        # falls back to the current selection.
-        backend = result.get("backend") or self._selected_backend()
-        for label, text in (
-            (self.hw_cuda_label, self._format_cuda_status(result["cuda"], backend)),
-            (self.hw_ov_label, self._format_openvino_status(result["openvino"])),
-            (self.hw_model_label, self._format_model_status(result["model"])),
-        ):
-            set_status_feedback(
-                label,
-                text,
-                success=text.startswith("✓"),
-                warning=text.startswith("⚠"),
-                error=text.startswith("✗"),
-                default_role="",
-            )
+        self._show_status(self.hw_model_label, self._format_model_status(result["model"]))
+        self._show_hw_verdicts()
         self._refresh_runtime_status()
         self._refresh_autoconfig_targets(result)
         if self._autoconfig_pending:
             self._autoconfig_pending = False
             self._offer_recommendation(result)
+
+    @staticmethod
+    def _show_status(label: QLabel, text: str) -> None:
+        """Write a probe's line in the style its leading mark stands for; a line
+        without one is a plain fact in normal text."""
+        set_status_feedback(
+            label,
+            text,
+            success=text.startswith("✓"),
+            warning=text.startswith("⚠"),
+            error=text.startswith("✗"),
+            default_role="",
+        )
+
+    def _show_hw_verdicts(self, *_args) -> None:
+        """Judge the last probe by the backend and device entered now: a graphics
+        card this PC never had is no error until something is set to need it.
+        "Checking…" stays while a probe runs, its result comes back here."""
+        if self._hw_last is None or self._hw_busy:
+            return
+        backend = self._selected_backend()
+        cuda, openvino = self._hw_last["cuda"], self._hw_last["openvino"]
+        self._show_status(
+            self.hw_cuda_label,
+            self._format_cuda_status(cuda, backend, self.device_combo.currentText()),
+        )
+        self._show_status(
+            self.hw_ov_label,
+            self._format_openvino_status(openvino, backend, self.ov_device_combo.currentText()),
+        )
+        # How to get there, for whoever wants it — not part of the verdict.
+        self.hw_cuda_label.setToolTip("" if cuda["available"] else _CUDA_SETUP_TIP)
+        self.hw_ov_label.setToolTip("" if openvino["installed"] else _OPENVINO_SETUP_TIP)
 
     def _refresh_runtime_status(self) -> None:
         """Fill the "Running on" line from what is actually loaded.
@@ -5437,10 +5759,7 @@ class SettingsWindow(QDialog):
         """"CPU · int8", plus "(auto)" when the config left the choice to the
         app — that is the case the line exists for: what did auto pick?"""
         if runtime is None:
-            return (
-                "nothing loaded yet — the model loads on the first recording "
-                "(or use “Download / load model” below)"
-            )
+            return "nothing loaded yet — the first recording loads the model"
         device, precision = runtime
         # A CTranslate2 probe that failed hands the choice back to the engine
         # (resolve_runtime returns the config's "auto"/"default" verbatim).
@@ -5452,55 +5771,61 @@ class SettingsWindow(QDialog):
         return text
 
     @staticmethod
-    def _format_cuda_status(info: dict, backend: str = "faster-whisper") -> str:
+    def _format_cuda_status(
+        info: dict, backend: str = "faster-whisper", device: str = "auto"
+    ) -> str:
         """The CUDA line, naming the backend the verdict is about: "the
         faster-whisper backend can use it" under a Parakeet setup read as if
-        the selected engine could not."""
-        if backend == "openvino":
-            who, verb = "the faster-whisper and Parakeet backends", "run"
-        elif backend == "parakeet":
-            who, verb = "the Parakeet backend", "runs"
-        else:
-            who, verb = "the faster-whisper backend", "runs"
+        the selected engine could not. A missing card is an error only for the
+        setup that asks for one."""
+        name = {"openvino": "OpenVINO", "parakeet": "Parakeet"}.get(backend, "faster-whisper")
+        who = f"the {name} backend"
+        if info["error"]:
+            return f"✗ could not check: {info['error']}"
         if info["available"]:
             count = info["count"]
             gpus = f"{count} CUDA GPU{'s' if count != 1 else ''}"
-            aside = " (OpenVINO runs on Intel devices instead)" if backend == "openvino" else ""
-            return f"✓ {gpus} found — {who} can use it{aside}."
-        if info["error"]:
-            return f"✗ could not check: {info['error']}"
-        return (
-            f"✗ no NVIDIA GPU / CUDA runtime found — {who} {verb} on the CPU "
-            "(see Help to enable the GPU)."
-        )
+            use = "does not use it" if backend == "openvino" else "can use it"
+            return f"✓ {gpus} found — {who} {use}."
+        if backend == "openvino":
+            return f"Not found — {who} does not need it."
+        if device == "cuda":
+            return "✗ Not found, but Device is set to cuda — choose auto or cpu."
+        return f"Not found — {who} runs on the CPU."
 
     @staticmethod
-    def _format_openvino_status(info: dict) -> str:
-        if not info["installed"]:
-            detail = f": {info['error']}" if info["error"] else (
-                " — pip install openvino-genai (the portable Windows build includes it)."
-            )
-            return f"✗ openvino-genai is not installed{detail}"
-        if info["devices"]:
-            parts = [
-                f"{d['device']} ({d['name']})" if d["name"] else d["device"]
-                for d in info["devices"]
-            ]
-            return f"✓ installed — devices: {', '.join(parts)}"
+    def _format_openvino_status(
+        info: dict, backend: str = "faster-whisper", device: str = "auto"
+    ) -> str:
+        """The OpenVINO line; what is missing is an error only while the
+        OpenVINO backend is the one selected."""
+        needed = backend == "openvino"
         if info["error"]:
-            return f"⚠ installed, but the device probe failed: {info['error']}"
-        return "⚠ installed, but no devices were reported — check the Intel driver."
+            return f"✗ could not check: {info['error']}"
+        if not info["installed"]:
+            if needed:
+                return "✗ Not installed — this backend needs openvino-genai."
+            return "Not installed — only the OpenVINO backend needs it."
+        if not info["devices"]:
+            return ("✗ " if needed else "") + (
+                "Installed, but it reports no device — check the Intel driver."
+            )
+        listed = ", ".join(
+            f"{d['device']} ({d['name']})" if d["name"] else d["device"] for d in info["devices"]
+        )
+        # OpenVINO numbers several of a kind: GPU.0, GPU.1.
+        kinds = {str(d["device"]).split(".")[0].lower() for d in info["devices"]}
+        if needed and device != "auto" and device.lower() not in kinds:
+            return f"✗ No {device.upper()} found — devices: {listed}"
+        return f"✓ Devices: {listed}"
 
     @staticmethod
     def _format_model_status(info: dict) -> str:
         if info["error"]:
             return f"⚠ {info['error']}"
         if info["cached"]:
-            return f"✓ '{info['target']}' is downloaded — it loads straight from disk."
-        return (
-            f"'{info['target']}' is not downloaded yet — use “Download / load "
-            "model” below, or it is fetched automatically on first use."
-        )
+            return f"✓ '{info['target']}' is downloaded."
+        return f"'{info['target']}' is not downloaded yet — download it below."
 
     # ------------------------------------------------ engine auto-configure
 
@@ -5643,13 +5968,14 @@ class SettingsWindow(QDialog):
 
     def _refresh_autoconfig_targets(self, status: dict) -> None:
         """Grey out the targets the probe `status` found no device for, each
-        with its reason as the item's tooltip and on the line below. CPU and
-        Auto are always available. A greyed-out target stays selected if it
-        was: switching it to another device class is the user's call, and
-        Auto-configure then says why it cannot recommend."""
+        with its reason as the item's tooltip; the line below names them and
+        carries the reasons in its tooltip. CPU and Auto are always available.
+        A greyed-out target stays selected if it was: switching it to another
+        device class is the user's call, and Auto-configure then says why it
+        cannot recommend."""
         hardware = hardware_from_status(status)
         model = self.autoconfig_target_combo.model()
-        lines = []
+        missing, reasons = [], []
         for value in TARGETS:
             row = self.autoconfig_target_combo.findData(value)
             reason = unavailable_reason(hardware, value)
@@ -5659,11 +5985,14 @@ class SettingsWindow(QDialog):
             )
             if reason:
                 label = self.autoconfig_target_combo.itemText(row)
-                lines.append(f"{label} is not available: {reason}")
-        text = "\n".join(lines)
-        self.autoconfig_target_hint.setText(text)
-        self._hw_form.setRowVisible(self.autoconfig_target_hint, bool(text))
-        self.autoconfig_target_combo.setAccessibleDescription(text)
+                missing.append(label)
+                reasons.append(f"{label} is not available: {reason}")
+        self.autoconfig_target_hint.setText(
+            f"Not available on this PC: {', '.join(missing)}." if missing else ""
+        )
+        self.autoconfig_target_hint.setToolTip("\n".join(reasons))
+        self._hw_form.setRowVisible(self.autoconfig_target_hint, bool(missing))
+        self.autoconfig_target_combo.setAccessibleDescription("\n".join(reasons))
 
     def _clear_autoconfig_status(self, *_args) -> None:
         self._set_autoconfig_status("")
@@ -5872,6 +6201,9 @@ class SettingsWindow(QDialog):
             "in between."
         )
         hbv.addWidget(self.update_list)
+        # In place of the list while nothing is on it: why (_reset_releases).
+        self.update_empty_hint = self._hint("Not checked yet.")
+        hbv.addWidget(self.update_empty_hint)
 
         more = QHBoxLayout()
         self.update_more_hint = self._hint("")
@@ -5881,8 +6213,10 @@ class SettingsWindow(QDialog):
         self.update_more_button.clicked.connect(self._show_more_releases)
         more.addWidget(self.update_more_button)
         hbv.addLayout(more)
-        self._sync_release_more()
         layout.addWidget(history_box, 1)
+        layout.addStretch(0)  # the space the box leaves while it has no list
+        self._release_box, self._updates_layout = history_box, layout
+        self._sync_release_more()
         return page
 
     def _toggle_update_notes(self) -> None:
@@ -5942,7 +6276,7 @@ class SettingsWindow(QDialog):
         # says why, right where they are clicking.
         self.update_check_button.setEnabled(False)
         self.update_check_button.setText(_CHECKING_LABEL)
-        self._reset_releases()
+        self._reset_releases("Waiting for the check to finish.")
         self._disable_install_button(_INSTALL_CHECKING_TIP)
         self.update_changelog.clear()
         self._set_update_banner_headline("Checking for updates…")
@@ -5976,7 +6310,7 @@ class SettingsWindow(QDialog):
         from . import updater
 
         stamp = checked_at or time.strftime("%H:%M")
-        self._reset_releases()
+        self._reset_releases("No releases found.")
         # Newest first (fetch_releases sorts), so the newer ones lead the list.
         self._releases = list(releases)
         self._releases_complete = complete
@@ -5986,19 +6320,19 @@ class SettingsWindow(QDialog):
         self._release_installed_row = updater.installed_release_index(self._releases)
         latest_newer = newer_list[0] if newer_list else None
         if newer and latest_newer is not None:
-            verdict = f"{newer} newer release{'s' if newer != 1 else ''} available."
+            verdict = f"{newer} newer release{'s' if newer != 1 else ''} available. "
             tag = latest_newer.tag or latest_newer.title
             size = updater.format_size(latest_newer.asset_size)
             headline = f"Update available: {tag}" + (f" ({size})" if size else "")
             self._set_update_banner_headline(headline)
         else:
-            verdict = "You're on the latest version."
+            verdict = ""  # the headline says it
             self._set_update_banner_headline("Up to date")
         # The verdict stays on the page for as long as the window is open — a
         # window left open since the morning still said "latest version" in
         # the afternoon with nothing to tell it was hours old. Local wall
         # clock, the minute the answer arrived.
-        self._set_update_status(f"{verdict} Checked at {stamp}.")
+        self._set_update_status(f"{verdict}Checked at {stamp}.", with_headline=not verdict)
         # Sync sidebar badge and App cached state.
         row = self._nav_row.get("Updates")
         if row is not None:
@@ -6045,8 +6379,10 @@ class SettingsWindow(QDialog):
             notify_app=True,
         )
 
-    def _reset_releases(self) -> None:
-        """Empty the release history — before a check, and before its result."""
+    def _reset_releases(self, reason: str) -> None:
+        """Empty the release history — before a check, and before its result.
+        `reason` is what the page says in its place while nothing is listed."""
+        self.update_empty_hint.setText(reason)
         self._releases = []
         self._releases_complete = True
         self._releases_newer_count = 0
@@ -6089,8 +6425,12 @@ class SettingsWindow(QDialog):
         self._sync_release_more()
 
     def _sync_release_more(self) -> None:
-        """Say how much of the release history is listed, and offer the rest."""
+        """Say how much of the release history is listed, and offer the rest.
+        With nothing listed, one line says why instead of an empty box."""
         total, listed = len(self._releases), self._releases_listed
+        self.update_list.setVisible(listed > 0)
+        self.update_empty_hint.setVisible(not listed)
+        self._updates_layout.setStretchFactor(self._release_box, 1 if listed else 0)
         # A check reads one page of releases: when GitHub filled it, older ones
         # may exist, and "all" would claim a history this list may not hold.
         fetched = f"{total} release{'s' if total != 1 else ''}"
@@ -6102,23 +6442,18 @@ class SettingsWindow(QDialog):
                 self.update_more_hint.setText(f"Showing {fetched}.")
             else:
                 self.update_more_hint.setText(f"Showing all {fetched}.")
-            self.update_more_button.setEnabled(False)
-            if not total:
-                tip = "Nothing is listed yet — run “Check now”."
-            elif self._releases_complete:
-                tip = "Every release the last check fetched is listed."
-            else:
-                tip = (
-                    "Everything the check fetched is listed — older releases are on "
-                    "the GitHub releases page."
-                )
-            self.update_more_button.setToolTip(tip)
+            self.update_more_hint.setToolTip(
+                "" if self._releases_complete
+                else "Older releases are on the GitHub releases page."
+            )
+            self.update_more_button.hide()
             return
         from . import updater
 
         step = min(updater.RELEASE_HISTORY_STEP, total - listed)
         self.update_more_hint.setText(f"Showing {listed} of {fetched}.")
-        self.update_more_button.setEnabled(True)
+        self.update_more_hint.setToolTip("")
+        self.update_more_button.show()
         self.update_more_button.setToolTip(
             f"List the next {step} older release{'s' if step != 1 else ''} — from the "
             "last check, without asking GitHub again."
@@ -6136,8 +6471,8 @@ class SettingsWindow(QDialog):
                 self._releases_listed + updater.RELEASE_HISTORY_STEP,
             )
         )
-        if refocus and not self.update_more_button.isEnabled():
-            # The last step greys the button out, and Qt moves keyboard focus
+        if refocus and self.update_more_button.isHidden():
+            # The last step takes the button away, and Qt moves keyboard focus
             # on to whatever follows it in the Tab chain. The rows just listed
             # are where the user was heading, so focus goes to the list — its
             # current row, the changelog on screen, stays selected.
@@ -6163,16 +6498,18 @@ class SettingsWindow(QDialog):
             elif self.update_list.count():
                 self.update_list.setCurrentRow(0)
         else:
-            self._disable_install_button("The update check failed — run “Check now” again.")
+            self._reset_releases("The check failed — see above.")
         self._set_update_banner_headline("Update check failed", error=True)
         # Stamped like the verdict: a failure left on screen from a network
         # hiccup hours ago otherwise reads as the current state of the check.
         # The time leads, because the message's own punctuation varies.
         self._set_update_status(
-            f"Update check failed at {time.strftime('%H:%M')}: {message}", error=True
+            f"Tried at {time.strftime('%H:%M')}: {message}", error=True, with_headline=True
         )
 
-    def _set_update_status(self, text: str, *, error: bool = False) -> None:
+    def _set_update_status(
+        self, text: str, *, error: bool = False, with_headline: bool = False
+    ) -> None:
         """Show an update check / download status and voice it on the
         buttons the focus sits on: Check now, and Cancel download while a
         download runs. The line itself is never read out by a screen reader,
@@ -6180,12 +6517,21 @@ class SettingsWindow(QDialog):
         _on_update_progress: they fire per 256 KB chunk and would flood a
         screen reader, so the description keeps the "Downloading …" line
         that started the transfer until its outcome replaces it — they never
-        follow an error, so they need no style reset of their own."""
-        self.update_status.setText(text)
+        follow an error, so they need no style reset of their own.
+
+        The headline is set first: a line that would only repeat it is hidden.
+        `with_headline` reads both out where the line alone says too little."""
+        self._show_update_status(text)
         set_status_error(self.update_status, error)
+        if with_headline:
+            text = f"{self.update_banner_title.text()}. {text}"
         self.update_check_button.setAccessibleDescription(text)
         downloading = not self.update_cancel_button.isHidden()
         self.update_cancel_button.setAccessibleDescription(text if downloading else "")
+
+    def _show_update_status(self, text: str) -> None:
+        self.update_status.setText(text)
+        self.update_status.setVisible(text != self.update_banner_title.text())
 
     def _end_update_check(self) -> None:
         """Hand the check button back to the user (both check outcomes)."""
@@ -6198,8 +6544,10 @@ class SettingsWindow(QDialog):
         It starts disabled and is disabled again on every outcome that offers
         nothing to install. Without a reason on the control itself a greyed-out
         accent button just reads as broken — same contract as the History
-        page's export button.
+        page's export button. While no newer release is known it is not there
+        at all: no row of the list could enable it.
         """
+        self.update_button.setVisible(self._releases_newer_count > 0)
         self.update_button.setEnabled(False)
         self.update_button.setToolTip(reason)
 
@@ -6251,6 +6599,7 @@ class SettingsWindow(QDialog):
             self.update_button.setToolTip("Open this release on GitHub to download it manually.")
             self._update_platform_note.setVisible(True)
         self.update_button.setEnabled(True)
+        self.update_button.show()
 
     def _open_repo(self) -> None:
         """Open the GitHub project page (footer button, bottom left)."""
@@ -6446,7 +6795,7 @@ class SettingsWindow(QDialog):
         if not self._update_downloading:
             return
         self.update_progress.setRange(0, 0)
-        self._set_update_banner_headline("Verifying download…")
+        self._set_update_banner_headline(f"Verifying {self._update_download_label}…")
         self._set_update_status(f"Verifying {self._update_download_label}…")
 
     def _cancel_update_download(self) -> None:
@@ -6483,7 +6832,7 @@ class SettingsWindow(QDialog):
         # progress_cb fires per 256 KB chunk — several hundred times for the
         # portable build. Relabel only when the text actually changed.
         if text != self.update_status.text():
-            self.update_status.setText(text)
+            self._show_update_status(text)
         # …and onto the floating icon, so a several-hundred-MB update is
         # visible after the settings window has been minimized (#110). Already
         # on the main thread (this is a signal slot), but App.progress only
@@ -6675,6 +7024,7 @@ class SettingsWindow(QDialog):
         from .history import HistoryUnavailable, filter_entries
 
         self._history_rendered = True
+        self._history_day = time.localtime(time.time())[:3]
         self._history_filter_timer.stop()  # a pending re-render is this one
         self._clear_history_rows(keep)
         takes = self._recording_entries()
@@ -6719,7 +7069,7 @@ class SettingsWindow(QDialog):
                 "No transcripts yet — the text of your next dictation shows up here."
                 if self.cfg["history_enabled"]
                 else "History is off — new transcripts are not stored. Turn on "
-                "“Keep a history of transcribed text” above to collect them."
+                "“Keep a history of transcribed text” in the settings above to collect them."
             ))
             self._insert_history_rows(1, [])
             return True
@@ -6844,34 +7194,25 @@ class SettingsWindow(QDialog):
         until when. str() everywhere: the store normalizes its entries, but
         they come from a hand-editable directory."""
         from .failed_takes_text import STATUS_FAILED, STATUS_OK, describe, row_status
-        from .history import entry_timestamp
 
+        row = _HistoryRow(entry)
+        header, rv = row.header, row.lines
         take_id = str(entry.get("id", ""))
-        stamp = entry_timestamp(entry)
-        which = f"from {stamp}" if stamp else "in this row"
+        which = f"from {row.stamp}" if row.stamp else "in this row"
         failed = entry.get("status") == STATUS_FAILED
         retranscribe = entry.get("status") == STATUS_OK
         text, role, detail = row_status(
             entry, transcribing=bool(take_id) and take_id == self._transcribing_take
         )
-        row = QGroupBox()
-        row.setProperty("compact", True)
-        rv = QVBoxLayout(row)
-        rv.setContentsMargins(10, 6, 10, 8)
-        rv.setSpacing(2)
-
-        header = QHBoxLayout()
-        stamp_label = QLabel(stamp)
-        stamp_label.setProperty("role", "hint")
-        header.addWidget(stamp_label)
         # Text, not only a colour: the row has no transcript, and this is
         # what says why.
         status = QLabel(text)
         status.setProperty("role", role)
+        header.addSpacing(8)
         header.addWidget(status)
         header.addStretch(1)
         header.addWidget(self._play_button(take_id, which, describe(entry)))
-        retry_btn = QPushButton(_RETRANSCRIBE_LABEL if retranscribe else _RETRY_LABEL)
+        retry_btn = quiet_button(*(_RETRANSCRIBE_LABELS if retranscribe else _RETRY_LABELS))
         retry_btn.setAutoDefault(False)
         retry_btn.clicked.connect(
             lambda _checked=False, t=take_id, b=retry_btn, r=retranscribe: (
@@ -6879,7 +7220,7 @@ class SettingsWindow(QDialog):
             )
         )
         header.addWidget(retry_btn)
-        delete_btn = QPushButton("Delete…")
+        delete_btn = quiet_button("Delete…")
         delete_btn.setProperty("destructive", True)
         # Named per row, like a transcript row's buttons (see _history_row).
         noun = "failed recording" if failed else "recording"
@@ -6892,7 +7233,6 @@ class SettingsWindow(QDialog):
             lambda _checked=False, e=entry, r=row: self._delete_recording(e, r)
         )
         header.addWidget(delete_btn)
-        rv.addLayout(header)
         if retranscribe:
             name = f"Transcribe the recording {which} again"
         else:
@@ -6937,11 +7277,7 @@ class SettingsWindow(QDialog):
         retrying = take_id and getattr(self.app, "retrying_take", None) == take_id
         idle = getattr(self.app, "state", "idle") == "idle"
         transcribing = not idle and bool(take_id) and take_id == self._transcribing_take
-        label, busy = (
-            (_RETRANSCRIBE_LABEL, _RETRANSCRIBING_LABEL)
-            if retranscribe
-            else (_RETRY_LABEL, _RETRYING_LABEL)
-        )
+        label, busy = _RETRANSCRIBE_LABELS if retranscribe else _RETRY_LABELS
         retry_btn.setAccessibleName(name)
         delete_btn.setEnabled(not (retrying or transcribing))
         if retrying:
@@ -6987,6 +7323,11 @@ class SettingsWindow(QDialog):
         again. The button says so at once — App only picks the event up on
         its next poll, and a second click in between would queue a second
         retry."""
+        row = next((r for r in self._history_rows() if r.isAncestorOf(button)), None)
+        if row is not None and self.focusWidget() is button:
+            # Qt would pass the focus of the disabled button on to Delete….
+            stops = (w for w in _tab_controls(row) if w.isEnabled() and w is not button)
+            next(stops, self.history_filter_edit).setFocus(Qt.FocusReason.OtherFocusReason)
         button.setText(_RETRANSCRIBING_LABEL if retranscribe else _RETRYING_LABEL)
         button.setEnabled(False)
         self.app.post("retry_take", take_id)
@@ -6997,7 +7338,7 @@ class SettingsWindow(QDialog):
         """A row's Play button for its kept recording — "Stop" while that one
         plays (`_toggle_playback`). `detail` (`failed_takes_text.describe`)
         goes into its tooltip."""
-        button = QPushButton(_PLAY_LABEL)
+        button = quiet_button(_PLAY_LABEL, _STOP_PLAY_LABEL)
         button.setAutoDefault(False)
         button.clicked.connect(lambda _checked=False, t=take_id: self._toggle_playback(t))
         self._play_buttons.append((button, take_id, which, detail))
@@ -7134,33 +7475,17 @@ class SettingsWindow(QDialog):
         # str(): the store normalizes this, but the value is untrusted input and
         # a non-string would raise inside QLabel — mirrors HomePage._recent_row.
         text = str(entry.get("text", ""))
-        row = QGroupBox()
-        row.setProperty("compact", True)
-        rv = QVBoxLayout(row)
-        rv.setContentsMargins(10, 6, 10, 8)
-        rv.setSpacing(2)
-
-        header = QHBoxLayout()
-        stamp = ""
-        when = entry.get("time")
-        if when:
-            # TypeError/OverflowError included: a corrupt history timestamp
-            # must only lose the stamp, never the page (see home_page.py).
-            try:
-                stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(when)))
-            except (TypeError, ValueError, OverflowError, OSError):
-                stamp = ""
-        stamp_label = QLabel(stamp)
-        stamp_label.setProperty("role", "hint")
-        header.addWidget(stamp_label)
+        row = _HistoryRow(entry)
+        header, rv = row.header, row.lines
         header.addStretch(1)
         # Every row repeats the same two labels, so a screen reader reads
         # "Copy button, Delete button" once per transcript with nothing to tell
         # them apart — and Delete is destructive. The timestamp beside them is
         # a sibling label, not a real label relation, so the row has to be
-        # named on the buttons themselves (same reasoning as HomePage's cards).
-        which = f"from {stamp}" if stamp else "in this row"
-        copy_btn = QPushButton("Copy")
+        # named on the buttons themselves (same reasoning as HomePage's cards) —
+        # with the full stamp, which stays true when the label's "Today" does not.
+        which = f"from {row.stamp}" if row.stamp else "in this row"
+        copy_btn = quiet_button("Copy")
         copy_btn.setToolTip("Put the full transcript back on the clipboard.")
         copy_btn.setAccessibleName(f"Copy the transcript {which}")
         copy_btn.clicked.connect(lambda _checked=False, t=text, b=copy_btn: self._copy_history(t, b))
@@ -7174,7 +7499,7 @@ class SettingsWindow(QDialog):
             from .failed_takes_text import describe
 
             header.addWidget(self._play_button(take_id, which, describe(recording)))
-            retranscribe_btn = QPushButton(_RETRANSCRIBE_LABEL)
+            retranscribe_btn = quiet_button(*_RETRANSCRIBE_LABELS)
             retranscribe_btn.setAutoDefault(False)
             retranscribe_btn.clicked.connect(
                 lambda _checked=False, t=take_id, b=retranscribe_btn: (
@@ -7182,7 +7507,7 @@ class SettingsWindow(QDialog):
                 )
             )
             header.addWidget(retranscribe_btn)
-        delete_btn = QPushButton("Delete…")
+        delete_btn = quiet_button("Delete…")
         delete_btn.setProperty("destructive", True)
         delete_btn.setAccessibleName(f"Delete the transcript {which}")
         delete_btn.setToolTip(
@@ -7194,7 +7519,6 @@ class SettingsWindow(QDialog):
             lambda _checked=False, e=entry, r=row: self._delete_history_entry(e, r)
         )
         header.addWidget(delete_btn)
-        rv.addLayout(header)
         if retranscribe_btn is not None:
             name = f"Transcribe the recording of the transcript {which} again"
             self._retry_buttons.append((retranscribe_btn, delete_btn, take_id, name, True))
@@ -7240,7 +7564,11 @@ class SettingsWindow(QDialog):
         rv.addWidget(body)
         if truncated:
             more_row = QHBoxLayout()
-            more_btn = QPushButton(_HISTORY_MORE_LABEL)
+            # The label in line with the text: the button's padding and border
+            # (theme.py) reach into the row's margin.
+            more_row.addSpacing(-9)
+            # Not pinned to the wider label: nothing stands beside it.
+            more_btn = quiet_button(_HISTORY_MORE_LABEL)
             more_btn.setAutoDefault(False)
             # Named per row for the reason Copy and Delete are: a screen reader
             # otherwise reads "Show more button" once per collapsed transcript
@@ -7632,7 +7960,7 @@ class SettingsWindow(QDialog):
         """The rendered History rows, top to bottom (the notes left out)."""
         layout = self._history_layout
         widgets = (layout.itemAt(i).widget() for i in range(layout.count()))
-        return [w for w in widgets if isinstance(w, QGroupBox)]
+        return [w for w in widgets if isinstance(w, _HistoryRow)]
 
     def _history_row_index(self, row: QWidget | None) -> int | None:
         """Where `row` sits among the rendered History rows, or None."""
@@ -7942,18 +8270,21 @@ class SettingsWindow(QDialog):
         openvino = backend == "openvino"
         parakeet = backend == "parakeet"
         swapped_out = self._reload_model_combo(backend)
-        form = self._engine_form
+        form, advanced = self._engine_form, self._engine_advanced_form
+        # Each backend's own model list, in the same place. Hidden, the Whisper
+        # model keeps its value for the way back.
+        form.setRowVisible(self.model_combo, not parakeet)
+        form.setRowVisible(self.pk_model_combo, parakeet)
         # Parakeet shares the CUDA/CPU device choice with faster-whisper; the
         # remaining Whisper decode options apply to faster-whisper only.
-        form.setRowVisible(self.device_combo, fw or parakeet)
-        form.setRowVisible(self.compute_combo, fw)
-        form.setRowVisible(self.beam_spin, fw)
-        form.setRowVisible(self.cpu_threads_spin, fw)
-        form.setRowVisible(self.chk_vad, fw)  # VAD is faster-whisper only
-        form.setRowVisible(self.ov_device_combo, openvino)
-        form.setRowVisible(self.ov_precision_combo, openvino)
-        form.setRowVisible(self.pk_model_combo, parakeet)
-        form.setRowVisible(self.pk_quant_combo, parakeet)
+        advanced.setRowVisible(self.device_combo, fw or parakeet)
+        advanced.setRowVisible(self.compute_combo, fw)
+        advanced.setRowVisible(self.beam_spin, fw)
+        advanced.setRowVisible(self.cpu_threads_spin, fw)
+        advanced.setRowVisible(self.chk_vad, fw)  # VAD is faster-whisper only
+        advanced.setRowVisible(self.ov_device_combo, openvino)
+        advanced.setRowVisible(self.ov_precision_combo, openvino)
+        advanced.setRowVisible(self.pk_quant_combo, parakeet)
         # Parakeet runs its own models (the "Parakeet model" row), which either
         # auto-detect the language or know only one, and takes no prompt —
         # none of these are sent to it. Grey them out instead of leaving
@@ -7964,11 +8295,35 @@ class SettingsWindow(QDialog):
         self.initial_prompt_edit.setEnabled(not parakeet)
         self.initial_prompt_window_hint.setEnabled(not parakeet)
         self._speech_hint.setText(self._speech_hint_text(backend, swapped_out))
+        self._refresh_advanced_summary()
+        self._show_hw_verdicts()
         # Live typing (General page) needs faster-whisper's segment timestamps,
         # so the option is greyed out for the other backends — the hint under
         # it says so. The stored value is kept either way.
         self.chk_live_typing.setEnabled(fw)
         self._update_live_typing_hint()
+
+    def _refresh_advanced_summary(self, *_args) -> None:
+        """Name the values of the folded "Advanced" rows, those the selected
+        backend uses; CPU threads and the VAD filter only off their default."""
+        backend = self._selected_backend()
+        precision = {
+            "openvino": self.ov_precision_combo, "parakeet": self.pk_quant_combo,
+        }.get(backend, self.compute_combo)
+        device = self.ov_device_combo if backend == "openvino" else self.device_combo
+        # The dropdowns note their choices: "int8 (recommended — …)".
+        parts = [
+            f"Device {device.currentText()}",
+            f"precision {precision.currentText().split(' ')[0]}",
+        ]
+        if backend == "faster-whisper":
+            parts.append(f"beam {self.beam_spin.value()}")
+            threads = self.cpu_threads_spin.value()
+            if threads:
+                parts.append(f"{threads} CPU thread{'' if threads == 1 else 's'}")
+            if not self.chk_vad.isChecked():
+                parts.append("no VAD")
+        self.engine_advanced.set_summary(" · ".join(parts))
 
     def _selected_model(self) -> str:
         label = self.model_combo.currentText()
@@ -7986,16 +8341,10 @@ class SettingsWindow(QDialog):
         replaced selection unexplained — that would just look broken."""
         if backend == "parakeet":
             return (
-                "The Parakeet backend ignores both: it runs its own models (see "
-                "“Parakeet model” below), which handle the language themselves. "
-                "Choose a different backend above to use them again — your "
-                "selections are kept."
+                "Parakeet handles the language itself; your Whisper model and language are kept."
             )
         if backend == "openvino":
-            listed = (
-                "Only models with a pre-converted OpenVINO version are listed; "
-                "the rest need Backend = faster-whisper."
-            )
+            listed = "Only models with an OpenVINO version are listed."
             if swapped_out is None:
                 return listed
             return (
@@ -8004,9 +8353,8 @@ class SettingsWindow(QDialog):
                 "choice comes back when you leave this backend."
             )
         return (
-            "Downloaded automatically on first use into the model folder below. "
-            "Pick a preset, or choose “Custom model id…” to use any CTranslate2 "
-            "model from Hugging Face."
+            "Downloaded on first use. “Custom model id…” takes any CTranslate2 model "
+            "from Hugging Face."
         )
 
     @staticmethod
@@ -8028,21 +8376,22 @@ class SettingsWindow(QDialog):
         except Exception:
             log.exception("could not analyze the hotkey combo %r", hotkey)
             return None
+        shown = readable_keys(hotkey)
         if mode == "hold":
             if has_modifier:
                 return (
-                    f"“{hotkey}” contains a modifier key (Ctrl/Alt/Shift/Win). In hold "
+                    f"“{shown}” contains a modifier key (Ctrl/Alt/Shift/Win). In hold "
                     "(push-to-talk) mode live typing needs a modifier-free key such as F9."
                 )
             if has_typable:
                 return (
-                    f"“{hotkey}” contains a key that typing itself presses (a character "
+                    f"“{shown}” contains a key that typing itself presses (a character "
                     "key or Space), which would end a hold-mode recording mid-sentence. "
                     "Use a key such as F9."
                 )
         elif has_typable and not has_modifier:
             return (
-                f"“{hotkey}” is a bare character key that live typing itself would press, "
+                f"“{shown}” is a bare character key that live typing itself would press, "
                 "stopping the recording mid-sentence. Add a modifier or use a key such as F9."
             )
         return None
@@ -8052,9 +8401,9 @@ class SettingsWindow(QDialog):
         """Why live typing could not run next to this mute target, which
         integrations.modifier_hold_target named."""
         return (
-            f"muting “{target['name'] or 'an app'}” holds {target['hotkey']} down while you "
-            "speak, and text typed under a held Ctrl/Alt/Shift/Win would turn into "
-            "shortcuts. Under Integrations, set that app to “Toggle mute” or give it a key "
+            f"muting “{target['name'] or 'an app'}” holds {readable_keys(target['hotkey'])} "
+            "down while you speak, and text typed under a held Ctrl/Alt/Shift/Win would turn "
+            "into shortcuts. Under Integrations, set that app to “Toggle mute” or give it a key "
             "without a modifier, or turn live typing off."
         )
 
@@ -8083,7 +8432,7 @@ class SettingsWindow(QDialog):
             )
         elif self.chk_live_typing.isChecked():
             mode = "hold" if self.rb_hold.isChecked() else "toggle"
-            problem = self._live_typing_problem(self.hotkey_edit.text().strip(), mode)
+            problem = self._live_typing_problem(self.hotkey_edit.combo().strip(), mode)
             # The Integrations page is built after this ran for the first time.
             if problem is None and getattr(self, "_target_rows", None):
                 target = modifier_hold_target({
@@ -8272,7 +8621,7 @@ class SettingsWindow(QDialog):
         the unsaved-changes guard (compared against the snapshot taken at
         construction / after the last apply)."""
         return {
-            "hotkey": self.hotkey_edit.text().strip(),
+            "hotkey": self.hotkey_edit.combo().strip(),
             "hotkey_mode": "hold" if self.rb_hold.isChecked() else "toggle",
             "language": self._selected_language(),
             "model": self._selected_model(),
@@ -8324,7 +8673,7 @@ class SettingsWindow(QDialog):
             "max_seconds": int(self.max_seconds_spin.value()),
             "auto_stop_silence": int(self.auto_stop_spin.value()),
             "system_audio": {
-                "hotkey": self.sys_hotkey_edit.text().strip(),
+                "hotkey": self.sys_hotkey_edit.combo().strip(),
                 "hotkey_mode": "hold" if self.rb_sys_hold.isChecked() else "toggle",
                 **self._system_device_values(),
                 "max_seconds": int(self.sys_max_seconds_spin.value()),
@@ -8383,8 +8732,8 @@ class SettingsWindow(QDialog):
             QMessageBox.critical(
                 self,
                 APP_NAME,
-                f"Invalid hotkey: {hotkey}\n\nUse the pynput format, e.g. <ctrl>+<alt>+<space> — "
-                "or click “Change…” and press the keys.",
+                f"Invalid hotkey: {self.hotkey_edit.text().strip()}\n\n"
+                "Type it like “Ctrl + Alt + Space”, or click “Change…” and press the keys.",
             )
             self.hotkey_edit.setFocus()
             return False
@@ -8425,8 +8774,8 @@ class SettingsWindow(QDialog):
             QMessageBox.critical(
                 self,
                 APP_NAME,
-                f"Invalid system audio hotkey: {sys_hotkey}\n\nUse the pynput format, "
-                "e.g. <ctrl>+<alt>+<shift>+<space> — or click “Change…” and press the "
+                f"Invalid system audio hotkey: {self.sys_hotkey_edit.text().strip()}\n\n"
+                "Type it like “Ctrl + Alt + Shift + Space”, or click “Change…” and press the "
                 "keys. Leave the field empty to switch system audio off.",
             )
             self.sys_hotkey_edit.setFocus()
@@ -8440,9 +8789,10 @@ class SettingsWindow(QDialog):
             QMessageBox.critical(
                 self,
                 APP_NAME,
-                f"The system audio hotkey ({sys_hotkey}) is the same combination as the "
-                f"microphone hotkey ({hotkey}).\n\nGive it a different one — one chord "
-                "cannot start two recordings, so the second one would never run.",
+                f"The system audio hotkey ({readable_keys(sys_hotkey)}) is the same "
+                f"combination as the microphone hotkey ({readable_keys(hotkey)}).\n\n"
+                "Give it a different one — one chord cannot start two recordings, so the "
+                "second one would never run.",
             )
             self.sys_hotkey_edit.setFocus()
             return False
@@ -8494,7 +8844,9 @@ class SettingsWindow(QDialog):
                     widget = model_widget
                     if not widget.text().strip():
                         widget = self.a_model_edit
-                widget.setFocus()
+                # Opens the "Instructions" section around a prompt box and
+                # scrolls to the field.
+                self._go_to_setting("Assistant", widget)
                 return False
 
         # Only enabled mute targets need a valid keybind; a disabled row may be
@@ -8506,18 +8858,19 @@ class SettingsWindow(QDialog):
         # the message means. The caret goes into the offending field for the
         # same reason the hotkey and assistant branches above put it there —
         # focus is otherwise still on Save, and a screen reader never reads
-        # the row the box just named. Focusing also scrolls the row into view.
+        # the row the box just named. _go_to_setting opens the row and scrolls
+        # to it before the box, so that both are on screen together.
         blocker = modifier_hold_target(values["integrations"]) if live_typing else None
         for row, target in zip(self._target_rows, values["integrations"]["targets"]):
             if not target["enabled"]:
                 continue
             if not Hotkeys.validate(target["hotkey"]):
-                self._show_page("Integrations")
+                self._go_to_setting("Integrations", row.hotkey_edit)
                 QMessageBox.critical(
                     self,
                     APP_NAME,
                     f"“{target['name']}” is enabled but its mute keybind "
-                    f"“{target['hotkey']}” is not a valid combination.\n\n"
+                    f"“{row.hotkey_edit.text().strip()}” is not a valid combination.\n\n"
                     "Click “Change…” to set it, or turn that app off.",
                 )
                 row.hotkey_edit.setFocus()
@@ -8533,12 +8886,12 @@ class SettingsWindow(QDialog):
             for combo, source_name in ((hotkey, "microphone"), (sys_hotkey, "system audio")):
                 if not combo or not Hotkeys.equal(target["hotkey"], combo):
                     continue
-                self._show_page("Integrations")
+                self._go_to_setting("Integrations", row.hotkey_edit)
                 QMessageBox.critical(
                     self,
                     APP_NAME,
                     f"“{target['name']}” uses the same keybind as the {source_name} "
-                    f"hotkey ({combo}).\n\nGive the app a different combination — "
+                    f"hotkey ({readable_keys(combo)}).\n\nGive the app a different combination — "
                     "otherwise muting it would also start/stop your recording.",
                 )
                 row.hotkey_edit.setFocus()
@@ -8548,19 +8901,19 @@ class SettingsWindow(QDialog):
             # integrations.py answers that, so the two cannot disagree.
             fired = own_hotkey_fired(values, target["hotkey"], target["mode"])
             if fired is not None:
-                self._show_page("Integrations")
+                self._go_to_setting("Integrations", row.hotkey_edit)
                 QMessageBox.critical(
                     self,
                     APP_NAME,
-                    f"The keybind of “{target['name']}” ({target['hotkey']}) contains the "
-                    f"{fired[0]} hotkey ({fired[1]}).\n\nGive the app a different "
-                    "combination, or change the hotkey — otherwise muting the app would "
-                    "also start/stop your recording.",
+                    f"The keybind of “{target['name']}” ({readable_keys(target['hotkey'])}) "
+                    f"contains the {fired[0]} hotkey ({readable_keys(fired[1])}).\n\n"
+                    "Give the app a different combination, or change the hotkey — otherwise "
+                    "muting the app would also start/stop your recording.",
                 )
                 row.hotkey_edit.setFocus()
                 return False
             if target is blocker:
-                self._show_page("Integrations")
+                self._go_to_setting("Integrations", row.hotkey_edit)
                 QMessageBox.critical(
                     self,
                     APP_NAME,
@@ -8658,6 +9011,7 @@ class SettingsWindow(QDialog):
         self.app.apply_settings()
         self._show_stored_prompts()
         previous, self._saved_snapshot = self._saved_snapshot, self._collect()
+        self._on_edited()
         # A saved device/precision/model change invalidates the loaded model
         # (or swapped the transcriber), so the "Running on" line changes too.
         self._refresh_runtime_status()

@@ -14,6 +14,18 @@ changes at a glance.
 
 ### Added
 
+- **Rarely used options are folded away.** The settings pages start with what
+  most people change and fold the rest into one line that names its current
+  values: **Advanced** on the Engine page and on the assistant's _Connection_
+  card, the assistant's **Instructions**, the **Phrases** for silent takes and
+  the **History settings**. "Find a setting" and a refused **Save** open the
+  section they lead to. (#541)
+- **Every entry of the two icon menus has an access key.** In the tray menu and
+  the floating icon's right-click menu each entry has an underlined letter, the
+  same one in both: `S` starts a recording, `C` copies the last transcript.
+  (#541)
+- **"Unsaved changes" in the settings window.** The bottom line says when
+  something still waits for **Apply** or **Save**. (#541)
 - **Fallback engine while the graphics memory is full.** Settings → Engine →
   **Fallback engine while the graphics memory is full** (off by default) reads
   the NVIDIA card's VRAM usage every 5 seconds and, at or above 70 % (both
@@ -433,6 +445,37 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Changed
 
+- **Hotkeys read the way they are written on the keyboard.** Every hotkey field
+  shows `Ctrl + Alt + Space` instead of `<ctrl>+<alt>+<space>` and takes it
+  typed like that; the key picker says in one line what is missing and keeps
+  its size. `config.json` keeps its spelling. (#541)
+- **Lengths of time read as time.** The recording limits show "5 min" instead
+  of "300 s" and take `10 min`, `90 s`, `1:30` or `1 h`. (#541)
+- **Settings → Integrations lists one line per app** with its keybind and mode,
+  or what is missing. **Edit** opens the fields in place, **Add app** greys out
+  the apps already listed, and while muting is switched off the list steps back
+  and says so. (#541)
+- **Settings → History shows seven one-line transcripts at once** instead of
+  two. Times read "Today 10:34" and "Yesterday 09:49", and `today` and
+  `yesterday` can be searched for. (#541)
+- **Missing hardware is an error only when the setup needs it.** Settings →
+  Engine showed a red ✗ on a PC that never had an NVIDIA card. (#541)
+- **The Home page leads to the option it names.** Its cards and quick actions
+  open the page right at the field, and it lists five recent transcripts
+  instead of three. (#541)
+- **The tray menu is shorter.** Rarely used entries moved into **More**, an
+  entry that could only be refused right now is greyed out, and an available
+  update shows in the floating icon's menu as well. (#541)
+- **The setup wizard shows how far along you are** ("Step 2 of 5"), keeps its
+  size from page to page and ends with the hotkey to press. (#541)
+- **What's new shows whole sentences** instead of cut-off ones, and the full
+  changelog opens in their place. (#541)
+- **The microphone test colors its verdict** like the other tests: works, too
+  quiet, no signal. **Cancel** and the level bar are there only while a test
+  runs. (#541)
+- **A maximized settings window stays readable.** Its pages grow up to 1,000
+  pixels and then keep to the middle, so a button no longer stands a screen's
+  width away from the line it belongs to. (#541)
 - **The full changelog takes the keyboard when it opens.** In the Home
   page's **What's new** dialog, **Show full changelog** now moves the focus
   into the release history, so the arrow keys and Page Down scroll it at once
@@ -642,6 +685,17 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **Check boxes and radio buttons are visible in dark mode.** Their outline was
+  almost as dark as the card behind it. Box, tick and dot now stand out in both
+  color schemes, and menus and sliders follow the app's colors. (#541)
+- **Settings → Engine no longer cuts off long status lines**, and at the
+  smallest window size no page is cut off at the right edge any more. (#541)
+- **The keyboard no longer gets stuck in the settings' text boxes.** Tab leaves
+  them like any other field, and Enter in an app's row under Integrations
+  finishes that row instead of saving and closing the window. (#541)
+- **Settings opens whatever number `config.json` holds.** One edited by hand to
+  more than about two billion, such as an endless recording length, kept the
+  window from opening; the field now shows its highest value. (#541)
 - **The assistant sends a transcript only to the server you entered.** One that
   redirects to another host or port is refused, and the notification names the
   address. A token in the path or query of the base URL and a password from

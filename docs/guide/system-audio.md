@@ -101,9 +101,9 @@ the **output it records** — “Speakers (Realtek) [Loopback]” shows up as
 `12: Speakers (Realtek) — records this output, matched “[loopback]”` — so you pick
 the output you are listening to rather than decoding device names. If the first
 group is empty it stays visible with a **None found — nothing here can record
-the computer's output** row under it, and the hint below the card then names
-your outputs, says that none of them can be recorded directly on this build,
-and gives you the fix. **Refresh** re-scans and tells you what it found — use
+the computer's output** row under it, and the hint below the card then says
+that a recording would be refused, names your outputs and gives you the fix —
+the first part as a warning once the hotkey is set. **Refresh** re-scans and tells you what it found — use
 it right after enabling Stereo Mix or installing a cable, no restart needed. It
 has to wait while the app records or plays something: the button then says
 **Audio in use** and the list stays as it was.
@@ -120,7 +120,7 @@ told apart under **Automatic**: pick the device then. On Linux and macOS
 The same hint also names individual outputs that no loopback device covers when
 _some_ were found: on a machine with a working monitor source for the speakers
 but nothing for the HDMI output, it says so instead of letting you record the
-wrong thing.
+wrong thing. When every output has its loopback device, there is no hint.
 
 > **When there is no loopback device — and you picked no other one by hand —
 > the take is refused**, with a notification naming the fix for your platform,

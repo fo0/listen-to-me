@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -876,6 +877,85 @@ def _history_refuses_to_overwrite_an_unreadable_file():
             encoding="utf-8",
         )
         assert [e["text"] for e in store.entries()] == ["kept"]
+
+
+def _friendly_time_names_the_day():
+    """"Today" and "Yesterday" are calendar days in local time — over midnight
+    and over both clock changes — and anything unreadable is no exception."""
+    import time
+
+    from listen_to_me.history import entry_timestamp, friendly_time
+
+    def at(*when) -> float:
+        return time.mktime((*when, 0, 0, 0, -1))
+
+    def check_days() -> None:
+        now = at(2026, 5, 13, 0, 1)
+        assert friendly_time(at(2026, 5, 13, 0, 0), now) == "Today 00:00"
+        assert friendly_time(at(2026, 5, 12, 23, 59), now) == "Yesterday 23:59"
+        assert friendly_time(at(2026, 5, 12, 0, 0), now) == "Yesterday 00:00"
+        assert friendly_time(at(2026, 5, 11, 23, 59), now) == "2026-05-11 23:59"
+        # The same clock time a year ago is not today, nor is the turn of one.
+        assert friendly_time(at(2025, 5, 13, 0, 0), now) == "2025-05-13 00:00"
+        assert friendly_time(at(2025, 12, 31, 9, 49), at(2026, 1, 1, 8, 0)) == "Yesterday 09:49"
+        # Ahead of now: the full stamp, whichever day it is.
+        assert friendly_time(at(2026, 5, 13, 10, 34), now) == "2026-05-13 10:34"
+        assert friendly_time(at(2026, 5, 14, 10, 34), now) == "2026-05-14 10:34"
+
+    check_days()
+    # Without `now` it is this moment.
+    assert friendly_time(time.time() - 1).split()[0] in ("Today", "Yesterday")
+    if hasattr(time, "tzset"):  # not on Windows, whose zone is the system's
+        zone = os.environ.get("TZ")
+        # Central European rules spelled out, so no zone database is needed.
+        os.environ["TZ"] = "CET-1CEST,M3.5.0,M10.5.0/3"
+        time.tzset()
+        try:
+            check_days()
+            # 2026-03-29 has 23 hours: the evening before last is less than 24
+            # hours before the end of the day after it, and still not "Today".
+            evening = at(2026, 3, 28, 23, 30)
+            assert at(2026, 3, 29, 23, 15) - evening < 23 * 3600
+            assert friendly_time(evening, at(2026, 3, 29, 23, 15)) == "Yesterday 23:30"
+            assert friendly_time(evening, at(2026, 3, 30, 0, 15)) == "2026-03-28 23:30"
+            # 2026-10-25 has 25: over 24 hours apart, and the same day.
+            early = at(2026, 10, 25, 0, 10)
+            assert at(2026, 10, 25, 23, 50) - early > 24 * 3600
+            assert friendly_time(early, at(2026, 10, 25, 23, 50)) == "Today 00:10"
+            # …and over 48 hours apart, and yesterday.
+            early = at(2026, 10, 24, 0, 10)
+            assert at(2026, 10, 25, 23, 50) - early > 48 * 3600
+            assert friendly_time(early, at(2026, 10, 25, 23, 50)) == "Yesterday 00:10"
+        finally:
+            if zone is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = zone
+            time.tzset()
+
+    # history.json is untrusted: no stamp, no exception — as entry_timestamp.
+    for broken in ("not a number", 10**30, 10**400, 1e300, float("nan"), float("inf"),
+                   None, "", 0, [], [1], {"a": 1}, b"x"):
+        assert friendly_time(broken) == entry_timestamp({"time": broken}) == "", broken
+    stored = at(2026, 5, 12, 9, 49)
+    assert friendly_time(str(stored), stored + 60) == "Today 09:49"  # a number in quotes
+    for bad_now in ("soon", float("nan"), float("inf"), 1e300):
+        assert friendly_time(stored, bad_now) == "2026-05-12 09:49", bad_now
+
+
+def _duration_label_reads_naturally():
+    """A length in the units a person reads, "" for what is none: a hand-edited
+    config.json reaches it from the Home page while the window is built."""
+    from listen_to_me.choices import duration_label
+
+    for seconds, label in (
+        (0, "0 s"), (1, "1 s"), (45, "45 s"), (59.9, "59 s"), (60, "1 min"), (90, "1 min 30 s"),
+        (300, "5 min"), (3600, "1 h"), (4500, "1 h 15 min"), (3601, "1 h 1 s"),
+        (3661, "1 h 1 min 1 s"), ("300", "5 min"), ("90.5", "1 min 30 s"),
+    ):
+        assert duration_label(seconds) == label, (seconds, duration_label(seconds))
+    for bad in (None, "", "many", [], {}, -5, float("nan"), float("inf"), 1e999, 10**400):
+        assert duration_label(bad) == "", bad
 
 
 def _history_export_format():
@@ -2037,6 +2117,33 @@ def _history_search_matches_the_date():
     # no stamp to match, and must not raise out of the search.
     assert filter_entries([{"time": "junk", "text": "kept"}], day) == []
     assert filter_entries([{"time": "junk", "text": "kept"}], "kept")[0]["text"] == "kept"
+
+
+def _history_search_matches_the_day_names():
+    """"today" and "yesterday" find the rows that say so, as whole words only:
+    "day" or "to" typed on the way to another word must not list a whole day."""
+    import time as _time
+
+    from listen_to_me.history import filter_entries
+
+    now = _time.mktime((2026, 5, 13, 12, 0, 0, 0, 0, -1))
+    entries = [
+        {"time": now - 3600, "text": "first"},
+        {"time": now - 86400, "text": "second"},
+        {"time": now - 3 * 86400, "text": "third, said yesterday"},
+        {"time": "junk", "text": "undated"},
+    ]
+
+    def texts(query, at=now):
+        return [e["text"].split(",")[0] for e in filter_entries(entries, query, at)]
+
+    assert texts("today") == ["first"]
+    assert texts("Yesterday") == ["second", "third"]  # the text still counts
+    assert texts("yesterday 12: -said") == ["second"]
+    assert texts("-today") == ["second", "third", "undated"]
+    assert texts("day") == ["third"] and texts("toda") == [] == texts("to")
+    assert texts("2026-05-13") == ["first"]  # the date goes on working
+    assert texts("today", now + 86400) == [], "the day is not that of the search"
 
 
 def _history_search_takes_phrases_and_exclusions():
@@ -6834,7 +6941,7 @@ def _quit_asks_while_a_take_would_be_lost():
         tray = tray_module.Tray(stub)
         tray.start()
         try:
-            quit_action = [a for a in tray._menu.actions() if a.text() == "Quit"]
+            quit_action = [a for a in tray._menu.actions() if _shown(a) == "Quit"]
             assert len(quit_action) == 1, [a.text() for a in tray._menu.actions()]
             stub.posts.clear()
             quit_action[0].trigger()
@@ -6843,7 +6950,7 @@ def _quit_asks_while_a_take_would_be_lost():
             tray.stop()
         overlay = Overlay(stub)
         try:
-            quit_action = [a for a in overlay._menu.actions() if a.text() == "Quit"]
+            quit_action = [a for a in overlay._menu.actions() if _shown(a) == "Quit"]
             assert len(quit_action) == 1, [a.text() for a in overlay._menu.actions()]
             stub.posts.clear()
             quit_action[0].trigger()
@@ -9189,7 +9296,7 @@ def _tray_menu_gives_the_front_back():
                             yield action
 
                 for action in entries(tray._icon.contextMenu()):
-                    if action.text() == "Project page":
+                    if _shown(action) == "Project page":
                         continue  # starts the browser itself
                     stub.posts.clear()
                     front = choose(action)
@@ -9519,6 +9626,23 @@ def _theme_accent_text_contrast():
     for surface in ("#ffffff", "#eef1ff", "#dbe2fe"):  # rest, hover, pressed
         ratio = _contrast(ACCENT_DEEP, surface)
         assert ratio >= 4.5, f"hero record button on {surface}: {ratio:.2f}:1"
+
+
+def _theme_control_outline_contrast():
+    """The outline of an empty check box or radio button is all there is of it
+    while nothing is ticked: 3:1 on every surface one can sit on, the selected
+    menu row included. The marks and labels painted on tinted menu rows are held
+    to their own minimum here as well."""
+    from listen_to_me.theme import _DARK, _LIGHT
+
+    for name, palette in (("light", _LIGHT), ("dark", _DARK)):
+        for surface in ("window", "base", "alt", "accent_soft"):
+            ratio = _contrast(palette["control"], palette[surface])
+            assert ratio >= 3.0, f"{name} control outline on {surface}: {ratio:.2f}:1"
+        ratio = _contrast(palette["muted"], palette["base"])
+        assert ratio >= 4.5, f"{name} disabled menu entry: {ratio:.2f}:1"
+        ratio = _contrast(palette["text"], palette["accent_soft"])
+        assert ratio >= 4.5, f"{name} selected menu entry: {ratio:.2f}:1"
 
 
 def _theme_assets_stay_out_of_shared_temp():
@@ -9897,6 +10021,392 @@ def _mute_presets_are_usable():
 
     assert mute_preset_note("discord"), "lookup must ignore case"
     assert mute_preset_note("My Own App") == ""  # a custom row simply shows none
+
+
+@contextlib.contextmanager
+def _integrations_page(targets=None, muting=True):
+    """The settings window at its default size on the Integrations page, with
+    `targets` as the stored list (None = the shipped five)."""
+    from PySide6.QtWidgets import QScrollArea
+
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with _fake_pynput(), tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["integrations"]["mute_while_recording"] = muting
+        if targets is not None:
+            stub.cfg["integrations"]["targets"] = targets
+        window = SettingsWindow(stub)
+        window._screen_clamped = True  # the default size, whatever this screen offers
+        try:
+            window.show()
+            window._show_page("Integrations")
+            app.processEvents()
+            yield app, window, window.stack.currentWidget().findChild(QScrollArea)
+        finally:
+            window.force_close()
+            _delete_now(app, window)
+
+
+def _mute_apps_are_one_line_each():
+    """Integrations lists one line per app: a check box with its name, what it
+    is sent — or what is missing, visible while folded — and Edit, which opens
+    the fields in place. The shipped five fit without scrolling."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    with _integrations_page() as (app, window, scroll):
+        rows = window._target_rows
+        assert window.width() == 980 and window.height() == 720
+        assert scroll.verticalScrollBar().maximum() == 0, "the shipped apps need scrolling"
+        assert not any(row.is_expanded() or row.name_edit.isVisible() for row in rows)
+        assert [row.chk_enabled.shown_name() for row in rows] == [
+            "Discord", "Zoom", "Slack", "Microsoft Teams", "OBS Studio"
+        ], "a name is cut although it fits"
+
+        def said(row) -> tuple[str, str]:
+            text = row.summary_label.text()
+            assert row.chk_enabled.accessibleDescription() == text
+            return text, row.summary_label.property("role")
+
+        discord, obs = rows[0], rows[-1]
+        assert said(discord) == ("Ctrl + Shift + M · toggle", "hint")
+        assert said(obs) == ("No keybind yet", "hint"), "an app nobody ticked complains"
+        obs.chk_enabled.click()
+        assert said(obs) == ("No keybind yet", "warning")
+        obs.hotkey_edit.setText("Ctrl + F9")
+        assert said(obs) == ("Ctrl + F9 · push-to-mute", "hint")
+        obs.hotkey_edit.setText("nonsense")
+        assert said(obs) == ("Invalid keybind", "error")
+        obs.chk_enabled.click()
+        assert said(obs)[1] == "hint"
+        obs.hotkey_edit.setText("")
+
+        # Edit opens the row and turns into Done on the same spot.
+        edit = discord.edit_button
+        place = (edit.mapTo(discord, QPoint(0, 0)), edit.size())
+        assert (edit.text(), edit.accessibleDescription()) == ("Edit", "Collapsed")
+        assert edit.accessibleName() == "Edit Discord"
+        QTest.mouseClick(edit, Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert discord.is_expanded() and discord.name_edit.isVisible()
+        assert (edit.text(), edit.accessibleDescription()) == ("Done", "Expanded")
+        assert edit.accessibleName() == "Done editing Discord"
+        assert (edit.mapTo(discord, QPoint(0, 0)), edit.size()) == place, "Done moved"
+        discord.mode_combo.setCurrentIndex(0)
+        assert said(discord)[0] == "Ctrl + Shift + M · push-to-mute"
+        discord.name_edit.setText("Chat & talk")
+        app.processEvents()
+        assert discord.chk_enabled.shown_name() == "Chat & talk"
+        assert discord.chk_enabled.accessibleName() == "Mute Chat & talk while recording"
+        assert edit.accessibleName() == "Done editing Chat & talk"
+
+        # Tab: the line from left to right, then the details, then the next app.
+        def tab_stops(start, count) -> list:
+            stops, widget = [start], start.nextInFocusChain()
+            while len(stops) < count:
+                if widget.focusPolicy() & Qt.FocusPolicy.TabFocus and widget.isVisible():
+                    stops.append(widget)
+                widget = widget.nextInFocusChain()
+            return stops
+
+        line = [discord.chk_enabled, edit, discord.remove_button]
+        details = [
+            discord.name_edit, discord.mode_combo, discord.hotkey_edit, discord.change_button
+        ]
+        assert tab_stops(discord.chk_enabled, 8) == [*line, *details, rows[1].chk_enabled]
+
+        # Folding takes the focus along; Enter folds instead of reaching Save.
+        discord.hotkey_edit.setFocus()
+        discord.set_expanded(False)
+        assert window.focusWidget() is edit, repr(window.focusWidget())
+        assert tab_stops(discord.chk_enabled, 4) == [*line, rows[1].chk_enabled]
+        for expanded in (True, False):
+            QTest.keyClick(edit, Qt.Key.Key_Return)
+            assert discord.is_expanded() is expanded
+        assert window.isVisible() and window.result() == 0, "Enter reached Save"
+
+        # Neither a long name nor a long keybind widens the page.
+        discord.name_edit.setText("A very long name of an application " * 5)
+        discord.hotkey_edit.setText("not-a-keybind-at-all-" * 20)
+        for _ in range(4):  # one nested layout per turn
+            app.processEvents()
+        assert scroll.widget().minimumSizeHint().width() <= scroll.viewport().width()
+        assert discord.chk_enabled.shown_name().endswith("…")
+
+
+def _mute_apps_step_back_without_the_master_switch():
+    """A ticked app under a switched-off "Mute other apps" does nothing: the
+    help line and the app's own check box say so. Opening the window with odd
+    stored entries is no edit."""
+    from PySide6.QtGui import QColor
+
+    from listen_to_me import theme
+
+    odd = [
+        7,
+        {"name": "Zoom", "enabled": True, "mode": "toggle", "hotkey": "<alt>+a", "extra": 1},
+        {"name": "", "enabled": 1, "mode": "nonsense", "hotkey": "???"},
+        {},
+    ]
+    with _integrations_page(odd, muting=False) as (app, window, _scroll):
+        assert not window._is_dirty(), "opening the window counts as an edit"
+        stored = window._collect()["integrations"]["targets"]
+        assert stored == [
+            {"name": "Zoom", "enabled": True, "mode": "toggle", "hotkey": "<alt>+a"},
+            {"name": "App", "enabled": True, "mode": "hold", "hotkey": "???"},
+            {"name": "App", "enabled": False, "mode": "hold", "hotkey": ""},
+        ], stored
+        zoom = window._target_rows[0]
+        box, hint = zoom.chk_enabled, window._mute_hint
+
+        def filled() -> bool:
+            """Whether the tick sits on the accent fill, as an active one does."""
+            image = box.grab().toImage()
+            fill = QColor(theme.ACCENT_FILL).rgb()
+            return any(
+                image.pixel(x, y) == fill for x in range(20) for y in range(image.height())
+            )
+
+        assert "not muted" in hint.text() and "No effect" in box.accessibleDescription()
+        assert not filled(), "a tick without effect looks like an active one"
+        # Secondary, yet a control that works: tick and outline clear 3:1.
+        colors = theme.tokens()
+        image = box.grab().toImage()
+        drawn = {image.pixelColor(x, y).name() for x in range(20) for y in range(image.height())}
+        for token in ("muted", "control"):
+            assert QColor(colors[token]).name() in drawn, f"the ticked box has no {token} line"
+            assert _contrast(colors[token], colors["base"]) >= 3, token
+        assert box.isEnabled() and zoom.edit_button.isEnabled(), "the list is locked"
+        assert not window._target_rows[1].summary_label.text().startswith("???")
+        window.chk_mute_enabled.setChecked(True)
+        assert "not muted" not in hint.text() and "keybind" in hint.text()
+        assert box.accessibleDescription() == "Alt + A · toggle" and filled()
+        window.chk_mute_enabled.setChecked(False)
+        for row in window._target_rows:
+            row.chk_enabled.setChecked(False)
+        assert "not muted" not in hint.text(), "nothing is ticked"
+
+
+def _mute_app_problem_opens_its_row():
+    """Save opens the folded row of the app it refuses, scrolls to it and puts
+    the caret in the field; "Find a setting" still lists the page's options."""
+    from PySide6.QtCore import QPoint
+
+    from listen_to_me import settings_ui
+    from listen_to_me.settings_search import SEPARATOR
+
+    class _Box:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        seen: list = []
+
+        @classmethod
+        def critical(cls, *args, **_kwargs):
+            # What is on screen behind the box, not only after it.
+            cls.seen.append((args[-1], window._target_rows[-1].is_expanded()))
+
+    targets = [
+        {"name": f"App {number}", "enabled": False, "mode": "toggle", "hotkey": "<f8>"}
+        for number in range(25)
+    ] + [{"name": "Last", "enabled": True, "mode": "toggle", "hotkey": ""}]
+    real_box = settings_ui.QMessageBox
+    with _integrations_page(targets) as (app, window, scroll):
+        last = window._target_rows[-1]
+        assert last.visibleRegion().isEmpty(), "the list is too short for this check"
+
+        window.settings_search.refresh()
+        found = {
+            key.rsplit(SEPARATOR, 1)[0]: target
+            for key, (page, target) in window.settings_search._index.items()
+            if page == "Integrations"
+        }
+        assert found["Mute other apps while recording"] is window.chk_mute_enabled
+        assert found["Last"] is last.chk_enabled
+        for name in ("Name", "Mode", "Mute keybind"):
+            assert f"Apps to mute: {name}" in found, sorted(found)
+        assert "Apps to mute" in found
+
+        settings_ui.QMessageBox = _Box
+        try:
+            for keybind, part in (("", "not a valid"), ("nonsense", "nonsense")):
+                window._show_page("General")
+                last.set_expanded(False)
+                last.hotkey_edit.setText(keybind)
+                scroll.verticalScrollBar().setValue(0)
+                app.processEvents()
+                assert window._validate(window._collect()) is False
+                message, opened = _Box.seen[-1]
+                assert part in message and "“Last”" in message, message
+                assert opened and last.is_expanded(), "the refused row stayed folded"
+                assert window.focusWidget() is last.hotkey_edit
+                app.processEvents()
+                top = last.hotkey_edit.mapTo(scroll.viewport(), QPoint(0, 0)).y()
+                assert 0 <= top < scroll.viewport().height(), f"the field is at {top}"
+            assert not any(row.is_expanded() for row in window._target_rows[:-1])
+        finally:
+            settings_ui.QMessageBox = real_box
+
+
+def _tab_walks_the_settings_pages_in_reading_order():
+    """Tab goes through every settings page top to bottom and left to right,
+    and leaves each control on it: an (i) used to come before the check box it
+    stands behind, and a text box took Tab as a character."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QPlainTextEdit, QWidget
+
+    from listen_to_me.collapsible import Expandable
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.widgets import InfoButton
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            for section in window.findChildren(QWidget):
+                if isinstance(section, Expandable):
+                    section.set_expanded(True)
+            window.show()
+            for title, index in window._page_index.items():
+                # Not _show_page: that would probe devices and ask GitHub.
+                window.stack.setCurrentIndex(index)
+                app.processEvents()
+                page = window.stack.currentWidget()
+                for box in page.findChildren(QPlainTextEdit):
+                    assert box.isReadOnly() or box.tabChangesFocus(), (
+                        f"{title}: Tab is stuck in {box.accessibleName()!r}"
+                    )
+                seen, stop = [], window.nextInFocusChain()
+                while stop is not window:
+                    if page.isAncestorOf(stop) and stop.isVisible() and (
+                        stop.focusPolicy() & Qt.FocusPolicy.TabFocus
+                    ):
+                        seen.append(stop)
+                    stop = stop.nextInFocusChain()
+                assert seen, title
+                for info in (stop for stop in seen if isinstance(stop, InfoButton)):
+                    row = info.parentWidget()
+                    beside = [stop for stop in seen if stop.parentWidget() is row]
+                    xs = [stop.mapTo(row, QPoint(0, 0)).x() for stop in beside]
+                    assert xs == sorted(xs), (title, info.accessibleName(), xs)
+        finally:
+            _delete_now(app, window)
+
+
+def _add_app_opens_only_what_is_unfinished():
+    """"Add app" adds a complete preset folded and ticked, opens an incomplete
+    one on its first empty field, and never offers an app that is listed."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMenu, QPushButton
+
+    filler = [
+        {"name": f"App {number}", "enabled": False, "mode": "toggle", "hotkey": "<f8>"}
+        for number in range(25)
+    ]
+    with _integrations_page(filler) as (app, window, scroll):
+        menu = next(
+            menu for menu in window.stack.currentWidget().findChildren(QMenu)
+            if menu.actions()[-1].text() == "Other app…"
+        )
+
+        def entry(name):
+            menu.aboutToShow.emit()  # what opening the menu does first
+            return next(a for a in menu.actions() if a.text().startswith(name))
+
+        def add(name):
+            scroll.verticalScrollBar().setValue(0)
+            before = len(window._target_rows)
+            entry(name).trigger()
+            app.processEvents()
+            row = window._target_rows[-1]
+            assert len(window._target_rows) == before + 1
+            assert not row.visibleRegion().isEmpty(), f"{name}: added out of sight"
+            return row
+
+        assert entry("Discord").isEnabled() and "added" not in entry("Discord").text()
+        discord = add("Discord")
+        assert discord.values() == {
+            "name": "Discord", "enabled": True, "mode": "toggle", "hotkey": "<ctrl>+<shift>+m"
+        }
+        assert not discord.is_expanded(), "a complete preset asks for something"
+        assert not entry("Discord").isEnabled() and "added" in entry("Discord").text()
+        entry("Discord").trigger()
+        assert window._target_rows[-1] is discord, "added twice"
+
+        obs = add("OBS Studio")
+        assert obs.is_expanded() and window.focusWidget() is obs.hotkey_edit
+        for _ in range(2):  # any number of them
+            other = add("Other app…")
+            assert other.is_expanded() and window.focusWidget() is other.name_edit
+        # Enter leads through the fields and folds the finished app; the default
+        # button it would reach otherwise is Save, which closes the window.
+        saved = []
+        save = next(b for b in window.findChildren(QPushButton) if b.isDefault())
+        save.clicked.disconnect()
+        save.clicked.connect(lambda: saved.append(True))
+        for field, text, after in (
+            (other.name_edit, "Mumble", other.hotkey_edit),
+            (other.hotkey_edit, "ctrl+alt+u", other.edit_button),
+        ):
+            field.setText(text)
+            field.setFocus()
+            QTest.keyClick(field, Qt.Key.Key_Return)
+            assert not saved and window.focusWidget() is after, field.accessibleName()
+        assert not other.is_expanded() and other.hotkey_edit.combo() == "<ctrl>+<alt>+u"
+        # By name, whatever its case; free again once no row has it.
+        other.name_edit.setText(" zoom ")
+        assert not entry("Zoom").isEnabled()
+        other.name_edit.setText("Mine")
+        assert entry("Zoom").isEnabled()
+        # The key as the field will show it, not as config.json stores it.
+        assert entry("Zoom").text() == "Zoom (Alt + A)", entry("Zoom").text()
+
+        # Rows added later sit in the Tab order where they are on screen: after
+        # the last stored one, before "Add app" — not behind the footer.
+        def next_stop(widget):
+            while True:
+                widget = widget.nextInFocusChain()
+                if widget.focusPolicy() & Qt.FocusPolicy.TabFocus and widget.isVisible():
+                    return widget
+
+        assert next_stop(window._target_rows[24].remove_button) is discord.chk_enabled
+        assert next_stop(other.change_button) is menu.parentWidget()
+
+
+def _removing_an_app_keeps_the_keyboard_focus():
+    """Remove… on the Integrations page hands the focus to the app that takes
+    the row's place, the last one, or "Add app": deleted along with the row it
+    was nowhere, and Tab started at the top of the window again."""
+    from PySide6.QtCore import QEvent, Qt
+
+    from listen_to_me import settings_ui
+
+    class _Box:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+
+        @classmethod
+        def question(cls, *_args, **_kwargs):
+            return cls.StandardButton.Yes
+
+    real_box = settings_ui.QMessageBox
+    with _integrations_page() as (app, window, _scroll):
+        settings_ui.QMessageBox = _Box
+        try:
+            rows = list(window._target_rows)
+            for gone, heir in (
+                (rows[1], rows[2].chk_enabled), (rows[4], rows[3].chk_enabled),
+                (rows[0], rows[2].chk_enabled), (rows[3], rows[2].chk_enabled),
+                (rows[2], window._add_app_button),
+            ):
+                gone.remove_button.setFocus(Qt.FocusReason.TabFocusReason)
+                gone.remove_button.click()
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                assert window.focusWidget() is heir, window.focusWidget()
+        finally:
+            settings_ui.QMessageBox = real_box
 
 
 def _single_instance_guard():
@@ -11025,6 +11535,187 @@ def _key_mapping():
     assert key_token(Qt.Key.Key_5) == "5"
     assert key_token(Qt.Key.Key_Comma) == ","
     assert allowed_standalone("<f9>") and not allowed_standalone("a")
+
+
+def _typed_hotkeys_are_understood():
+    """A combination reads "Ctrl + Alt + Space" and is understood when typed
+    that way (#541): `parse_keys` undoes `pretty_keys` for everything the key
+    picker can produce, takes other common spellings, leaves the stored one
+    alone and never makes a key out of a word it does not know."""
+    from itertools import combinations
+
+    from PySide6.QtCore import Qt
+
+    from listen_to_me.keymap import MOD_ORDER, key_token, parse_keys, pretty_keys, readable_keys
+
+    tokens = {key_token(int(key)) for key in Qt.Key}
+    # What a keyboard layout has beyond the tables: "ß" and "µ" have no capital.
+    tokens |= {key_token(int(Qt.Key.Key_unknown), chr(code)) for code in range(0x21, 0x2100)}
+    tokens.discard(None)
+    assert {"ß", "µ", "+", "<", "<f20>", "<caps_lock>"} <= tokens, len(tokens)
+    for token in tokens:
+        for count in range(3):
+            for modifiers in combinations(MOD_ORDER, count):
+                combo = "+".join([*modifiers, token])
+                read = " + ".join(pretty_keys(combo))
+                assert parse_keys(read) == combo, (combo, read, parse_keys(read))
+                assert parse_keys(combo) == combo, (combo, parse_keys(combo))
+
+    for typed, stored in {
+        "ctrl+alt+space": "<ctrl>+<alt>+<space>",
+        "CTRL+ALT+SPACE": "<ctrl>+<alt>+<space>",
+        "  Ctrl +Shift+ M ": "<ctrl>+<shift>+m",
+        "Win + Alt + K": "<cmd>+<alt>+k",
+        "Control + Windows + Escape": "<ctrl>+<cmd>+<esc>",
+        "Ctrl + Page Up": "<ctrl>+<page_up>",
+        "Ctrl + Delete": "<ctrl>+<delete>",
+        "Alt + Print": "<alt>+<print_screen>",
+        "AltGr + Insert": "<alt_gr>+<insert>",
+        "Ctrl++": "<ctrl>++",
+        "Ctrl + Plus": "<ctrl>++",
+        "<ctrl>+alt+x": "<ctrl>+<alt>+x",
+        "<ctrl_l>+<shift_r>+<65>": "<ctrl_l>+<shift_r>+<65>",
+        "": "",
+        # Refused by the parser: an open end, an unknown word, a number (in
+        # brackets it would be a key code).
+        "Ctrl +": "<ctrl>+",
+        "Ctrl + Foo": "<ctrl>+<foo>",
+        "Ctrl + 65": "<ctrl>+65",
+        "not-a-combo": "not-a-combo",
+    }.items():
+        assert parse_keys(typed) == stored, (typed, parse_keys(typed))
+
+    for stored, shown in {
+        "<ctrl_l>+<space>": "Ctrl + Space",
+        "<ctrl>+<65>": "Ctrl + Key 65",
+        "<ctrl> + <alt>+m": "<ctrl> + <alt>+m",  # no combination: shown as it is
+        "nonsense": "nonsense",
+    }.items():
+        assert readable_keys(stored) == shown, (stored, readable_keys(stored))
+    assert parse_keys("Ctrl + Key 65") == "<ctrl>+<65>"
+
+
+def _hotkey_fields_read_as_key_names():
+    """All four hotkey fields show key names, take them when typed and store
+    the pynput spelling (#541). An untouched field stores what was there, byte
+    for byte, and opening the window alone is no unsaved change, whatever a
+    hand-edited config.json holds."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+
+    from listen_to_me import settings_ui
+    from listen_to_me.onboarding import OnboardingWizard
+
+    app = _ensure_qapp()
+
+    def finish(field):
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QApplication.sendEvent(
+                field, QKeyEvent(kind, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "\r")
+            )
+
+    def type_in(field, text):
+        field.selectAll()
+        field.insert(text)
+
+    class _Box:
+        StandardButton = settings_ui.QMessageBox.StandardButton
+        shown: list = []
+
+        @classmethod
+        def critical(cls, *args):
+            cls.shown.append(args[-1])
+
+    def windows(tmp, mic, system, mute):
+        stub = _StubApp(Path(tmp))
+        stub.cfg["hotkey"], stub.cfg["system_audio"]["hotkey"] = mic, system
+        stub.cfg["integrations"]["targets"] = [
+            {"name": "OBS", "enabled": True, "mode": "toggle", "hotkey": mute}
+        ]
+        window = settings_ui.SettingsWindow(stub)
+        wizard = OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        wizard.engine_page._probe_thread.join(5)
+        fields = (
+            window.hotkey_edit,
+            window.sys_hotkey_edit,
+            window._target_rows[0].hotkey_edit,
+            wizard.hotkey_edit,
+        )
+
+        def stored():
+            values = window._collect()
+            wizard._apply()
+            return (
+                values["hotkey"],
+                values["system_audio"]["hotkey"],
+                values["integrations"]["targets"][0]["hotkey"],
+                stub.cfg["hotkey"],
+            )
+
+        return window, wizard, fields, stored
+
+    real_box, settings_ui.QMessageBox = settings_ui.QMessageBox, _Box
+    try:
+        with tempfile.TemporaryDirectory() as tmp, _fake_pynput():
+            # Untouched, and typed.
+            given = ("<ctrl_l>+<space>", "<alt_r>+<shift>+<f8>", "<shift_r>+<ctrl>+m")
+            window, wizard, fields, stored = windows(tmp, *given)
+            try:
+                shown = ["Ctrl + Space", "Alt + Shift + F8", "Shift + Ctrl + M", "Ctrl + Space"]
+                assert [field.text() for field in fields] == shown, [f.text() for f in fields]
+                for field in fields:
+                    finish(field)  # Enter in a field nobody changed
+                assert stored() == (*given, given[0]), stored()
+                assert not window._is_dirty()
+                for number, field in enumerate(fields):
+                    seen: list = []
+                    field.textChanged.connect(lambda _text, seen=seen, f=field: seen.append(f.combo()))
+                    typed = f"ctrl+ALT + {number}"
+                    type_in(field, typed)
+                    assert field.text() == typed and seen, (typed, field.text())
+                    finish(field)
+                    assert field.text() == f"Ctrl + Alt + {number}", field.text()
+                    assert set(seen) == {"<ctrl>+<alt>+" + str(number)}, seen
+                    assert stored()[number] == f"<ctrl>+<alt>+{number}", stored()
+                assert window._is_dirty()
+                # A spelling nobody has to read, but callers use.
+                fields[0].setText("<ctrl>+<f9>")
+                assert fields[0].combo() == "<ctrl>+<f9>"
+                # Not finished: stays as typed, is refused and quoted that way.
+                type_in(fields[0], "ctrl + foo")
+                finish(fields[0])
+                assert fields[0].text() == "ctrl + foo"
+                assert "“ctrl + foo”" in window._hotkey_error.text(), window._hotkey_error.text()
+                assert window._validate(window._collect()) is False
+                message = _Box.shown.pop()
+                assert "ctrl + foo" in message and "Ctrl + Alt + Space" in message, message
+                assert "<" not in message and "pynput" not in message, message
+                for field in fields:
+                    said = field.toolTip() + field.placeholderText()
+                    assert "<" not in said and "pynput" not in said, said
+            finally:
+                _delete_now(app, wizard)
+                _delete_now(app, window)
+
+        with tempfile.TemporaryDirectory() as tmp, _fake_pynput():
+            # Values the listener cannot use: shown, named, kept until changed.
+            given = ("<ctrl> + <alt>+m", "nonsense", "Ctrl+Alt+M")
+            window, wizard, fields, stored = windows(tmp, *given)
+            try:
+                assert [field.text() for field in fields] == [*given, given[0]]
+                assert stored() == (*given, given[0]) and not window._is_dirty(), stored()
+                assert "“nonsense”" in window._sys_hotkey_error.text()
+                # The same characters typed again are what a person means.
+                type_in(fields[2], "Ctrl+Alt+M")
+                finish(fields[2])
+                assert stored()[2] == "<ctrl>+<alt>+m", stored()
+                assert fields[2].text() == "Ctrl + Alt + M"
+            finally:
+                _delete_now(app, wizard)
+                _delete_now(app, window)
+    finally:
+        settings_ui.QMessageBox = real_box
 
 
 def _autostart_refresh():
@@ -13790,7 +14481,8 @@ def _mute_keybind_spares_the_own_hotkeys():
             settings_ui.own_hotkey_fired = functools.partial(real_fired, platform="linux")
             assert window._validate(window._collect()) is False
             message = _FakeCriticalBox.shown.pop()
-            assert "“Slack”" in message and slack in message and space in message, message
+            assert "“Slack” (Ctrl + Shift + Space)" in message, message
+            assert "hotkey (Ctrl + Space)" in message, message
             assert window.focusWidget() is window._target_rows[0].hotkey_edit
             window._target_rows[0].chk_enabled.setChecked(False)  # off: nobody's business
             assert window._validate(window._collect()) is True, _FakeCriticalBox.shown
@@ -15815,6 +16507,7 @@ def _theme_focus_visible():
         QLineEdit,
         QListWidget,
         QRadioButton,
+        QSlider,
         QVBoxLayout,
         QWidget,
     )
@@ -15855,6 +16548,7 @@ def _theme_focus_visible():
     _focus_changes(QCheckBox("Beep on start/stop"), "QCheckBox")
     _focus_changes(QRadioButton("Toggle"), "QRadioButton")
     _focus_changes(QLineEdit("text"), "QLineEdit")
+    _focus_changes(QSlider(Qt.Orientation.Horizontal), "QSlider")
     # The settings sidebar sets `outline: 0`, which drops the native focus
     # rect, and styles its selected row the same with or without focus — so
     # Tab into it changed not a pixel until the focused row got a ring.
@@ -15932,11 +16626,12 @@ def _theme_disabled_visible():
     # focus ring switches them to stylesheet rendering, where the palette's
     # Disabled group stops applying. General greys out "restore the previous
     # clipboard" while clipboard_copy = "always" overrules it — an option that
-    # no longer applies has to look that way. Only the label can dim (a check
-    # box paints no surface), so this one checks the render alone.
-    from PySide6.QtWidgets import QCheckBox
+    # no longer applies has to look that way. Neither it nor the slider paints
+    # a surface where `_surface` samples, so these check the render alone.
+    from PySide6.QtWidgets import QCheckBox, QSlider
 
     _disabled_changes(QCheckBox("Restore previous clipboard content"), "QCheckBox", surface=False)
+    _disabled_changes(QSlider(Qt.Orientation.Horizontal), "QSlider", surface=False)
 
     # The renders above only exercise whatever scheme the test host runs in (CI
     # is light), so a dark-palette edit could bring the bug back for half the
@@ -15951,6 +16646,278 @@ def _theme_disabled_visible():
         for live in ("text", "danger"):
             ratio = _contrast(palette["disabled"], palette[live])
             assert ratio >= 1.5, f"{name} disabled label vs {live}: {ratio:.2f}:1"
+
+
+def _themed_qapp():
+    """The QApplication with the theme on it, applied only when no check before
+    did: each call restyles every widget there is."""
+    app = _ensure_qapp()
+    if not app.styleSheet():
+        from listen_to_me.theme import apply_theme
+
+        apply_theme(app)
+    return app
+
+
+def _scheme_sheets():
+    """(name, palette, style sheet) per colour scheme, to set on the widget
+    under test — not on the application, for the reason above."""
+    from listen_to_me import theme
+
+    return [
+        (name, palette, theme._qss(palette))
+        for name, palette in (("light", theme._LIGHT), ("dark", theme._DARK))
+    ]
+
+
+def _check_marks_are_painted():
+    """Check boxes and radio buttons show their outline, fill and mark in both
+    schemes — read off the render, because a style rule that names a missing
+    image still parses. Without SVG support, or with an asset that cannot be
+    written, Qt's own indicator has to come back whole: a styled box whose tick
+    is missing would show a ticked option as unticked."""
+    import re
+
+    from PySide6.QtWidgets import QCheckBox, QRadioButton, QWidget
+
+    from listen_to_me import theme
+
+    app = _themed_qapp()
+    assert theme._svg_supported(), "Qt's SVG plugin is missing — nothing to render"
+
+    def _image(kind, *, checked: bool, enabled: bool = True, sheet: str):
+        host = QWidget()
+        host.setStyleSheet(sheet)
+        # Parented, no text: only the indicator is painted, on a known spot.
+        box = kind(host)
+        box.setChecked(checked)
+        box.setEnabled(enabled)
+        box.resize(box.sizeHint())
+        app.processEvents()
+        image = box.grab().toImage()
+        _delete_now(app, host)
+        return image
+
+    def _colors(image) -> set[str]:
+        return {
+            image.pixelColor(x, y).name()
+            for x in range(image.width())
+            for y in range(image.height())
+        }
+
+    for name, palette, sheet in _scheme_sheets():
+        for kind in (QCheckBox, QRadioButton):
+            what = f"{name} {kind.__name__}"
+            empty = _image(kind, checked=False, sheet=sheet)
+            ticked = _image(kind, checked=True, sheet=sheet)
+            # Qt offers no indicator rect once the sheet draws it: 18 px wide,
+            # centred in the row, behind the control's 1 px transparent border.
+            middle, x = empty.height() // 2, 1
+            # Measured, not compared with the token: a round outline is
+            # antialiased and comes out a little weaker than its colour.
+            for edge in (x, x + 17):
+                ratio = _contrast(empty.pixelColor(edge, middle).name(), palette["base"])
+                assert ratio >= 3.0, f"{what}: outline at {edge} px is {ratio:.2f}:1"
+            assert empty.pixelColor(x + 9, middle).name() == palette["base"], f"{what}: no field"
+            colors = _colors(ticked)
+            assert theme.ACCENT_FILL in colors, f"{what}: ticked, but no accent fill"
+            assert palette["on_accent"] in colors, f"{what}: ticked, but no mark"
+            assert palette["control"] not in colors, f"{what}: ticked, but outlined as empty"
+            dead = _image(kind, checked=True, enabled=False, sheet=sheet)
+            assert theme.ACCENT_FILL not in _colors(dead), f"{what}: disabled, but looks live"
+            assert palette["disabled"] in _colors(dead), f"{what}: disabled without an outline"
+            assert dead != _image(kind, checked=False, enabled=False, sheet=sheet), (
+                f"{what}: a disabled tick cannot be told from no tick"
+            )
+
+    # Read off the sheet, unlike the rest: Qt draws its own indicator, tick
+    # included, for as long as no rule gives it a background, border or image,
+    # and rendering that needs the application's own sheet out of the way.
+    for attribute, stub in (
+        ("_svg_supported", lambda: False),
+        ("_mark_asset", lambda shape, _color: None if shape == "check" else "/x.svg"),
+    ):
+        real = getattr(theme, attribute)
+        setattr(theme, attribute, stub)
+        try:
+            for name, _palette, sheet in _scheme_sheets():
+                assert "image:" not in sheet, f"{name} without {attribute}: points at an asset"
+                for rule in re.findall(r"::indicator[^{]*\{([^}]*)\}", sheet):
+                    assert not re.search("background|border", rule), (
+                        f"{name} without {attribute}: a styled box with no tick: {rule}"
+                    )
+        finally:
+            setattr(theme, attribute, real)
+
+
+def _menu_entries_show_their_state():
+    """A disabled menu entry is painted in the muted colour, not like a live one
+    (`QWidget { color }` overrules the palette's Disabled group), and a ticked
+    one carries the theme's mark — the round one in an exclusive group."""
+    from PySide6.QtGui import QActionGroup, QColor
+    from PySide6.QtWidgets import QMenu
+
+    from listen_to_me import theme
+
+    app = _themed_qapp()
+
+    def _image(
+        sheet: str, *, enabled: bool = True, checked: bool | None = None, exclusive: bool = False
+    ):
+        menu = QMenu()
+        menu.setStyleSheet(sheet)
+        action = menu.addAction("Hill")
+        action.setEnabled(enabled)
+        if checked is not None:
+            action.setCheckable(True)
+            group = QActionGroup(menu)
+            group.setExclusive(exclusive)
+            group.addAction(action)
+            action.setChecked(checked)
+        menu.resize(menu.sizeHint())
+        image = menu.grab().toImage()
+        _delete_now(app, menu)
+        return image
+
+    def _distance(a, b) -> int:
+        return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
+
+    def _count(image, color: str) -> int:
+        return sum(
+            image.pixelColor(x, y).name() == color
+            for x in range(image.width())
+            for y in range(image.height())
+        )
+
+    for name, palette, sheet in _scheme_sheets():
+        base, text, muted = (QColor(palette[key]) for key in ("base", "text", "muted"))
+
+        def _ink(image, width: int | None = None, base=base):
+            """The pixel furthest from the background, inside the menu's border:
+            the label's colour, or the mark's in the first `width` px."""
+            pixels = (
+                image.pixelColor(x, y)
+                for x in range(3, width or image.width() - 3)
+                for y in range(3, image.height() - 3)
+            )
+            return max(pixels, key=lambda color: _distance(color, base))
+
+        live, dead = _ink(_image(sheet)), _ink(_image(sheet, enabled=False))
+        assert _distance(live, text) < _distance(live, muted), f"{name}: {live.name()}"
+        assert _distance(dead, muted) < _distance(dead, text), f"{name}: {dead.name()}"
+
+        marks = []
+        for exclusive in (False, True):
+            ticked = _image(sheet, checked=True, exclusive=exclusive)
+            empty = _image(sheet, checked=False, exclusive=exclusive)
+            assert _count(ticked, theme.ACCENT_FILL), f"{name}: a ticked entry has no mark"
+            # The box sits 8 px in and is 18 wide; the label starts behind it.
+            ratio = _contrast(_ink(empty, 1 + 8 + 18).name(), palette["base"])
+            assert ratio >= 3.0, f"{name}: the box of an unticked entry is {ratio:.2f}:1"
+            assert not _count(empty, theme.ACCENT_FILL), f"{name}: unticked, but filled"
+            marks.append(ticked)
+        assert marks[0] != marks[1], f"{name}: exclusive entries look like check boxes"
+
+
+def _menu_button_shows_the_combo_chevron():
+    """A button that opens a menu carries the chevron of a combo box, clear of
+    its label, dimmed with the button; without the generated marks Qt's own
+    arrow stays."""
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QComboBox, QMenu, QPushButton
+
+    from listen_to_me import theme
+
+    app = _themed_qapp()
+
+    def _ink_columns(widget, color: str) -> list[int]:
+        """The columns inside the border that hold something close to `color`."""
+        widget.resize(widget.sizeHint())
+        image = widget.grab().toImage()
+        want = QColor(color)
+
+        def close(pixel) -> bool:
+            return max(
+                abs(pixel.red() - want.red()), abs(pixel.green() - want.green()),
+                abs(pixel.blue() - want.blue()),
+            ) < 60
+
+        return [
+            x for x in range(4, image.width() - 4)
+            if any(close(image.pixelColor(x, y)) for y in range(4, image.height() - 4))
+        ]
+
+    if theme._svg_supported():
+        for name, palette, sheet in _scheme_sheets():
+            combo, button = QComboBox(), QPushButton("Add app")
+            button.setMenu(QMenu(button))
+            try:
+                for widget in (combo, button):
+                    widget.setStyleSheet(sheet)
+                chevron = _ink_columns(combo, palette["text"])  # an empty combo has no text
+                columns = _ink_columns(button, palette["text"])
+                assert chevron, f"{name}: no chevron on the combo box"
+                gaps = [b - a for a, b in zip(columns, columns[1:])]
+                split = gaps.index(max(gaps)) + 1  # the label ends before the widest gap
+                mark = columns[split:]
+                assert mark[-1] - mark[0] == chevron[-1] - chevron[0], (
+                    f"{name}: the menu arrow is {len(mark)} px wide, a combo's {len(chevron)}"
+                )
+                assert gaps[split - 1] > 6, f"{name}: the arrow touches the label"
+                button.setEnabled(False)
+                assert not _ink_columns(button, palette["text"]), f"{name}: disabled, looks live"
+            finally:
+                _delete_now(app, combo, button)
+    assert "menu-indicator" not in theme._arrow_qss(theme._LIGHT, None)
+
+
+def _card_title_stands_above_its_card():
+    """A group box title is a heading over the card: level with its left edge,
+    clear of its top border, and nearer to it than to whatever comes before."""
+    from PySide6.QtWidgets import QFrame, QGroupBox, QLabel, QStyle, QStyleOptionGroupBox
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+    from listen_to_me import theme
+
+    app = _themed_qapp()
+    border = theme.tokens()["border"]
+
+    host = QWidget()
+    outer = QVBoxLayout(host)
+    titled, row = QGroupBox("Recording"), QFrame()
+    row.setProperty("card", "row")
+    for box in (titled, row):
+        QVBoxLayout(box).addWidget(QLabel("Content"))
+        outer.addWidget(box)
+    host.resize(400, 300)
+    host.show()
+    app.processEvents()
+    try:
+        def _top_border(box) -> int:
+            image = box.grab().toImage()
+            x = image.width() // 2
+            for y in range(image.height()):
+                if image.pixelColor(x, y).name() == border:
+                    return y
+            raise AssertionError("no border found")
+
+        option = QStyleOptionGroupBox()
+        titled.initStyleOption(option)
+        title = titled.style().subControlRect(
+            QStyle.ComplexControl.CC_GroupBox, option,
+            QStyle.SubControl.SC_GroupBoxLabel, titled,
+        )
+        card = _top_border(titled)
+        below = card - title.bottom() - 1
+        assert below >= 4, f"the title is {below} px above its card"
+        assert abs(title.left()) <= 3, f"the title starts {title.left()} px off the card's edge"
+        # The page layout puts 12 px between two cards on top of this.
+        assert title.top() + 12 > 1.5 * below, (title.top(), below)
+        label = titled.findChild(QLabel)
+        assert not label.font().bold() and label.font().weight() < 600, "the content is bold too"
+        assert _top_border(row) == 0, "a row card has no border at its edge"
+    finally:
+        _delete_now(app, host)
 
 
 def _voice_mic_widget():
@@ -16123,6 +17090,12 @@ def _download_progress_logic():
     assert int8("encoder-model.int8.onnx") and not int8("encoder-model.onnx")
     assert fp32("encoder-model.onnx") and fp32("encoder-model.onnx.data")
     assert not fp32("decoder_joint-model.int8.onnx")
+
+
+def _shown(action) -> str:
+    """What a menu entry reads on screen: its access key's "&" taken out, a
+    doubled one shown as the single one it stands for."""
+    return re.sub(r"&(.)", r"\1", action.text())
 
 
 class _StubApp:
@@ -17232,6 +18205,60 @@ def _the_poll_ticks_the_cursor_preview():
             app.overlay.destroy()
 
 
+def _overlay_page_is_two_cards():
+    """Settings → Overlay: one card for the icon, one for the bubble, the fields
+    of a card in one column, and dropdowns no wider than what they offer.
+
+    Resetting the position sits with the icon it moves and says that it acts
+    at once — it is the one thing on the page that does not wait for Save."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QGroupBox, QLabel
+
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+    from listen_to_me.widgets import InfoButton
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            window.show()
+            window._show_page("Overlay")
+            app.processEvents()
+            page = window.stack.currentWidget()
+            icon, bubble = page.findChildren(QGroupBox)
+            assert (icon.title(), bubble.title()) == ("Floating icon", "Transcript bubble")
+            size, reset = window.icon_size_combo, window.overlay_reset_button
+            seconds, place = window.preview_seconds_spin, window.preview_anchor_combo
+            for card, widgets in (
+                (icon, (window.chk_o_enabled, window.chk_o_on_top, window.chk_o_fade, size, reset)),
+                (bubble, (window.chk_o_preview, seconds, window.chk_o_live, place)),
+            ):
+                for widget in widgets:
+                    assert card.isAncestorOf(widget), (card.title(), widget)
+
+            def left(widget) -> int:
+                return widget.mapTo(page, QPoint(0, 0)).x()
+
+            assert left(seconds) == left(place), (left(seconds), left(place))
+            for combo in (size, place):
+                assert combo.width() < icon.width() // 3, (combo.currentText(), combo.width())
+            level = [w.mapTo(page, w.rect().center()).y() for w in (size, reset)]
+            assert abs(level[0] - level[1]) <= 1, level
+            assert left(reset) > icon.width() // 2, "not at the right of its row"
+            assert seconds.text() == "6 s", seconds.text()
+
+            hints = [w.text() for w in page.findChildren(QLabel) if w.property("role") == "hint"]
+            assert not hints, hints
+            tips = {b.accessibleName(): b.toolTip() for b in page.findChildren(InfoButton)}
+            assert "right-click" in tips["About the floating icon"], tips
+            for tip in (tips["About resetting icon position"], reset.toolTip()):
+                assert "immediately" in tip and "no Save" in tip, tip
+        finally:
+            _delete_now(app, window)
+
+
 def _the_take_starts_the_preview_its_anchor_needs():
     """Something has to *fill* the live-preview bubble — and which anchor is
     set decides whether anything does.
@@ -17879,26 +18906,26 @@ def _overlay_menu_follows_the_state():
         stub = _StubApp(Path(tmp))
         overlay = Overlay(stub)
         try:
-            assert overlay._act_toggle.text() == "Start recording"
+            assert _shown(overlay._act_toggle) == "Start recording"
             assert not overlay._act_cancel.isVisible()
 
             # App sets its own state before it feeds the overlay — the stub
             # follows the same order.
             stub.state = "recording"
             overlay.set_state("recording")
-            assert overlay._act_toggle.text() == "Stop recording (insert text)"
+            assert _shown(overlay._act_toggle) == "Stop recording (insert text)"
             assert overlay._act_cancel.isVisible()
 
-            assert overlay._act_cancel.text() == "Cancel recording"
+            assert _shown(overlay._act_cancel) == "Cancel recording"
 
             # While the take is transcribed the same entry holds its text back
             # from the cursor instead — the decode cannot be cancelled, the
             # insertion can (App._withhold_transcript).
             stub.state = "processing"
             overlay.set_state("processing")
-            assert overlay._act_toggle.text() == "Start recording"
+            assert _shown(overlay._act_toggle) == "Start recording"
             assert overlay._act_cancel.isVisible()
-            assert overlay._act_cancel.text() == "Don't insert this transcript"
+            assert _shown(overlay._act_cancel) == "Don't insert this transcript"
             assert "History" in overlay._act_cancel.toolTip()
 
             stub.state = "idle"
@@ -17911,7 +18938,7 @@ def _overlay_menu_follows_the_state():
             stub.state = "recording"
             overlay.show_menu(QPoint(0, 0))
             overlay._menu.hide()
-            assert overlay._act_toggle.text() == "Stop recording (insert text)"
+            assert _shown(overlay._act_toggle) == "Stop recording (insert text)"
             assert overlay._act_cancel.isVisible()
 
             # Both entries still post the events they always did.
@@ -17972,7 +18999,7 @@ def _overlay_menu_follows_the_state():
             overlay.show_menu(QPoint(0, 0))
             overlay._menu.hide()
             assert entry.isVisible()
-            assert entry.text() == "Copy last transcript without the assistant"
+            assert _shown(entry) == "Copy last transcript without the assistant"
             assert "before the assistant rewrote it" in entry.toolTip()
             stub.posts.clear()
             entry.trigger()
@@ -18022,6 +19049,160 @@ def _overlay_menu_follows_the_state():
             assert not overlay._act_pause.isChecked()
         finally:
             overlay.destroy()
+
+
+def _menus_give_every_entry_its_own_key():
+    """Every entry of the tray menu and the floating icon's menu has one access
+    key, in every state that swaps labels or brings an entry up (#541).
+
+    A key two entries of one menu share only moves the highlight between them,
+    and a relabelled entry that lost its "&" has none — both are invisible with
+    the mouse. Hidden entries count as well, they can appear. The twins answer
+    to the same letter, and text from outside never becomes a key."""
+    _ensure_qapp()
+    import types
+
+    from PySide6.QtCore import QPoint
+
+    from listen_to_me import tray as tray_module
+    from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
+    from listen_to_me.menu_keys import MENU_KEYS, menu_text
+    from listen_to_me.overlay import Overlay
+
+    def keys(menu) -> dict[str, str]:
+        """Letter → label of every entry of `menu`, hidden ones included."""
+        found: dict[str, str] = {}
+        for action in menu.actions():
+            if action.isSeparator() or action is tray._act_state:
+                continue
+            letters = re.findall(r"&(.)", action.text().replace("&&", ""))
+            assert len(letters) == 1, f"{action.text()!r} has {len(letters)} access keys"
+            letter = letters[0].upper()
+            assert letter not in found, (letter, found[letter], action.text())
+            found[letter] = _shown(action)
+        return found
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.recording_source = SOURCE_MIC
+        stub.available_update = None
+        tray = tray_module.Tray(stub)
+        tray.start()
+        overlay = Overlay(stub)
+
+        def opened() -> tuple[dict, dict, dict]:
+            """Both menus as they open now; what they share must share its key."""
+            tray._menu.aboutToShow.emit()
+            overlay._sync_menu_state()
+            first, more, icon = keys(tray._menu), keys(tray._more_menu), keys(overlay._menu)
+            at = {label: letter for menu in (first, more) for letter, label in menu.items()}
+            for letter, label in icon.items():
+                if label == "Hide floating icon":
+                    label = "Show floating icon"
+                assert at.get(label) == letter, (label, letter, at.get(label))
+            return first, more, icon
+
+        try:
+            first, more, icon = opened()
+            assert first["S"] == icon["S"] == "Start recording"
+            assert first["Q"] == icon["Q"] == "Quit"
+            assert list(more.values()) == [
+                "Reset floating icon position", "Unload model", "Open config folder",
+                "Open log file", "Project page",
+            ], more
+            # Out of the way, yet still above Quit and its separator.
+            assert [_shown(a) for a in tray._menu.actions()][-3:] == ["More", "", "Quit"]
+            assert tray._more_menu.toolTipsVisible()
+
+            for state, source in (
+                ("recording", SOURCE_MIC),
+                ("recording", SOURCE_SYSTEM),
+                ("processing", SOURCE_MIC),
+                ("idle", SOURCE_MIC),
+            ):
+                stub.state, stub.recording_source = state, source
+                for surface in (tray, overlay):
+                    surface.set_state(state)
+                first, _more, icon = opened()
+                assert ("N" in first) and ("N" in icon), "the cancel entry has no key"
+                if source == SOURCE_SYSTEM:
+                    label = "Stop recording system audio (insert text)"
+                    assert first["A"] == icon["A"] == label
+                elif state == "recording":
+                    assert first["S"] == icon["S"] == "Stop recording (insert text)"
+                # App refuses to start or pause anything during a take: greyed
+                # out where it is, never a click that only earns the refusal.
+                idle = state == "idle"
+                for surface in (tray, overlay):
+                    ran = {SOURCE_MIC: surface._act_toggle, SOURCE_SYSTEM: surface._act_system}
+                    for entry_source, entry in ran.items():
+                        stops = state == "recording" and entry_source == source
+                        assert entry.isEnabled() == (idle or stops), (state, source, entry.text())
+                    assert surface._act_pause.isEnabled() == idle
+                    assert surface._act_cancel.isVisible() != idle
+
+            stub.hotkey_paused = True
+            opened()
+            stub.cfg["overlay"]["enabled"] = False
+            opened()
+            assert not tray._act_reset.isEnabled()
+            stub.history.add("Dear team, hello")
+            stub.assistant_original = ("Dear team, hello", "hello")
+            first, _more, icon = opened()
+            assert tray._act_original.isVisible() and overlay._act_original.isVisible()
+            assert first["W"] == icon["W"] == tray_module._ORIGINAL_LABEL
+
+            # From outside: a version tag, a language, a device, a hotkey.
+            stub.available_update = types.SimpleNamespace(tag="v1&2")
+            tray.set_available_update("v1&2")
+            stub.cfg["language"] = "x&y"
+            real_name = tray_module.microphone_in_use
+            tray_module.microphone_in_use = lambda _cfg: "Line In & Mic"
+            try:
+                first, _more, icon = opened()
+            finally:
+                tray_module.microphone_in_use = real_name
+            assert first["U"] == icon["U"] == "Update available (v1&2)…"
+            assert first["D"] == "Dictation language: x&y"
+            assert first["M"] == "Microphone: Line In & Mic"
+            tray._show_status("Idle — press Ctrl+& to record")
+            assert tray._act_state.text() == "Idle — press Ctrl+&& to record"
+            assert menu_text("log", "A & B: open log") == "A && B: open &log"
+            stub.available_update = None
+            tray.set_available_update(None)
+            assert opened()[0]["U"] == "Check for updates…"
+            assert all(len(key) == 1 for key in MENU_KEYS.values())
+
+            # Nothing to copy: greyed out in place, the reason in the tooltip,
+            # and back as soon as there is something — read when the menu opens.
+            for enabled, reason in ((True, "No transcript"), (False, "history is off")):
+                stub.cfg["history_enabled"] = enabled
+                stub.history.clear()
+                opened()
+                for surface in (tray, overlay):
+                    copy = surface._act_copy
+                    assert copy.isVisible() and not copy.isEnabled()
+                    assert reason in copy.toolTip(), copy.toolTip()
+            stub.history.add("Something to copy")
+            opened()
+            for surface in (tray, overlay):
+                assert surface._act_copy.isEnabled()
+                assert "clipboard" in surface._act_copy.toolTip()
+            # Also in a menu that is open when the transcript arrives.
+            for surface in (tray, overlay):
+                stub.history.clear()
+                stub.state = "processing"
+                opened()
+                surface._menu.popup(QPoint(0, 0))
+                assert not surface._act_copy.isEnabled() and not surface._act_toggle.isEnabled()
+                stub.history.add("Something to copy")
+                stub.state = "idle"
+                surface.set_state("idle")
+                assert surface._act_copy.isEnabled() and surface._act_toggle.isEnabled()
+                surface._menu.hide()
+        finally:
+            overlay.destroy()
+            tray.stop()
 
 
 def _tray_counts_the_recording_time():
@@ -18233,6 +19414,7 @@ def _settings_can_be_found_by_name():
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QPushButton
 
+    from listen_to_me.collapsible import Collapsible
     from listen_to_me.settings_search import SEPARATOR, match_entries, setting_label
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
@@ -18248,6 +19430,8 @@ def _settings_can_be_found_by_name():
     assert setting_label(label) == ("Global hotkey", field)
     assert setting_label(QLabel("A hint without a field.")) is None
     assert setting_label(QPushButton("Save")) is None
+    section = Collapsible("Speed & memory")
+    assert setting_label(section) == ("Speed & memory", section.header)
     assert setting_label(QCheckBox("Save && close"))[0] == "Save & close"
     with tempfile.TemporaryDirectory() as tmp:
         window = SettingsWindow(_StubApp(Path(tmp)))
@@ -18283,6 +19467,271 @@ def _settings_can_be_found_by_name():
             assert not search.open("Nothing like this — Nowhere")
         finally:
             window.deleteLater()
+
+
+def _section_opens_and_folds():
+    """A Collapsible toggles as a whole row by mouse, Space and Enter — which
+    must not reach the dialog's default button — says its state to a screen
+    reader, keeps the focus when it folds and reports each change once."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QAccessible
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QCheckBox, QDialog, QPushButton, QVBoxLayout
+
+    from listen_to_me.collapsible import Collapsible
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    dialog = QDialog()
+    try:
+        outer = QVBoxLayout(dialog)
+        section = Collapsible("Speed & memory")
+        option = QCheckBox("Option")
+        QVBoxLayout(section.content).addWidget(option)
+        outer.addWidget(section)
+        outer.addStretch()
+        save, saved, changes = QPushButton("Save"), [], []
+        save.setDefault(True)
+        save.clicked.connect(lambda: saved.append(True))
+        outer.addWidget(save)
+        section.toggled.connect(changes.append)
+        dialog.resize(420, 300)
+        dialog.show()
+        dialog.activateWindow()
+        app.processEvents()
+
+        header = section.header
+        assert section.title() == "Speed & memory" and not section.is_expanded()
+        assert not option.isVisible()
+        section.set_expanded(False)
+        assert changes == [], "folding a folded section was reported"
+
+        def voiced() -> tuple[str, str]:
+            interface = QAccessible.queryAccessibleInterface(header)
+            assert interface.role() == QAccessible.Role.Button, interface.role()
+            assert not interface.state().checkable, "voiced as a check box"
+            return (interface.text(QAccessible.Text.Name),
+                    interface.text(QAccessible.Text.Description))
+
+        assert voiced() == ("Speed & memory", "Collapsed")
+        section.set_summary("8 threads")
+        assert voiced() == ("Speed & memory", "Collapsed, 8 threads")
+
+        assert header._shown_texts() == ("Speed & memory", "8 threads"), "cut although it fits"
+        # The whole row, not just the chevron or the title.
+        assert header.width() == section.width()
+        far_end = QPoint(header.width() - 4, header.height() // 2)
+        QTest.mouseClick(header, Qt.MouseButton.LeftButton, pos=far_end)
+        assert section.is_expanded() and option.isVisible()
+        assert voiced() == ("Speed & memory", "Expanded, 8 threads")
+        header.setFocus()
+        for key in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            before = section.is_expanded()
+            QTest.keyClick(header, key)
+            assert section.is_expanded() is not before, f"{key} toggles nothing"
+        assert changes == [True, False, True, False], changes
+        assert not saved, "Enter reached the default button"
+
+        section.set_expanded(True)
+        option.setFocus()
+        assert dialog.focusWidget() is option
+        section.set_expanded(False)
+        assert dialog.focusWidget() is header, repr(dialog.focusWidget())
+        save.setFocus()
+        section.set_expanded(True)
+        section.set_expanded(False)
+        assert dialog.focusWidget() is save, "a section took a focus that was not in it"
+
+        # A summary that does not fit stays readable, and never widens the page.
+        assert header.toolTip() == ""
+        narrow = header.minimumSizeHint().width()
+        long = "Several settings that differ from their defaults, " * 4
+        section.set_summary(long)
+        assert header.toolTip() == long.strip()
+        assert header.minimumSizeHint().width() == narrow
+        section.set_expanded(True)
+        assert header.toolTip() == "", "the tooltip names a summary that is not shown"
+    finally:
+        _delete_now(app, dialog)
+
+
+def _section_header_follows_the_color_scheme():
+    """The header paints itself in the live theme colours, so a light/dark
+    switch while the window is open leaves no chevron in the old palette."""
+    from PySide6.QtGui import QColor
+
+    from listen_to_me import theme
+    from listen_to_me.collapsible import Collapsible
+
+    app = _ensure_qapp()
+    section = Collapsible("Section")
+    real = theme.tokens
+    try:
+        section.resize(300, section.sizeHint().height())
+        section.show()
+
+        def chevron(expanded: bool):
+            section.set_expanded(expanded)
+            app.processEvents()
+            header = section.header
+            return header.grab(header.rect().adjusted(0, 0, 18 - header.width(), 0)).toImage()
+
+        def darkest_and_lightest(image) -> tuple[int, int]:
+            shades = [
+                QColor(image.pixel(x, y)).lightness()
+                for x in range(3, image.width() - 3) for y in range(3, image.height() - 3)
+            ]
+            return min(shades), max(shades)
+
+        for tokens in (theme._LIGHT, theme._DARK):
+            theme.tokens = lambda tokens=tokens: tokens
+            theme._refresh(app)
+            folded = chevron(False)
+            assert folded != chevron(True), "folded and open look the same"
+            low, high = darkest_and_lightest(folded)
+            assert high - low > 60, f"the chevron is invisible: {low}..{high}"
+    finally:
+        theme.tokens = real
+        theme._refresh(app)
+        _delete_now(app, section)
+
+
+def _search_reaches_into_folded_sections():
+    """"Find a setting" lists what only a folded section hides, not what is
+    hidden for a reason of its own, and a pick opens the sections around the
+    option, scrolls to it and focuses it — in the real window, on a long page."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import (
+        QCheckBox, QFrame, QGroupBox, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget,
+    )
+
+    from listen_to_me.collapsible import Collapsible, Expandable, reveal, shown_when_open
+    from listen_to_me.settings_search import SEPARATOR
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    class Row(QFrame, Expandable):
+        """A row with a header of its own, as the Integrations page has them."""
+
+        def __init__(self):
+            super().__init__()
+            self.enabled, self.body = QCheckBox("Row enabled"), QWidget()
+            self.mode, self.unused = QCheckBox("Row mode"), QCheckBox("Row unused")
+            box, body = QVBoxLayout(self), QHBoxLayout(self.body)
+            box.addWidget(self.enabled)
+            box.addWidget(self.body)
+            body.addWidget(self.mode)
+            body.addWidget(self.unused)
+            self.unused.hide()
+            self.body.hide()
+
+        def is_expanded(self) -> bool:
+            return not self.body.isHidden()
+
+        def set_expanded(self, on: bool) -> None:
+            self.body.setVisible(on)
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            page = window.stack.widget(window._page_index["General"])
+            scroll = page.findChild(QScrollArea)
+            card = QGroupBox("Probe card")
+            in_card = QVBoxLayout(card)
+            outer, inner = Collapsible("Probe section"), Collapsible("Probe inner")
+            deep, unavailable = QCheckBox("Probe deep"), QCheckBox("Probe unavailable")
+            twins = [QCheckBox("Probe twin"), QCheckBox("Probe twin")]
+            in_outer, in_inner = QVBoxLayout(outer.content), QVBoxLayout(inner.content)
+            for index in range(30):  # taller than the viewport by itself
+                in_outer.addWidget(QLabel(f"Filler {index}"))
+            in_outer.addWidget(twins[0])
+            in_outer.addWidget(inner)
+            in_inner.addWidget(unavailable)
+            in_inner.addWidget(deep)
+            unavailable.hide()
+            beside = QCheckBox("Probe beside the fold")  # hidden, but not by folding
+            outer.layout().addWidget(beside)
+            beside.hide()
+            row = Row()
+            for widget in (twins[1], outer, row):
+                in_card.addWidget(widget)
+            content = scroll.widget().layout()
+            content.insertWidget(content.count() - 1, card)
+            window.show()
+            app.processEvents()
+
+            search = window.settings_search
+
+            def indexed() -> dict:
+                search.refresh()
+                return {
+                    key.rsplit(SEPARATOR, 1)[0]: target
+                    for key, (title, target) in search._index.items() if title == "General"
+                }
+
+            def probes(index: dict) -> dict:
+                return {k: v for k, v in index.items() if k.startswith(("Probe", "Row"))}
+
+            def fold() -> None:
+                inner.set_expanded(False)
+                outer.set_expanded(False)
+                row.set_expanded(False)
+
+            found = probes(indexed())
+            assert found == {
+                "Probe card": card,
+                "Probe section": outer.header,
+                "Probe inner": inner.header,
+                "Probe deep": deep,
+                "Probe section: Probe twin": twins[0],
+                "Probe card: Probe twin": twins[1],
+                "Row enabled": row.enabled,
+                "Row mode": row.mode,
+            }, sorted(found)
+            assert not outer.is_expanded() and not inner.is_expanded(), "indexing opened it"
+            reveal(deep)
+            reveal(row.mode)
+            assert outer.is_expanded() and inner.is_expanded() and row.is_expanded()
+            assert probes(indexed()) == found, "opening a section changed what is found"
+            fold()
+            outer.hide()
+            assert not shown_when_open(deep, page), "a section that is not offered at all"
+            outer.show()
+
+            opened: list[str] = []
+            outer.toggled.connect(lambda on: opened.append(f"outer {on}"))
+            inner.toggled.connect(lambda on: opened.append(f"inner {on}"))
+
+            def go(target, focused) -> None:
+                window._show_page("Overlay")
+                scroll.verticalScrollBar().setValue(0)
+                app.processEvents()
+                window._go_to_setting("General", target)
+                for _ in range(3):  # at once, and still after the page settled
+                    view = scroll.viewport()
+                    top = focused.mapTo(view, QPoint(0, 0)).y()
+                    assert focused.isVisible(), f"{focused} is still folded away"
+                    assert window.focusWidget() is focused, repr(window.focusWidget())
+                    assert 0 <= top and top + focused.height() <= view.height(), (
+                        f"{focused} is at {top}, outside the {view.height()} px viewport"
+                    )
+                    app.processEvents()
+
+            go(deep, deep)
+            assert opened == ["outer True", "inner True"], opened
+            fold()
+            go(row.mode, row.mode)
+            assert row.is_expanded() and not outer.is_expanded(), "opened an unrelated section"
+            # The section itself, by its search entry or as the widget.
+            for target in (inner.header, inner):
+                fold()
+                go(target, inner.header)
+                assert outer.is_expanded() and inner.is_expanded()
+        finally:
+            _delete_now(app, window)
 
 
 def _settings_search_takes_ctrl_f():
@@ -18684,9 +20133,11 @@ def _the_log_file_can_be_reached():
         tray.start()
         try:
             entries = [
-                action for action in tray._menu.actions() if action.text() == "Open log file"
+                action
+                for action in tray._more_menu.actions()
+                if _shown(action) == "Open log file"
             ]
-            assert len(entries) == 1, [action.text() for action in tray._menu.actions()]
+            assert len(entries) == 1, [action.text() for action in tray._more_menu.actions()]
             stub.posts.clear()
             entries[0].trigger()
             assert stub.posts == [("open_log",)], stub.posts
@@ -18815,9 +20266,7 @@ def _tray_switches_the_dictation_language():
             # "Dictation language: …" notification.
             def _title_after_opening() -> str:
                 tray._menu.aboutToShow.emit()
-                title = tray._language_menu.title()
-                assert tray._language_menu.menuAction().text() == title
-                return title
+                return _shown(tray._language_menu.menuAction())
 
             stub.cfg["backend"] = "faster-whisper"
             stub.cfg["language"] = "de"
@@ -18839,7 +20288,8 @@ def _tray_switches_the_dictation_language():
             # so Qt does not swallow it as a mnemonic marker.
             stub.cfg["backend"] = "faster-whisper"
             stub.cfg["language"] = "x&y"
-            assert _title_after_opening() == "Dictation language: x&&y"
+            assert _title_after_opening() == "Dictation language: x&y"
+            assert tray._language_menu.title() == "&Dictation language: x&&y"
             # A config that cannot be read names no language at all.
             real_cfg = stub.cfg
             stub.cfg = {}
@@ -19190,9 +20640,7 @@ def _tray_switches_the_microphone():
 
                 def _mic_title_after_opening() -> str:
                     tray._menu.aboutToShow.emit()
-                    title = tray._mic_menu.title()
-                    assert tray._mic_menu.menuAction().text() == title
-                    return title
+                    return _shown(tray._mic_menu.menuAction())
 
                 audio_module.list_input_devices = _counted_list
                 try:
@@ -19221,7 +20669,8 @@ def _tray_switches_the_microphone():
                     # A hand-edited name is shown as it is, its "&" doubled; a
                     # hand-edited `true` (== 1 in Python) is not device 1.
                     stub.cfg["input_device"] = "Line In & Mic"
-                    assert _mic_title_after_opening() == "Microphone: Line In && Mic"
+                    assert _mic_title_after_opening() == "Microphone: Line In & Mic"
+                    assert tray._mic_menu.title() == "&Microphone: Line In && Mic"
                     stub.cfg["input_device"] = True
                     assert _mic_title_after_opening() == "Microphone"
                     # A config that cannot be read names no device at all.
@@ -19390,35 +20839,42 @@ def _source_aware_controls_stop_their_take():
         tray = tray_module.Tray(stub)
         tray.start()
         try:
-            assert tray._act_toggle.text() == "Start recording"
-            assert tray._act_system.text() == _SYSTEM_START_LABEL
+            assert _shown(tray._act_toggle) == "Start recording"
+            assert _shown(tray._act_system) == _SYSTEM_START_LABEL
 
             # A microphone take turns the first entry into a "Stop" …
             stub.state = "recording"
             stub.recording_source = SOURCE_MIC
             tray.set_state("recording")
-            assert tray._act_toggle.text() == "Stop recording (insert text)"
-            assert tray._act_system.text() == _SYSTEM_START_LABEL
+            assert _shown(tray._act_toggle) == "Stop recording (insert text)"
+            assert _shown(tray._act_system) == _SYSTEM_START_LABEL
             # … a system-audio take the other one, and both name the source:
             # with two start entries in one menu a bare "Stop recording" would
             # not say which of the two takes it ends.
             stub.recording_source = SOURCE_SYSTEM
             tray.set_state("recording")
-            assert tray._act_toggle.text() == "Start recording"
-            assert tray._act_system.text() == _SYSTEM_STOP_LABEL
+            assert _shown(tray._act_toggle) == "Start recording"
+            assert _shown(tray._act_system) == _SYSTEM_STOP_LABEL
             # A transcript bound for the clipboard is not promised to the cursor.
             stub.cfg["system_audio"]["insert_at_cursor"] = False
             tray.set_state("recording")
-            assert tray._act_system.text() == _SYSTEM_STOP_COPY_LABEL
+            assert _shown(tray._act_system) == _SYSTEM_STOP_COPY_LABEL
             stub.cfg["system_audio"]["insert_at_cursor"] = True
             tray.set_state("recording")
             # The entry that says "Stop" is the one whose click App accepts.
             stub.posts.clear()
             tray._act_system.trigger()
             assert stub.posts == [("toggle", SOURCE_SYSTEM)], stub.posts
+            # … and the other one is greyed out: App would only refuse it.
+            assert not tray._act_toggle.isEnabled()
+            stub.recording_source = SOURCE_MIC
+            tray.set_state("recording")
+            assert tray._act_toggle.isEnabled() and not tray._act_system.isEnabled()
             stub.posts.clear()
             tray._act_toggle.trigger()
             assert stub.posts == [("toggle",)], stub.posts
+            stub.recording_source = SOURCE_SYSTEM
+            tray.set_state("recording")
 
             # The status line, and with it the tooltip: the running source's
             # own combination, from system_audio.hotkey.
@@ -19475,16 +20931,19 @@ def _source_aware_controls_stop_their_take():
             stub.state = "recording"
             stub.recording_source = SOURCE_SYSTEM
             overlay.set_state("recording")
-            assert overlay._act_toggle.text() == _SYSTEM_STOP_LABEL
+            assert _shown(overlay._act_system) == _SYSTEM_STOP_LABEL
             stub.cfg["system_audio"]["insert_at_cursor"] = False
             overlay.set_state("recording")
-            assert overlay._act_toggle.text() == _SYSTEM_STOP_COPY_LABEL
+            assert _shown(overlay._act_system) == _SYSTEM_STOP_COPY_LABEL
             stub.cfg["system_audio"]["insert_at_cursor"] = True
             overlay.set_state("recording")
-            # The start entry steps aside while a take runs: the entry above is
-            # already the stop entry, and a second one would only earn App's
-            # refusal — on a context menu hanging off a 64 px icon.
-            assert not overlay._act_system.isVisible()
+            # The other source's start entry steps aside while a take runs: a
+            # click on it would only earn App's refusal — on a context menu
+            # hanging off a 64 px icon.
+            assert not overlay._act_toggle.isVisible() and overlay._act_system.isVisible()
+            stub.posts.clear()
+            overlay._act_system.trigger()
+            assert stub.posts == [("toggle", SOURCE_SYSTEM)], stub.posts
             assert overlay.toggle_source() == SOURCE_SYSTEM
             stub.posts.clear()
             overlay.post_toggle()  # what a click on the icon itself does
@@ -19497,7 +20956,8 @@ def _source_aware_controls_stop_their_take():
             # stays the payload-free toggle every other surface posts.
             stub.recording_source = SOURCE_MIC
             overlay.set_state("recording")
-            assert overlay._act_toggle.text() == "Stop recording (insert text)"
+            assert _shown(overlay._act_toggle) == "Stop recording (insert text)"
+            assert overlay._act_toggle.isVisible() and not overlay._act_system.isVisible()
             assert overlay.toggle_source() == SOURCE_MIC
             stub.posts.clear()
             overlay.post_toggle()
@@ -19512,7 +20972,7 @@ def _source_aware_controls_stop_their_take():
             overlay.set_state("idle")
             assert overlay.toggle_source() == SOURCE_MIC
             assert overlay._act_system.isVisible()
-            assert overlay._act_system.text() == _SYSTEM_START_LABEL
+            assert _shown(overlay._act_system) == _SYSTEM_START_LABEL
             stub.posts.clear()
             overlay._act_system.trigger()
             assert stub.posts == [("toggle", SOURCE_SYSTEM)], stub.posts
@@ -20048,7 +21508,9 @@ def _history_page_lists_a_failed_take():
             window.set_app_state("idle")
             assert retry.text() == _RETRY_LABEL and retry.isEnabled()
             assert window._retry_buttons[0][1].isEnabled()
+            retry.setFocus()
             retry.click()
+            assert window.focusWidget() is play, "the pressed Retry handed its focus to Delete…"
             assert stub.posts[-1] == ("retry_take", take["id"]), stub.posts[-1:]
             assert retry.text() == _RETRYING_LABEL and not retry.isEnabled()
 
@@ -20187,7 +21649,7 @@ def _history_page_joins_recordings_to_transcripts():
     apply_theme(app)
 
     from PySide6.QtCore import QPoint
-    from PySide6.QtWidgets import QGroupBox, QLabel, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton
 
     class _YesBox:
         StandardButton = QMessageBox.StandardButton
@@ -20227,7 +21689,7 @@ def _history_page_joins_recordings_to_transcripts():
             def row(text: str) -> tuple[list[str], dict]:
                 """The one row showing `text`: its labels, its buttons by text."""
                 found = []
-                for box in window._history_inner.findChildren(QGroupBox):
+                for box in window._history_inner.findChildren(_settings_module._HistoryRow):
                     labels = [label.text() for label in box.findChildren(QLabel)]
                     if text in labels:
                         found.append((labels, {b.text(): b for b in box.findChildren(QPushButton)}))
@@ -20545,6 +22007,306 @@ def _history_page_joins_recordings_to_transcripts():
         finally:
             again.force_close()
             again.deleteLater()
+
+
+def _history_page_belongs_to_the_transcripts():
+    """Settings → History opens on the transcripts: its settings are folded
+    into one line that says what applies, and at the window's default size at
+    least five one-line transcripts are in view. Folded they are still the
+    page's settings: saved, and found by "Find a setting", which opens them."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QCheckBox
+
+    from listen_to_me.config import Config
+    from listen_to_me.settings_search import build_index
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _themed_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        for number in range(12):
+            stub.history.add(f"Entry {number}")
+        window = SettingsWindow(stub)
+        window._screen_clamped = True  # the default size, whatever this screen offers
+        try:
+            window.show()
+            window._show_page("History")
+            for _ in range(5):
+                app.processEvents()
+            section, scroll = window.history_settings, window._history_scroll
+            assert not section.is_expanded() and not window.chk_history_enabled.isVisible()
+
+            def in_view() -> int:
+                port = scroll.viewport()
+                tops = [(r.mapTo(port, QPoint(0, 0)).y(), r) for r in window._history_rows()]
+                return sum(0 <= top and top + r.height() <= port.height() for top, r in tops)
+
+            assert in_view() >= 5, in_view()
+
+            summary = lambda: section._summary  # noqa: E731
+            assert summary() == "On · 200 transcripts · recordings 1 day", summary()
+            window.history_max_spin.setValue(50)
+            window.history_days_spin.setValue(30)
+            window.recording_days_spin.setValue(2)
+            assert summary() == (
+                "On · 50 transcripts · deleted after 30 days · recordings 2 days"
+            ), summary()
+            window.chk_history_enabled.setChecked(False)
+            assert summary() == "Off", summary()
+            window._validate = lambda _values: True  # needs pynput
+            assert window._apply_values() and not section.is_expanded()
+            saved = Config(path=stub.cfg.path)
+            keys = ("history_enabled", "history_max", "history_days", "recording_retention_days")
+            assert [saved[key] for key in keys] == [False, 50, 30, 2], [saved[k] for k in keys]
+
+            index = build_index([("History", window.stack.widget(window._history_index))])
+            assert "Keep recordings for — History" in index, sorted(index)
+            assert section.findChildren(QCheckBox)[0] is window.chk_history_enabled
+            window._go_to_setting(*index["Keep a history of transcribed text — History"])
+            assert section.is_expanded() and window.focusWidget() is window.chk_history_enabled
+        finally:
+            window.hide()
+            _delete_now(app, window)
+
+
+def _history_days_follow_the_calendar():
+    """A History row says "Today 11:59", keeps the full date in its tooltip
+    and its buttons' names, and does not say "Today" the next morning in a
+    window left open. A list searched for "today" follows as well."""
+    import time
+
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    real_time = time.time
+    offset = 0.0
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.history.clear()
+        # Noon: neither the run's own time of day nor a clock change moves an
+        # entry over midnight.
+        day = time.localtime()
+        noon = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 12, 0, 0, 0, 0, -1))
+        offset = noon - real_time()
+        time.time = lambda: real_time() + offset
+        window = None
+        try:
+            # By the calendar: 24 hours before is another time of day when the
+            # clocks changed last night.
+            before = (day.tm_year, day.tm_mon, day.tm_mday - 1, 11, 59, 0, 0, 0, -1)
+            stub.history.add("Said the day before.", timestamp=time.mktime(before))
+            stub.history.add("Said today.", timestamp=noon - 60)
+            window = SettingsWindow(stub)
+            timer = window._history_midnight_timer
+            window.show()
+            assert not timer.isActive(), "the clock runs for a page nobody sees"
+            window._show_page("History")
+
+            def stamps() -> list[str]:
+                return [row.findChildren(QLabel)[0].text() for row in window._history_rows()]
+
+            assert stamps() == ["Today 11:59", "Yesterday 11:59"], stamps()
+            full = time.strftime("%Y-%m-%d %H:%M", time.localtime(noon - 60))
+            row = window._history_rows()[0]
+            assert row.findChildren(QLabel)[0].toolTip() == full
+            names = [button.accessibleName() for button in row.findChildren(QPushButton)]
+            assert names == [f"{verb} the transcript from {full}" for verb in ("Copy", "Delete")]
+
+            assert timer.isActive() and timer.isSingleShot()
+            due = time.time() + timer.remainingTime() / 1000 - (noon + 12 * 3600)
+            assert abs(due) < 3700, due  # midnight, give or take a clock change
+            offset += 86400
+            timer.timeout.emit()
+            assert stamps() == ["Yesterday 11:59", stamps()[1]] and stamps()[1][:4].isdigit()
+            assert window._history_rows()[0] is row, "the row was rebuilt under its user"
+            assert timer.isActive(), "only the first midnight is caught"
+
+            # A suspend stops that timer's clock: activating the window asks.
+            # The list found by "yesterday" is another one by then.
+            window.history_filter_edit.setText("yesterday")
+            window._refresh_history()
+            assert stamps() == ["Yesterday 11:59"], stamps()
+            offset += 86400
+            app.sendEvent(window, QEvent(QEvent.Type.WindowActivate))
+            assert stamps() == [], stamps()
+            # A search that found nothing is asked again as well, with no row to
+            # notice the change of day.
+            offset -= 86400
+            timer.timeout.emit()
+            assert stamps() == ["Yesterday 11:59"], stamps()
+            offset += 86400
+            window.history_filter_edit.setText(full[:10])
+            window._refresh_history()
+            assert stamps() == [full], stamps()
+
+            window._show_page("Home")
+            assert not timer.isActive()
+        finally:
+            time.time = real_time
+            if window is not None:
+                window.hide()
+                _delete_now(app, window)
+
+
+def _row_actions_are_quiet():
+    """The actions in the rows of History and Home paint nothing but their
+    label at rest, a surface under the pointer and a ring with the focus;
+    Delete… turns red only then. They stay 24 px high at least, readable in
+    both schemes, and one that changes its label moves no neighbour."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
+    from PySide6.QtWidgets import QLabel, QPushButton, QStyle, QStyleOptionButton
+
+    from listen_to_me import qtutil, theme
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.failed_takes import FailedTakes
+    from listen_to_me.settings_ui import _RETRANSCRIBE_LABEL, SettingsWindow
+
+    for name, colors in (("light", theme._LIGHT), ("dark", theme._DARK)):
+        for text, ground in (
+            ("text", "base"), ("text", "hover"), ("muted", "base"),
+            ("danger", "base"), ("danger", "danger_hover"),
+        ):
+            ratio = _contrast(colors[text], colors[ground])
+            assert ratio >= 4.5, f"{name} {text} on {ground}: {ratio:.2f}:1"
+
+    app = _themed_qapp()
+    real_copy = qtutil.copy_to_clipboard
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.history.clear()
+        stub.failed_takes = store = FailedTakes(Path(tmp) / "failed-takes")
+        stub.retrying_take = None
+        stub.player = _FakePlayer()
+        take = store.keep([0.1] * 16000, SOURCE_MIC, status="ok")
+        stub.history.add("Wide enough to wrap when it loses room. " * 5, timestamp=take["time"])
+        window = SettingsWindow(stub)
+        try:
+            window.show()
+
+            def settle() -> None:
+                for _ in range(3):
+                    app.processEvents()
+
+            def point(button, on: bool) -> None:
+                """Put the pointer on `button`, or away from it — for the button
+                alone. The real cursor would not do: a window another check
+                left open may lie over this one and get the events instead, and
+                the cursor may stand on the button from the start."""
+                button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, on)
+                if on:
+                    place = QPointF(button.rect().center())
+                    none = Qt.MouseButton.NoButton
+                    app.sendEvent(button, QMouseEvent(
+                        QEvent.Type.MouseMove, place, button.mapToGlobal(place),
+                        none, none, Qt.KeyboardModifier.NoModifier,
+                    ))
+
+            def edge(button) -> tuple:
+                """Border and fill, sampled off the label."""
+                image = button.grab().toImage()
+                x = image.width() // 2
+                return image.pixelColor(x, 0).name(), image.pixelColor(x, 3).name()
+
+            def focus_ring(button) -> str:
+                """The border with the focus. Painted from the state itself: a
+                button has the focus only in an active window, and whether this
+                one is active yet is up to the window system."""
+                option = QStyleOptionButton()
+                button.initStyleOption(option)
+                option.state |= QStyle.StateFlag.State_HasFocus
+                option.state |= QStyle.StateFlag.State_KeyboardFocusChange
+                image = QImage(button.size(), QImage.Format.Format_ARGB32)
+                image.fill(QColor(t["base"]))
+                painter = QPainter(image)
+                button.style().drawControl(
+                    QStyle.ControlElement.CE_PushButton, option, painter, button
+                )
+                painter.end()
+                return image.pixelColor(image.width() // 2, 0).name()
+
+            def drawn(button) -> set:
+                image = button.grab().toImage()
+                return {
+                    image.pixelColor(x, y).name()
+                    for x in range(image.width()) for y in range(image.height())
+                }
+
+            def buttons(root) -> dict:
+                return {b.text(): b for b in root.findChildren(QPushButton)}
+
+            t = theme.tokens()
+            red = QColor(t["danger"]).name()
+            window._show_page("History")
+            window.history_filter_edit.setFocus()
+            settle()
+            [row] = window._history_rows()
+            actions = buttons(row)
+            assert list(actions) == ["Copy", "Play", _RETRANSCRIBE_LABEL, "Delete…"], list(actions)
+            window._show_page("Home")
+            settle()
+            home_copy = buttons(window.home._recent_frame)["Copy"]
+            for button in (home_copy, *actions.values()):
+                assert button.property("quiet") is True and button.height() >= 24, button.text()
+
+            # Ground and edge are the parent's own, so nothing is painted there.
+            window._show_page("History")
+            settle()
+            blank = drawn(actions["Copy"])
+            for button in actions.values():
+                point(button, False)
+                border, fill = edge(button)
+                assert border == fill, f"{button.text()} is framed at rest"
+            delete, copy = actions["Delete…"], actions["Copy"]
+            assert red not in drawn(delete), "Delete… is red at rest"
+            for button, ring in ((copy, theme.ACCENT), (delete, red)):
+                rest = edge(button)
+                assert focus_ring(button) == QColor(ring).name() != rest[0], (
+                    button.text(), focus_ring(button)
+                )
+                point(button, True)
+                assert edge(button)[1] != rest[1], f"{button.text()} has no hover surface"
+                point(button, False)
+            copy.setEnabled(False)
+            disabled = drawn(copy)
+            assert disabled != blank and QColor(t["text"]).name() not in disabled
+            copy.setEnabled(True)
+
+            def places(root) -> list:
+                kinds = root.findChildren(QPushButton) + root.findChildren(QLabel)
+                return [w.geometry() for w in kinds if w is not copy and w is not home_copy]
+
+            for ok in (True, False):
+                qtutil.copy_to_clipboard = lambda _text, ok=ok: ok
+                for page, button, root in (
+                    ("History", copy, row), ("Home", home_copy, window.home._recent_frame),
+                ):
+                    window._show_page(page)
+                    settle()
+                    if page == "Home":  # showing it builds its rows anew
+                        button = home_copy = buttons(root)["Copy"]
+                    before = places(root)
+                    button.click()
+                    settle()
+                    assert button.text() == ("Copied ✓" if ok else "Copy failed"), button.text()
+                    assert places(root) == before, f"{button.text()} moved a neighbour on {page}"
+                    assert button.width() >= button.sizeHint().width(), "the outcome is cut off"
+                    button.setText("Copy")
+                    settle()
+            window._show_page("History")
+            settle()
+            before = [w.geometry() for w in actions.values()]
+            actions["Play"].click()
+            settle()
+            assert actions["Play"].text() == "Stop"
+            assert [w.geometry() for w in actions.values()] == before, "Play/Stop moves the row"
+        finally:
+            qtutil.copy_to_clipboard = real_copy
+            window.hide()
+            _delete_now(app, window)
 
 
 def _history_delete_takes_the_recording_only_with_the_transcript():
@@ -20946,14 +22708,15 @@ def _settings_engine_offers_the_parakeet_model_and_cpu_threads():
         clean = window._collect() == window._saved_snapshot
         assert clean, "a freshly opened window reported unsaved changes"
 
-        form = window._engine_form
+        form, advanced = window._engine_form, window._engine_advanced_form
         for index, (backend, _label) in enumerate(BACKENDS):
             window.backend_combo.setCurrentIndex(index)
             parakeet, fw = backend == "parakeet", backend == "faster-whisper"
             assert form.isRowVisible(combo) is parakeet, backend
-            assert form.isRowVisible(window.pk_quant_combo) is parakeet, backend
-            assert form.isRowVisible(spin) is fw, backend
-            assert form.isRowVisible(window.beam_spin) is fw, backend
+            assert form.isRowVisible(window.model_combo) is not parakeet, backend
+            assert advanced.isRowVisible(window.pk_quant_combo) is parakeet, backend
+            assert advanced.isRowVisible(spin) is fw, backend
+            assert advanced.isRowVisible(window.beam_spin) is fw, backend
         window.backend_combo.setCurrentIndex(0)  # the saved backend again
 
         # Edited values are collected, for Save and for the diagnostics alike,
@@ -21009,6 +22772,204 @@ def _settings_engine_offers_the_parakeet_model_and_cpu_threads():
         clamped = SettingsWindow(stub)
         assert clamped.cpu_threads_spin.value() == 0
         clamped.force_close()
+
+
+def _settings_engine_folds_its_expert_options():
+    """Settings → Engine keeps what most people never touch in two folded
+    sections (#541): "Advanced" names the values of the selected backend — and
+    only those — as they change, "Phrases" its status, a rejected line first.
+    "Find a setting" reaches into them, and what is saved does not depend on
+    whether they are open."""
+    from listen_to_me.choices import BACKENDS
+    from listen_to_me.collapsible import shown_when_open
+    from listen_to_me.settings_search import SEPARATOR
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            window._status_probed = True  # no hardware probe on opening Engine
+            window.show()
+            window._show_page("Engine")
+            page = window.stack.widget(window._engine_index)
+            section, phrases = window.engine_advanced, window.filler_section
+            assert not section.is_expanded() and not phrases.is_expanded()
+
+            fw = {window.device_combo, window.compute_combo, window.beam_spin,
+                  window.cpu_threads_spin, window.chk_vad}
+            openvino = {window.ov_device_combo, window.ov_precision_combo}
+            parakeet = {window.device_combo, window.pk_quant_combo}
+            expected = {
+                "faster-whisper": (fw, "Device auto · precision auto · beam 5"),
+                "openvino": (openvino, "Device auto · precision int8"),
+                "parakeet": (parakeet, "Device auto · precision int8"),
+            }
+            for index, (backend, _label) in enumerate(BACKENDS):
+                window.backend_combo.setCurrentIndex(index)
+                rows, summary = expected[backend]
+                assert section._summary == summary, (backend, section._summary)
+                folded = window._collect()
+                for on in (False, True):
+                    section.set_expanded(on)
+                    phrases.set_expanded(on)
+                    for widget in fw | openvino | parakeet:
+                        assert shown_when_open(widget, page) is (widget in rows), (backend, widget)
+                        assert widget.isVisible() is (on and widget in rows), (backend, widget)
+                assert window._collect() == folded, "opening a section changed a value"
+                section.set_expanded(False)
+                phrases.set_expanded(False)
+            window.backend_combo.setCurrentIndex(0)
+
+            window.device_combo.setCurrentText("cpu")
+            window.compute_combo.setCurrentText("int8")
+            window.beam_spin.setValue(1)
+            window.cpu_threads_spin.setValue(3)
+            window.chk_vad.setChecked(False)
+            assert section._summary == (
+                "Device cpu · precision int8 · beam 1 · 3 CPU threads · no VAD"
+            ), section._summary
+            values = window._collect()
+            assert (values["beam_size"], values["cpu_threads"], values["vad_filter"]) == (1, 3, False)
+
+            # Found while folded; going there opens the section around it.
+            search = window.settings_search
+            search.refresh()
+            title, target = search._index[f"Beam size{SEPARATOR}Engine"]
+            window._go_to_setting(title, target)
+            assert section.is_expanded() and target is window.beam_spin
+            assert window.focusWidget() is target, window.focusWidget()
+
+            assert phrases._summary == window.filler_status.text().rstrip(".")
+            window.filler_edit.setPlainText("Vielen Dank\n...")
+            assert phrases._summary.startswith("⚠ 1 line ignored"), phrases._summary
+            assert "1 phrase active" in phrases._summary, phrases._summary
+            window.filler_edit.setPlainText("")
+            assert phrases._summary == "none", "a filter without a phrase looks set up"
+            window.chk_filler.setChecked(False)
+            assert "active" not in phrases._summary, "a switched-off filter promises phrases"
+        finally:
+            _delete_now(app, window)
+
+
+def _settings_hardware_lines_judge_the_entered_setup():
+    """No red line on a PC that never had an NVIDIA card or OpenVINO (#541):
+    what is missing is an error only once the backend or device entered needs
+    it — which is judged again on every change, without a new probe — or when
+    the check itself failed."""
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            cuda, openvino = window.hw_cuda_label, window.hw_ov_label
+
+            def probed(**changes) -> None:
+                window._on_hw_done(window._hw_gen, {
+                    "cuda": {"available": False, "count": 0, "error": None},
+                    "openvino": {"installed": False, "devices": [], "error": None},
+                    "model": {"target": "small", "cached": False, "error": None},
+                    **changes,
+                })
+
+            def roles() -> tuple:
+                return tuple(label.property("role") or "" for label in (cuda, openvino))
+
+            probed()
+            assert roles() == ("", ""), roles()
+            assert "CUDA 12" in cuda.toolTip() and "pip install" in openvino.toolTip()
+            window.device_combo.setCurrentText("cuda")
+            assert roles() == ("error", ""), roles()
+            window.backend_combo.setCurrentIndex(1)  # OpenVINO: no use for CUDA
+            assert roles() == ("", "error"), roles()
+            window.backend_combo.setCurrentIndex(2)  # Parakeet shares the device
+            assert roles() == ("error", ""), roles()
+            window.device_combo.setCurrentText("auto")
+            window.backend_combo.setCurrentIndex(0)
+            assert roles() == ("", ""), roles()
+
+            npu = {"installed": True, "devices": [{"device": "NPU", "name": "AI Boost"}], "error": None}
+            probed(openvino=npu)
+            assert roles() == ("", "success") and not openvino.toolTip(), roles()
+            window.backend_combo.setCurrentIndex(1)
+            window.ov_device_combo.setCurrentText("gpu")
+            assert roles()[1] == "error" and "No GPU" in openvino.text(), openvino.text()
+            window.ov_device_combo.setCurrentText("npu")
+            assert roles()[1] == "success", openvino.text()
+            probed(openvino=dict(npu, devices=[]))
+            assert roles()[1] == "error"
+            window.backend_combo.setCurrentIndex(0)
+            assert roles()[1] == "", openvino.text()
+
+            failed = {"available": False, "count": 0, "error": "driver broken"}
+            probed(cuda=failed, openvino={"installed": False, "devices": [], "error": "bad DLL"})
+            assert roles() == ("error", "error"), roles()
+            assert "driver broken" in cuda.text() and "bad DLL" in openvino.text()
+        finally:
+            _delete_now(app, window)
+
+
+def _settings_engine_status_lines_are_never_cut_off():
+    """A probe's text shows completely as soon as it arrives, also while its
+    line is scrolled out of view (#541): the height it may take was measured
+    only when it was painted, so the row kept the height of "Checking…" and cut
+    every longer verdict after its first line. No row keeps room for nothing
+    either: the fallback card ends below its check box while it is off."""
+    from PySide6.QtWidgets import QScrollArea
+
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    reason = "the driver answered with an error nobody has a short name for " * 4
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            window._status_probed = True  # no hardware probe on opening Engine
+            window.show()
+            window._show_page("Engine")
+            scroll = window.stack.widget(window._engine_index).findChild(QScrollArea)
+            labels = {
+                name: getattr(window, name)
+                for name in ("hw_cuda_label", "hw_ov_label", "hw_model_label", "autoconfig_status")
+            }
+
+            def settle() -> None:
+                for _ in range(10):
+                    app.processEvents()
+
+            for width in (window.width(), window.minimumWidth()):
+                window.resize(width, window.minimumHeight())
+                for text in ("short", reason):
+                    window._set_autoconfig_status(text)
+                    window._on_hw_done(window._hw_gen, {
+                        "cuda": {"available": False, "count": 0, "error": text},
+                        "openvino": {"installed": False, "devices": [], "error": text},
+                        "model": {"target": "small", "cached": False, "error": text},
+                    })
+                    settle()
+                    assert scroll.verticalScrollBar().value() == 0
+                    for name, label in labels.items():
+                        need = label.heightForWidth(label.width())
+                        if name == "hw_cuda_label":  # beside a button, which may be taller
+                            assert label.height() >= need, (width, name, label.height(), need)
+                        else:
+                            assert label.height() == need, (width, name, label.height(), need)
+            assert not window.hw_model_label.visibleRegion().boundingRect().height(), (
+                "the check lost its point: the line is on screen"
+            )
+
+            card = window.fallback_card
+            assert not card.enabled_box.isChecked()
+            assert not card._form.isRowVisible(card.status), "an empty status keeps its row"
+            card.enabled_box.setChecked(True)
+            assert card._form.isRowVisible(card.status) is bool(card.status.text())
+        finally:
+            _delete_now(app, window)
 
 
 def _settings_prompt_window_hint():
@@ -21303,10 +23264,10 @@ def _settings_engine_auto_configures_for_this_pc():
                 assert reason and target.itemData(row, Qt.ItemDataRole.ToolTipRole) == reason
             hint = window.autoconfig_target_hint.text()
             assert window._hw_form.isRowVisible(window.autoconfig_target_hint), hint
-            assert hint == (
-                f"GPU is not available: {reasons['gpu']}\nNPU is not available: {reasons['npu']}"
-            ), hint
-            assert target.accessibleDescription() == hint
+            assert hint == "Not available on this PC: GPU, NPU.", hint
+            why = f"GPU is not available: {reasons['gpu']}\nNPU is not available: {reasons['npu']}"
+            assert window.autoconfig_target_hint.toolTip() == why
+            assert target.accessibleDescription() == why
 
             # A target alone changes nothing; one without a device asks
             # nothing, says why and fills in nothing.
@@ -21466,14 +23427,36 @@ def _process_events_until(app, condition, seconds: float = 5.0) -> bool:
     return bool(condition())
 
 
+def _delete_leftovers() -> None:
+    """Destroy the windows a finished check leaves behind.
+
+    Nothing else does, with no event loop running here. Each one that stays
+    slows down every later apply_theme(), which restyles all widgets there are.
+    And one that Python's garbage collector frees in the middle of it takes the
+    process down: Qt is walking over the widgets just then."""
+    import gc
+
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is not None:
+        for widget in app.topLevelWidgets():
+            # No popups: the list of a completer is deleted by the completer.
+            if widget.windowType() in (Qt.WindowType.Window, Qt.WindowType.Dialog):
+                widget.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+
+
 def _delete_now(app, *widgets) -> None:
     """Destroy `widgets` before the check returns, not "later".
 
     deleteLater() hands a PySide object over to Qt, and with no event loop
-    running here its deferred delete never comes: the widget stays alive for
-    the rest of the run. A QWizard left alive that way made a later check's
-    apply_theme() segfault inside setStyleSheet (reproduced with the wizard
-    before #286 too — `_gui_construction` only escaped it by running last).
+    running here its deferred delete comes only once the check is over
+    (`_delete_leftovers`). A QWizard still alive then makes an apply_theme() in
+    the same check segfault inside setStyleSheet (reproduced with the wizard
+    before #286 too).
     The trigger is Qt's, and self-test only: replacing the *application
     style* (apply_theme's setStyle) while a style-sheet-polished QWizard with
     a page exists, then setting a style sheet again — even a bare QWizard
@@ -21523,20 +23506,28 @@ def _microphone_test_widget():
         assert widget.button.text() == "Test microphone (3 s)"
         assert "the level bar should move" in widget.button.toolTip()
         assert not widget.cancel_button.isEnabled() and widget.level_bar.value() == 0
+        # At rest it is one button: Cancel and the bar join it in its own row
+        # while a test runs, and that row keeps its height.
+        run_controls = (widget.cancel_button, widget.level_bar)
+        assert all(control.isHidden() for control in run_controls)
+        assert widget.level_bar.accessibleName() == "Microphone level"
+        resting = widget.layout().itemAt(0).sizeHint().height()
 
-        for verdict, peak, text in (
-            ("ok", 0.5, "Microphone works ✓ — peak level 50 %."),
+        for verdict, peak, text, role in (
+            ("ok", 0.5, "Microphone works ✓ — peak level 50 %.", "success"),
             (
                 "quiet",
                 0.03,
                 "Signal is very quiet (peak 3 %) — move closer to the microphone or "
                 "raise its input volume.",
+                "warning",
             ),
             (
                 "silent",
                 0.001,
                 "No signal — check that the right device is selected and the OS "
                 "allows microphone access.",
+                "error",
             ),
         ):
             gate.clear()
@@ -21546,7 +23537,10 @@ def _microphone_test_widget():
             assert widget.start()
             assert widget.is_running() and events == ["started"], events
             assert widget.status.text() == mtw.RECORDING_TEXT
+            assert widget.status.property("role") == "hint", "the last verdict's style outlived it"
             assert not widget.button.isEnabled() and widget.cancel_button.isEnabled()
+            assert not any(control.isHidden() for control in run_controls)
+            assert widget.layout().itemAt(0).sizeHint().height() == resting
             assert not widget.start(), "a second start while one records"
             assert _process_events_until(app, lambda: widget.level_bar.value() == 42), (
                 widget.level_bar.value()
@@ -21554,10 +23548,12 @@ def _microphone_test_widget():
             gate.set()
             assert _process_events_until(app, lambda: not widget.is_running())
             assert widget.status.text() == text, (verdict, widget.status.text())
+            assert widget.status.property("role") == role, verdict
             # Voiced where focus is, not only shown on a label nobody reads out.
             assert widget.button.accessibleDescription() == text, verdict
             assert events == ["started", mtw.DONE], events
             assert widget.button.isEnabled() and not widget.cancel_button.isEnabled()
+            assert all(control.isHidden() for control in run_controls)
             widget._worker.join(5)
         # The device is read when the test starts, the recording runs off the
         # main thread.
@@ -21587,6 +23583,7 @@ def _microphone_test_widget():
         assert widget.start()
         assert _process_events_until(app, lambda: not widget.is_running())
         assert widget.status.text() == "Microphone test failed: device unplugged"
+        assert widget.status.property("role") == "error"
         assert widget.button.accessibleDescription() == widget.status.text()
         assert events == ["started", mtw.FAILED], events
         widget._worker.join(5)
@@ -21597,9 +23594,11 @@ def _microphone_test_widget():
         answer.clear()
         answer.update(peak=0.5, rms=0.1, seconds=3.0, verdict="ok")
         events.clear()
+        widget.button.setFocus()
         assert widget.start()
         cancel = widget._cancel_event
         widget.cancel_button.click()
+        assert all(control.isHidden() for control in run_controls)
         assert cancel.is_set() and not widget.is_running()
         assert widget.status.text() == mtw.CANCELLED_TEXT and widget.level_bar.value() == 0
         assert events == ["started", mtw.CANCELLED], events
@@ -21611,6 +23610,8 @@ def _microphone_test_widget():
         assert widget.level_bar.value() == 0
         assert not widget.cancel(), "cancelling an idle test"
         assert _process_events_until(app, widget.button.isEnabled, seconds=2.0)
+        # Cancel vanished under the focus: it is back where the next run starts.
+        assert widget.focusWidget() is widget.button, widget.focusWidget()
 
         # can_start: a reason is shown and nothing starts; "" refuses quietly.
         refusal = [mtw.APP_BUSY_TEXT]
@@ -21731,10 +23732,14 @@ def _settings_audio_tests_the_microphone_through_the_widget():
             window.show()
             window._show_page("Engine")
             window.tx_test_button.setFocus()
+            assert not window.diag_cancel_button.isVisible(), "a Cancel with nothing to stop"
             window._begin_diag("tx")
+            assert window.diag_cancel_button.isVisible()
             assert window.focusWidget() is window.diag_cancel_button, window.focusWidget()
             window._set_diag_busy(False)
             assert window.focusWidget() is window.tx_test_button, window.focusWidget()
+            assert not window.diag_cancel_button.isVisible()
+            assert not window.diag_cancel_button.isEnabled()
             # A Cancel hands it back too, and the cool-down that then disables
             # the start button returns it once the button is enabled again.
             engine = window._diag
@@ -21752,6 +23757,20 @@ def _settings_audio_tests_the_microphone_through_the_widget():
             assert window.focusWidget() is window.tx_test_button, window.focusWidget()
             window._diag = engine
             window._show_page("Audio")
+            # The microphone test's own Cancel, which is hidden afterwards.
+            entered.clear()
+            gate.clear()
+            window._diag = _Engine()
+            window.mic_test_button.setFocus()
+            window.mic_test_button.click()
+            assert window.focusWidget() is window.mic_cancel_button, window.focusWidget()
+            assert entered.wait(5)
+            window.mic_cancel_button.click()
+            assert not window.mic_cancel_button.isVisible()
+            window.mic_test._worker.join(5)
+            window._diag_cooldown_timer.stop()
+            window._end_diag_cooldown()
+            assert window.focusWidget() is window.mic_test_button, window.focusWidget()
             window.hide()
 
             # Not while the app records — a press still queued counts.
@@ -22040,6 +24059,154 @@ def _setup_wizard_recommends_the_engine_for_this_pc():
             for item in wizards:
                 item.mic_test.cancel()
             _delete_now(app, *wizards)
+
+
+def _setup_wizard_shows_the_way_through():
+    """Every wizard page says which step it is and has one way on (#541).
+
+    The page draws its own head, so the title is on screen once, and the focus
+    lands on something that names step and title when the page changes. Next —
+    Finish on the last page — is the default and the one accent button, right
+    of Back, with Cancel apart on the left. Enter leads through all pages; the
+    window keeps its size on the way, also with a refused hotkey, the manual
+    engine fields or a microphone verdict showing, and stays inside a small
+    screen. The last page names the hotkey picked on the first."""
+    import copy
+
+    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLabel, QWizard
+
+    from listen_to_me import onboarding, theme
+    from listen_to_me.mic_test_widget import verdict
+    from listen_to_me.widgets import InfoButton
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+
+    class _FakeHotkeys:
+        @staticmethod
+        def validate(combo):
+            return "foo" not in combo
+
+    real = onboarding.Hotkeys
+    onboarding.Hotkeys = _FakeHotkeys
+    button = QWizard.WizardButton
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        before = copy.deepcopy(stub.cfg.data)
+        wizard = onboarding.OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        small = onboarding.OnboardingWizard(stub.cfg, probe=lambda _snapshot: {})
+        try:
+            engine = wizard.engine_page
+            for item in (wizard, small):
+                item.engine_page._probe_thread.join(5)
+            assert _process_events_until(app, lambda: engine.recommendation() is not None)
+            wizard.show()
+            app.processEvents()
+            size = wizard.size()
+
+            def same_size(what):
+                app.processEvents()
+                assert wizard.size() == size, (what, wizard.size(), size)
+
+            wizard._set_hotkey_error(onboarding._invalid_hotkey_reason("Ctrl + Foo"))
+            same_size("hotkey error")
+            wizard.hotkey_edit.set_combo("<ctrl>+<shift>+<f9>")
+            assert not wizard._hotkey_error.text()
+
+            ids = wizard.pageIds()
+            for number, page_id in enumerate(ids, start=1):
+                page = wizard.page(page_id)
+                assert wizard.currentPage() is page, (number, wizard.currentId())
+                same_size(page.title())
+                assert page.title() and page.subTitle()
+                step = f"Step {number} of {len(ids)}"
+                assert page.head.step_label.text() == step
+                focus = wizard.focusWidget()
+                named = focus.accessibleName()
+                assert named == f"{step}: {page.title()}", (type(focus).__name__, named)
+                assert focus.accessibleDescription() == page.subTitle()
+                titles = [
+                    label
+                    for label in wizard.findChildren(QLabel)
+                    if label.text() == page.title() and label.isVisible() and label.height()
+                ]
+                assert titles == [page.head.title_label], (page.title(), len(titles))
+                # Nothing on a page as it opens hides below the fold.
+                assert page.area.verticalScrollBar().maximum() == 0, page.title()
+
+                last = number == len(ids)
+                way_on = wizard.button(button.FinishButton if last else button.NextButton)
+                assert way_on.isDefault() and way_on.isVisible()
+                assert way_on.text() == ("&Finish" if last else "&Next"), way_on.text()
+                fill = way_on.grab().toImage().pixelColor(5, way_on.height() // 2).name()
+                assert fill == theme.ACCENT_FILL, (page.title(), fill)
+                cancel, back = wizard.button(button.CancelButton), wizard.button(button.BackButton)
+                assert not cancel.property("accent") and not back.property("accent")
+                assert cancel.x() < wizard.width() // 4 < way_on.x()
+                assert back.isVisible() == (number > 1)
+                if number > 1:
+                    assert back.text() == "&Back" and cancel.x() < back.x() < way_on.x()
+
+                if page is engine:
+                    engine.manual_radio.setChecked(True)
+                    same_size("manual fields")
+                    # The reason for the recommendation makes room for them.
+                    assert engine.rec_detail.isHidden()
+                    assert engine.area.verticalScrollBar().maximum() == 0
+                    engine.recommended_radio.setChecked(True)
+                    assert not engine.rec_detail.isHidden()
+                if page is wizard._audio_page:
+                    wizard.mic_test._say(*verdict({"peak": 0.01, "verdict": "quiet"}))
+                    same_size("microphone verdict")
+                if last:
+                    steps = wizard._next_steps_label
+                    assert "Ctrl + Shift + F9" in steps.text()
+                    # A longer hotkey than the one the page was built with.
+                    wizard.hotkey_edit.set_combo("<ctrl>+<alt>+<shift>+<print_screen>")
+                    wizard._on_page_changed(page_id)
+                    app.processEvents()
+                    row = steps.parentWidget()
+                    room = row.width() - InfoButton.SIZE - row.layout().spacing()
+                    text = steps.fontMetrics().horizontalAdvance(steps.text())
+                    assert steps.width() >= min(text, room), (
+                        f"wrapped with room to spare: {steps.width()} of {room} px, needs {text}"
+                    )
+                    wizard.hotkey_edit.set_combo("<ctrl>+<shift>+<f9>")
+                    wizard.chk_start_in_tray.setChecked(True)
+                QTest.keyClick(focus, Qt.Key.Key_Return)
+                app.processEvents()
+            assert wizard.result() == 1 and not wizard.isVisible()
+
+            # What Finish wrote: the two choices made, the recommendation, and
+            # nothing else.
+            expected = dict(before, **engine.recommendation().values)
+            expected.update(hotkey="<ctrl>+<shift>+<f9>", start_in_tray=True)
+            expected["language"] = before["language"]
+            changed = {
+                key: (stub.cfg.data.get(key), expected.get(key))
+                for key in expected.keys() | stub.cfg.data.keys()
+                if stub.cfg.data.get(key) != expected.get(key)
+            }
+            assert not changed, changed
+
+            class _ShortScreen:
+                def availableGeometry(self):
+                    return QRect(0, 0, 1024, 340)
+
+            small.screen = lambda: _ShortScreen()
+            small.show()
+            app.processEvents()
+            assert small.height() <= 340 - 40, small.height()  # the title bar's
+            next_button = small.button(button.NextButton)
+            bottom = next_button.mapTo(small, next_button.rect().bottomLeft()).y()
+            assert next_button.isVisible() and bottom < small.height(), bottom
+        finally:
+            onboarding.Hotkeys = real
+            for item in (wizard, small):
+                item.mic_test.cancel()
+            _delete_now(app, wizard, small)
 
 
 def _wizard_hotkey_error_follows_the_field():
@@ -22544,7 +24711,7 @@ def _settings_window_edits_the_new_options():
         window.chk_a_sys_enabled.setChecked(False)
         window.a_url_edit.setText("http://localhost:11434/v1")
         hint = window._a_destination_hint
-        assert "stays on it" in hint.text(), hint.text()
+        assert "stays on this computer" in hint.text(), hint.text()
         window.a_url_edit.setText("https://api.example.com/v1")
         assert "leaves this machine" in hint.text(), hint.text()
         assert "api.example.com" in hint.text()
@@ -22564,7 +24731,7 @@ def _settings_window_edits_the_new_options():
         assert window.chk_a_sys_enabled.accessibleDescription() == hint.text()
         window.chk_a_sys_enabled.setChecked(True)
         assert not hint.isHidden()
-        assert hint.text().startswith("The transcript of every recorded playback"), hint.text()
+        assert hint.text().startswith("The transcript of every recording is sent"), hint.text()
         assert window.chk_a_sys_enabled.accessibleDescription() == hint.text()
         # Plain text, never Qt's AutoText guess: the host comes out of a text
         # field, so a value with a "<" in it would otherwise be rendered as
@@ -23161,7 +25328,9 @@ def _picked_system_device_is_honoured_by_name():
             load([mic, mixer])
             assert "would be refused" in window._sys_audio_hint.text()
             pick(f"1: {mixer}")
-            assert "would be refused" not in window._sys_audio_hint.text()
+            assert window._sys_audio_hint.text() == (
+                "No loopback device found — the device above is recorded, whatever it captures."
+            ), window._sys_audio_hint.text()
             saved = window._collect()["system_audio"]
             assert (saved["device"], saved["device_name"]) == (1, mixer), saved
             assert not resolved(saved["device"], saved["device_name"], [mic, mixer]).refuse
@@ -23203,8 +25372,9 @@ def _picked_system_device_is_honoured_by_name():
 
 def _system_audio_hint_names_the_outputs_it_cannot_record():
     """The sentence the report was actually missing (#195): the card names the
-    outputs this machine has, says that none of them can be recorded directly,
-    and gives the platform's fix — in the order the user acts in.
+    outputs that cannot be recorded directly and gives the platform's fix — in
+    the order the user acts in, as a warning only while the source is in use,
+    and with no line at all once every output has its loopback device.
 
     A dropdown that can only ever offer input devices is not wrong, but on its
     own it is unusable: someone looking for "Speakers (Realtek)" has to read
@@ -23271,20 +25441,29 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
                 "win32",
             )
             assert "Stereo Mix" in help_text, help_text  # the platform took effect
-            hint = window._sys_audio_hint.text()
+            label, warning = window._sys_audio_hint, window._sys_audio_warning
+            hint = label.text()
             assert window._sys_candidates == 0
-            assert "⚠ No loopback device was found" in hint, hint
+            refused = "No loopback device found — a recording would be refused."
+            # The source is off (no hotkey): a fact, not an alarm.
+            assert warning.isHidden() and not warning.text(), warning.text()
+            assert hint.startswith(refused) and label.property("role") == "hint", hint
             assert (
-                "Your outputs are “Speakers (Realtek(R) Audio)” and “Jabra SPEAK 410 USB” "
-                "— none of them can be recorded directly on this build." in hint
+                "Not recordable directly: “Speakers (Realtek(R) Audio)” and "
+                "“Jabra SPEAK 410 USB”." in hint
             ), hint
             assert help_text in hint, hint
             # The order the user acts in: what is missing, then how to get it,
             # then the Refresh that picks it up without a restart.
-            assert hint.index("Your outputs are") < hint.index(help_text) < hint.index(
+            assert hint.index("Not recordable") < hint.index(help_text) < hint.index(
                 "Then press “Refresh”"
             ), hint
-            assert "no restart needed" in hint, hint
+            # In use, the refusal is a warning of its own, said once.
+            window.sys_hotkey_edit.setText("<ctrl>+<alt>+<shift>+<space>")
+            assert warning.text() == f"⚠ {refused}" and not warning.isHidden(), warning.text()
+            assert warning.property("role") == "warning"
+            assert refused not in label.text() and "Then press “Refresh”" in label.text()
+            assert label.property("role") == "hint"
 
             # --- shape 2: every output twinned (#194) — nothing to complain --
             help_text = _load_faked_system_devices(
@@ -23297,15 +25476,11 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
                 ["Speakers (Realtek(R) Audio)", "Jabra SPEAK 410 USB"],
                 "win32",
             )
-            hint = window._sys_audio_hint.text()
             assert window._sys_candidates == 2
-            assert "⚠" not in hint, hint
-            assert "Your outputs are" not in hint and "cannot be recorded" not in hint, hint
-            assert "Then press “Refresh”" not in hint, hint
-            # The platform's fix stays on screen even so: picking the monitor
-            # that belongs to the output actually in use is the part users get
-            # wrong.
-            assert help_text in hint, hint
+            assert label.isHidden() and not label.text(), label.text()
+            assert warning.isHidden() and not warning.text(), warning.text()
+            window.sys_hotkey_edit.setText("")
+            assert label.isHidden() and warning.isHidden()
 
             # --- shape 3: Linux monitors, one output without one ------------
             help_text = _load_faked_system_devices(
@@ -23317,14 +25492,10 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             hint = window._sys_audio_hint.text()
             assert "Monitor of" in help_text and "PipeWire" in help_text, help_text
             assert window._sys_candidates == 1
-            assert "⚠" not in hint, hint
-            # Named, and in the singular: there is a loopback device, just not
-            # for this output.
-            assert (
-                "No loopback device was found for “USB Speaker” — that output cannot "
-                "be recorded directly on this build." in hint
-            ), hint
-            assert help_text in hint, hint
+            # Only this output is named: there is a loopback device, just not
+            # for it, so nothing would be refused.
+            assert hint == f"Not recordable directly: “USB Speaker”. {help_text}", hint
+            assert warning.isHidden()
 
             # --- shape 4: one soundcard, four host APIs (the filter) --------
             # PortAudio lists every endpoint once per host API, plus two
@@ -23339,10 +25510,7 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             hint = window._sys_audio_hint.text()
             assert window._sys_candidates == 1, window._sys_candidates
             assert window._sys_missing_outputs == [], window._sys_missing_outputs
-            assert "cannot be recorded" not in hint and "Your outputs are" not in hint, hint
-            for phantom in _WINDOWS_PHANTOMS:
-                assert phantom not in hint, (phantom, hint)
-            assert help_text in hint, hint
+            assert not hint, hint
 
             # …and with no twin, the reported machine: ONE output named, the
             # one that exists, not six entries for one speaker.
@@ -23352,10 +25520,8 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             hint = window._sys_audio_hint.text()
             assert window._sys_candidates == 0
             assert window._sys_missing_outputs == [_ONE_SPEAKER], window._sys_missing_outputs
-            assert (
-                f"Your outputs are “{_ONE_SPEAKER}” — none of them can be recorded "
-                "directly on this build." in hint
-            ), hint
+            assert f"Not recordable directly: “{_ONE_SPEAKER}”." in hint, hint
+            assert help_text in hint, hint
             for phantom in _WINDOWS_PHANTOMS:
                 assert phantom not in hint, (phantom, hint)
             assert "and 3 more" not in hint, hint  # the bound spent on duplicates
@@ -23680,11 +25846,7 @@ def _gui_construction():
         # without touching the network, and (c) report BOTH outcomes and hand
         # the button back either way. Driven through the slots, never through
         # the worker: a check may not make a request or wait on a thread.
-        from listen_to_me.settings_ui import (
-            _A_TEST_IDLE,
-            _A_TEST_LABEL,
-            _A_TESTING_LABEL,
-        )
+        from listen_to_me.settings_ui import _A_TEST_LABEL, _A_TESTING_LABEL
 
         idle_width = _laid_out_width(window.a_test_button)
         window.a_test_button.setText(_A_TESTING_LABEL)
@@ -23765,7 +25927,7 @@ def _gui_construction():
             window._assistant_busy = True
             window.a_test_button.setEnabled(False)
             window.a_test_button.setText(_A_TESTING_LABEL)
-            window.a_test_cancel_button.setEnabled(True)
+            window._show_assistant_cancel(True)
             window.a_test_source_combo.setEnabled(False)
             drive()
             assert not window._assistant_busy
@@ -23789,7 +25951,7 @@ def _gui_construction():
         window._assistant_busy = True
         window.a_test_button.setEnabled(False)
         window.a_test_button.setText(_A_TESTING_LABEL)
-        window.a_test_cancel_button.setEnabled(True)
+        window._show_assistant_cancel(True)
         stale = window._assistant_gen
         # Cancel gives the keyboard focus back to Test connection instead of
         # letting Qt move it on to an unrelated control as Cancel disables.
@@ -23814,9 +25976,9 @@ def _gui_construction():
 
         # Cancel with nothing running is a no-op, not a status line claiming a
         # test was called off (the window-close path calls it unconditionally).
-        window.a_test_status.setText(_A_TEST_IDLE)
+        window.a_test_status.setText("")
         window._cancel_assistant_test()
-        assert window.a_test_status.text() == _A_TEST_IDLE, window.a_test_status.text()
+        assert window.a_test_status.text() == "", window.a_test_status.text()
 
         # "Reset to default…" asks before discarding an edited system prompt.
         # It is free text with no second copy anywhere, setPlainText drops the
@@ -24589,22 +26751,19 @@ def _gui_construction():
             )
             window._remove_target_row(configured)  # declined
             assert configured in window._target_rows, "a declined Remove dropped the row"
-            assert _FakeRemoveBox.asked and "Discord" in _FakeRemoveBox.asked[-1], (
-                _FakeRemoveBox.asked
-            )
+            assert "Discord (Ctrl + Alt + M)" in _FakeRemoveBox.asked[-1], _FakeRemoveBox.asked
             _FakeRemoveBox.answer = _RealRemoveBox.StandardButton.Yes
             window._remove_target_row(configured)  # confirmed
             assert configured not in window._target_rows
 
-            # A keybind hotkey_label() cannot parse renders as nothing, so the
-            # question must name the app alone rather than trailing an empty
-            # pair of brackets.
+            # One that is no combination is named as its field shows it.
             window._add_target_row(
                 {"name": "", "enabled": True, "mode": "hold", "hotkey": "not-a-combo"}
             )
             unparseable = window._target_rows[-1]
+            shown = unparseable.hotkey_edit.text()
             window._remove_target_row(unparseable)
-            assert "()" not in _FakeRemoveBox.asked[-1], _FakeRemoveBox.asked[-1]
+            assert shown and f"({shown})" in _FakeRemoveBox.asked[-1], _FakeRemoveBox.asked[-1]
             assert unparseable not in window._target_rows
 
             # The mute keybind is the third hotkey field in this window, and
@@ -24704,27 +26863,71 @@ def _gui_construction():
         # Layout regression guard: the horizontal scroll bar is always off, so
         # a page whose minimum width exceeds the viewport is silently clipped
         # at the right edge (one over-long combo item once did this to
-        # General). Visit every page at the default window size and check the
+        # General). Visit every page at the default and at the smallest window
+        # size, there also with all that can open or appear on it, and check the
         # scroll content ends up no wider than its viewport. First-visit side
         # effects stay suppressed: the Engine hardware probe would race the
         # stale-generation asserts below, the Updates check would hit the
         # network.
-        from PySide6.QtWidgets import QScrollArea
+        from PySide6.QtWidgets import QAbstractSpinBox, QScrollArea, QWidget
 
         window._status_probed = True
         window._updates_auto_checked = True
         window.show()
         app.processEvents()
-        for title in window._page_index:
-            window._show_page(title)
-            app.processEvents()
-            page = window.stack.widget(window._page_index[title])
-            for scroll in page.findChildren(QScrollArea):
-                inner_w = scroll.widget().width()
-                viewport_w = scroll.viewport().width()
-                assert inner_w <= viewport_w, (
-                    f"{title} page clipped: content {inner_w}px > viewport {viewport_w}px"
-                )
+
+        def pages_fit(state: str) -> dict[str, int]:
+            """The width of each page's content, once it is found to fit."""
+            widths = {}
+            for title in window._page_index:
+                window._show_page(title)
+                for _ in range(3):  # a layout inside a layout settles late
+                    app.processEvents()
+                page = window.stack.widget(window._page_index[title])
+                for spin in page.findChildren(QAbstractSpinBox):
+                    # A page that wants more height than it gets cuts them first.
+                    assert not spin.isVisible() or spin.height() >= spin.minimumSizeHint().height(), (
+                        f"{title} page ({state}): {spin.text()!r} is {spin.height()} px high"
+                    )
+                for scroll in page.findChildren(QScrollArea):
+                    inner_w = scroll.widget().width()
+                    viewport_w = scroll.viewport().width()
+                    assert inner_w <= viewport_w, (
+                        f"{title} page clipped ({state}): "
+                        f"content {inner_w}px > viewport {viewport_w}px"
+                    )
+                    widths[title] = inner_w
+            return widths
+
+        from listen_to_me.collapsible import Expandable
+
+        pages_fit("default size")
+        default_size = window.size()
+        window.resize(window.minimumSize())
+        folded = pages_fit("smallest window")
+        sections = [
+            section for section in window.findChildren(QWidget)
+            if isinstance(section, Expandable) and not section.is_expanded()
+        ]
+        cancels = (
+            window.a_test_cancel_button, window.diag_cancel_button, window.mic_test.cancel_button,
+        )
+        fallback_on = window.fallback_card.enabled_box.isChecked()
+        for section in sections:
+            section.set_expanded(True)
+        for cancel in cancels:  # there only while a test runs
+            cancel.show()
+        window.fallback_card.enabled_box.setChecked(True)
+        opened = pages_fit("smallest window, all open")
+        # A scroll bar that appears must not take its width off the page.
+        assert opened == folded, (folded, opened)
+        window.fallback_card.enabled_box.setChecked(fallback_on)
+        for cancel in cancels:
+            cancel.hide()
+        for section in sections:
+            section.set_expanded(False)
+        window.resize(default_size)
+        app.processEvents()
         # Stat-card click routing, with the window still shown: a click lands
         # on the card's child QLabel in practice — the label ignores the press
         # and Qt must propagate it to the card's mouseReleaseEvent handler.
@@ -24760,22 +26963,26 @@ def _gui_construction():
         # Status-card formatters: every probe shape renders a clear verdict.
         fmt_cuda = window._format_cuda_status
         assert fmt_cuda({"available": True, "count": 1, "error": None}).startswith("✓")
-        assert fmt_cuda({"available": False, "count": 0, "error": None}).startswith("✗")
+        no_gpu = {"available": False, "count": 0, "error": None}
+        assert fmt_cuda(no_gpu).startswith("Not found")  # a fact, not a failure
+        assert fmt_cuda(no_gpu, "faster-whisper", "cuda").startswith("✗")
         assert fmt_cuda({"available": False, "count": 0, "error": "no ctranslate2"}).startswith("✗")
         # The verdict names the backend it is about — "faster-whisper can use
         # it" under a Parakeet setup read as if the selected engine could not.
         gpu = {"available": True, "count": 1, "error": None}
         assert "the faster-whisper backend" in fmt_cuda(gpu)
         assert "the Parakeet backend" in fmt_cuda(gpu, "parakeet")
-        assert "Parakeet" in fmt_cuda({"available": False, "count": 0, "error": None}, "parakeet")
+        assert "Parakeet" in fmt_cuda(no_gpu, "parakeet")
         assert "OpenVINO" in fmt_cuda(gpu, "openvino")
         fmt_ov = window._format_openvino_status
-        assert fmt_ov({"installed": False, "devices": [], "error": None}).startswith("✗")
+        no_openvino = {"installed": False, "devices": [], "error": None}
+        assert fmt_ov(no_openvino).startswith("Not installed")
+        assert fmt_ov(no_openvino, "openvino").startswith("✗")
         ov_ok = fmt_ov(
             {"installed": True, "devices": [{"device": "GPU", "name": "Intel Arc"}], "error": None}
         )
         assert ov_ok.startswith("✓") and "Intel Arc" in ov_ok
-        assert fmt_ov({"installed": True, "devices": [], "error": "boom"}).startswith("⚠")
+        assert fmt_ov({"installed": True, "devices": [], "error": "boom"}).startswith("✗")
         fmt_model = window._format_model_status
         assert fmt_model({"target": "small", "cached": True, "error": None}).startswith("✓")
         assert "not downloaded" in fmt_model({"target": "small", "cached": False, "error": None})
@@ -24788,12 +26995,11 @@ def _gui_construction():
             "cuda": {"available": False, "count": 0, "error": None},
             "openvino": {"installed": False, "devices": [], "error": None},
             "model": {"target": "small", "cached": False, "error": None},
-            "backend": "faster-whisper",
         }
         window._on_hw_done(1, probe)  # stale → dropped
         assert window.hw_cuda_label.text() == "Not checked yet."
         window._on_hw_done(2, probe)
-        assert window.hw_cuda_label.text().startswith("✗") and not window._hw_busy
+        assert window.hw_cuda_label.text().startswith("Not found") and not window._hw_busy
 
         # Neither status-card button has a Cancel to take the focus while the
         # probe runs, so the one pressed gets it back when the result lands —
@@ -24889,7 +27095,7 @@ def _gui_construction():
             window.hotkey_test_button.setFocus()
             window._test_hotkey()
             prompt = window.hotkey_test_status.text()
-            assert prompt == "Press Ctrl+Alt+M now…", prompt
+            assert prompt == "Press Ctrl + Alt + M now…", prompt
             assert window.hotkey_test_button.accessibleDescription() == prompt
             window._finish_hotkey_test("done")
             assert window.focusWidget() is window.hotkey_test_button, window.focusWidget()
@@ -24946,11 +27152,12 @@ def _gui_construction():
         window._on_update_check_failed("the server did not answer in time.")
         failed = window.update_status.text()
         assert re.fullmatch(
-            r"Update check failed at \d{2}:\d{2}: the server did not answer in time\.",
-            failed,
+            r"Tried at \d{2}:\d{2}: the server did not answer in time\.", failed,
         ), failed
         assert window.update_status.property("role") == "error"
-        assert window.update_check_button.accessibleDescription() == failed
+        # Read out with the headline, which says what was tried.
+        voiced = window.update_check_button.accessibleDescription()
+        assert voiced == f"Update check failed. {failed}", voiced
 
         # Idle guard: a hotkey press still queued in App is applied before the
         # state is read, so a test can't take the microphone/listener while a
@@ -25189,8 +27396,8 @@ def _gui_construction():
         dialog = HotkeyCaptureDialog(None)
         # What the display line shows is voiced on the dialog (no control there
         # takes focus), refusals included.
-        dialog._set_display("(unsupported key — try another)", refusal=True)
-        assert dialog.accessibleDescription() == "(unsupported key — try another)"
+        dialog._set_display("Unsupported key — try another", refusal=True)
+        assert dialog.accessibleDescription() == "Unsupported key — try another"
 
         # The first-run wizard: build, exercise the backend-dependent device
         # rows of its manual engine fields, then apply — the chosen values must
@@ -25899,7 +28106,7 @@ def _assistant_destination_names_where_a_recording_goes():
     ):
         for enabled in (True, False):
             text = destination(url, enabled=enabled)
-            assert "this computer" in text and "stays on it" in text, (url, text)
+            assert "stays on this computer" in text, (url, text)
             assert "leaves this machine" not in text, (url, text)
             assert "unencrypted" not in text, (url, text)
 
@@ -25928,7 +28135,7 @@ def _assistant_destination_names_where_a_recording_goes():
     # not use.
     off = destination("https://api.example.com/v1", enabled=False)
     assert off.startswith("Switched on, this sends the transcript"), off
-    assert remote.startswith("The transcript of every recorded playback is sent to"), remote
+    assert remote.startswith("The transcript of every recording is sent to"), remote
     # Same destination either way — only the tense may differ.
     assert off.endswith(remote.split("to ", 1)[1]), off
 
@@ -25946,7 +28153,7 @@ def _assistant_destination_names_where_a_recording_goes():
     for blind in ("", "   ", None, "http://[oops", "http://", "not a url"):
         for enabled in (True, False):
             text = destination(blind, enabled=enabled)
-            assert "stays on it" not in text, (blind, text)
+            assert "stays on this computer" not in text, (blind, text)
             assert "leaves this machine" not in text, (blind, text)
             assert "“" not in text, (blind, text)  # no host to quote
 
@@ -26044,6 +28251,178 @@ def _assistant_connection_fields_show_their_shape():
             app.processEvents()
 
 
+def _assistant_page_folds_its_details():
+    """Settings → Assistant opens with its rarely changed values folded away.
+
+    What is folded still counts: it is saved as stored, the header names it and
+    follows edits and a reset, "Find a setting" opens the section around it —
+    and an opened prompt box shows the whole built-in prompt. The line that
+    names where system audio is sent is never one of the folded things."""
+    from PySide6.QtWidgets import QScrollArea
+
+    from listen_to_me.collapsible import Collapsible
+    from listen_to_me.config import DEFAULT_ASSISTANT_PROMPT, DEFAULT_SYSTEM_AUDIO_PROMPT
+    from listen_to_me.settings_search import SEPARATOR
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stored = stub.cfg["assistant"]
+        stored.update(temperature=0.55, timeout=45, system_prompt="answer in rhyme")
+        window = SettingsWindow(stub)
+        window._screen_clamped = True  # the default size, whatever this screen offers
+        try:
+            window.show()
+            window._show_page("Assistant")
+            app.processEvents()
+            page = window.stack.currentWidget()
+            advanced, mic, system = page.findChildren(Collapsible)
+            sections = (advanced, mic, system)
+            titles = [section.title() for section in sections]
+            assert titles == ["Advanced", "Instructions", "Instructions"], titles
+            assert not any(section.is_expanded() for section in sections)
+            assert window._a_destination_hint.isVisible()
+
+            def summary(section) -> str:
+                return section.header.accessibleDescription().split(", ", 1)[1]
+
+            # Folded values are the stored ones, and saved unchanged.
+            assert summary(advanced) == "Temperature 0.55 · timeout 45 s", summary(advanced)
+            assert (summary(mic), summary(system)) == ("Customized", "Default")
+            collected = window._collect()["assistant"]
+            for key in ("temperature", "timeout", "system_prompt"):
+                assert collected[key] == stored[key], (key, collected[key])
+            assert collected["system_audio"] == stored["system_audio"]
+
+            window.a_temp_spin.setValue(1)
+            window.a_timeout_spin.setValue(90)
+            assert summary(advanced) == "Temperature 1.00 · timeout 90 s", summary(advanced)
+            window.a_sys_prompt_edit.setPlainText("write the minutes")
+            assert summary(system) == "Customized" and summary(mic) == "Customized"
+            window.a_sys_prompt_edit.setPlainText("  ")  # saved as the default
+            assert summary(system) == "Default"
+            window.a_prompt_edit.setPlainText(DEFAULT_ASSISTANT_PROMPT + " And rhyme.")
+            assert summary(mic) == "Customized"
+            window.a_prompt_edit.setPlainText(DEFAULT_ASSISTANT_PROMPT)
+            window._reset_prompt()
+            assert summary(mic) == "Default"
+
+            search = window.settings_search
+            search.refresh()
+            target = next(
+                widget for key, (title, widget) in search._index.items()
+                if title == "Assistant" and "timeout" in key.rsplit(SEPARATOR, 1)[0].lower()
+            )
+            window._show_page("General")
+            window._go_to_setting("Assistant", target)
+            assert advanced.is_expanded() and window.a_timeout_spin.isVisible()
+            assert window.focusWidget() is window.a_timeout_spin, window.focusWidget()
+            assert not mic.is_expanded() and not system.is_expanded()
+            advanced.set_expanded(False)
+
+            window.a_sys_prompt_edit.setPlainText(DEFAULT_SYSTEM_AUDIO_PROMPT)
+            assert (window.width(), window.height()) == (980, 720), window.size()
+            for section, edit in (
+                (mic, window.a_prompt_edit), (system, window.a_sys_prompt_edit),
+            ):
+                section.set_expanded(True)
+                app.processEvents()
+                last = edit.document().lastBlock()
+                bottom = edit.blockBoundingGeometry(last).translated(edit.contentOffset()).bottom()
+                assert edit.verticalScrollBar().maximum() == 0, "the built-in prompt scrolls"
+                assert bottom <= edit.viewport().height(), (bottom, edit.viewport().height())
+                section.set_expanded(False)
+
+            # The height a page has left goes to the prompt that is open, and to
+            # no card while all are folded. With one card alone on the page:
+            # Windows makes no window as high as all three would take.
+            def settle() -> None:
+                for _ in range(3):  # the card's new size hint, then the page's layout
+                    app.processEvents()
+
+            cards = [section.parentWidget() for section in sections]
+            room = page.findChild(QScrollArea).viewport().height()
+            for section, edit in (
+                (mic, window.a_prompt_edit), (system, window.a_sys_prompt_edit),
+            ):
+                for card in cards:
+                    card.setVisible(card is section.parentWidget())
+                settle()
+                card = section.parentWidget()
+                folded = card.height()
+                assert folded < room // 3, (folded, room)
+                section.set_expanded(True)
+                settle()
+                needed = edit.minimumHeight()  # for the whole built-in prompt
+                assert edit.height() > needed + 50, (edit.height(), needed, room)
+                section.set_expanded(False)
+                settle()
+                assert card.height() == folded, (card.height(), folded)
+        finally:
+            _delete_now(app, window)
+
+
+def _assistant_test_offers_cancel_while_it_runs():
+    """The connection test's Cancel is on screen only while a test runs, and the
+    keyboard focus is handed over before a button goes: to Cancel at the start,
+    back to Test connection at every end."""
+    import threading
+
+    from listen_to_me import assistant
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    answer = threading.Event()
+
+    def wait_for_answer(*_args, **_kwargs):
+        answer.wait(20)
+        return "Too late."
+
+    real_refine, before = assistant.refine, set(threading.enumerate())
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        test, cancel, status = window.a_test_button, window.a_test_cancel_button, window.a_test_status
+        try:
+            assistant.refine = wait_for_answer
+            window.show()
+            window._show_page("Assistant")
+            app.processEvents()
+            assert not cancel.isVisible() and not cancel.isEnabled()
+            assert not status.isVisible(), "an empty status line takes a row"
+            for end in (
+                window._cancel_assistant_test,
+                lambda: window._on_assistant_tested(window._assistant_gen, "Fine."),
+                lambda: window._on_assistant_test_failed(window._assistant_gen, "refused"),
+            ):
+                test.setFocus()
+                test.click()
+                assert window._assistant_busy
+                assert cancel.isVisible() and cancel.isEnabled()
+                assert window.focusWidget() is cancel, window.focusWidget()
+                assert status.isVisible() and "waiting up to" in status.text(), status.text()
+                end()
+                assert not window._assistant_busy
+                assert not cancel.isVisible() and not cancel.isEnabled()
+                assert window.focusWidget() is test, window.focusWidget()
+                assert status.isVisible()
+            # Somebody who moved on keeps their place.
+            test.click()
+            window.a_url_edit.setFocus()
+            window._cancel_assistant_test()
+            assert window.focusWidget() is window.a_url_edit, window.focusWidget()
+        finally:
+            answer.set()
+            for thread in set(threading.enumerate()) - before:
+                thread.join(5)
+            assistant.refine = real_refine
+            _delete_now(app, window)
+
+
 def _saved_empty_prompt_shows_what_was_stored():
     """BR-06 (#489): a prompt field saved empty shows the built-in prompt the
     save stored for it.
@@ -26097,6 +28476,7 @@ def _save_refuses_an_assistant_profile_with_no_prompt():
     the new options`: the real parser imports pynput, which needs an X display
     the CI runner has not got, and a modal box would hang this run."""
     from listen_to_me import settings_ui as _settings_module
+    from listen_to_me.collapsible import Collapsible
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
 
@@ -26152,6 +28532,8 @@ def _save_refuses_an_assistant_profile_with_no_prompt():
 
             def _refused(broken, named, reason, field):
                 _FakeCriticalBox.shown.clear()
+                for section in window.findChildren(Collapsible):
+                    section.set_expanded(False)
                 collected = window._collect()
                 collected["assistant"] = broken
                 assert window._validate(collected) is False, (named, reason)
@@ -26161,6 +28543,7 @@ def _save_refuses_an_assistant_profile_with_no_prompt():
                 # The page the field is on, and the field itself: focus is
                 # what scrolls it into view and what a screen reader reads.
                 assert window.focusWidget() is field, (named, reason)
+                assert field.isVisibleTo(window), f"{named}: {reason} — the field is folded away"
 
             good = values["assistant"]
             # A blank prompt, per profile — and never the other profile's box.
@@ -26442,8 +28825,7 @@ def _settings_updates_lists_the_release_history():
             )
             updater.can_self_update = lambda: False
             assert window.update_list.accessibleName() == "Release history"
-            assert not window.update_more_button.isEnabled()
-            assert window.update_more_button.toolTip()
+            assert window.update_more_button.isHidden()
 
             def labels():
                 return [lst.item(row).text() for row in range(lst.count())]
@@ -26458,7 +28840,7 @@ def _settings_updates_lists_the_release_history():
             assert marked() == [3], labels()
             assert _update_verdict(window.update_status.text()) == "3 newer releases available."
             assert window.update_more_hint.text() == f"Showing {step} of 30 releases."
-            assert window.update_more_button.isEnabled()
+            assert not window.update_more_button.isHidden()
             # The latest is preselected and installable.
             assert lst.currentRow() == 0
             assert "v2026.07.30.1" in window.update_changelog.toPlainText()
@@ -26515,7 +28897,7 @@ def _settings_updates_lists_the_release_history():
             assert "v2026.07.25.1" in window.update_changelog.toPlainText()
             assert window.update_more_hint.text() == f"Showing {2 * step} of 30 releases."
             assert marked() == [3]
-            # The last step greys the button out: keyboard focus goes to the
+            # The last step takes the button away: keyboard focus goes to the
             # list the rows went into, not to whatever follows in Tab order.
             window.show()
             window.update_more_button.setFocus()
@@ -26524,17 +28906,16 @@ def _settings_updates_lists_the_release_history():
             assert lst.count() == 30
             assert window.focusWidget() is lst, window.focusWidget()
             assert lst.currentRow() == 5, "focus moved the selection"
-            # Everything listed: no more to show, and the button says so.
+            # Everything listed: no more to show, and no button for it.
             assert window.update_more_hint.text() == "Showing all 30 releases."
-            assert not window.update_more_button.isEnabled()
-            assert window.update_more_button.toolTip()
+            assert window.update_more_button.isHidden()
             window._show_more_releases()
             assert lst.count() == 30
 
             # A check empties the list and says why the button is out; its
             # result starts over at the default window.
             window._check_updates()
-            assert lst.count() == 0 and not window.update_more_button.isEnabled()
+            assert lst.count() == 0 and window.update_more_button.isHidden()
             assert not button.isEnabled() and button.toolTip() == _INSTALL_CHECKING_TIP
             window._on_update_check_done(releases)
             assert lst.count() == step and lst.currentRow() == 0
@@ -26546,13 +28927,16 @@ def _settings_updates_lists_the_release_history():
             window.update_more_button.click()
             window.update_more_button.click()
             assert window.update_more_hint.text() == "Showing the latest 30 releases."
-            assert not window.update_more_button.isEnabled()
-            assert "releases page" in window.update_more_button.toolTip()
+            assert window.update_more_button.isHidden()
+            assert "releases page" in window.update_more_hint.toolTip()
 
             # Nothing newer: the running build is preselected, changelog shown.
             running(30)
             window._on_update_check_done(releases)
-            assert _update_verdict(window.update_status.text()) == "You're on the latest version."
+            assert _update_verdict(window.update_check_button.accessibleDescription()) == (
+                "Up to date."
+            )
+            assert window.update_status.text().startswith("Checked at ")
             assert lst.count() == step and marked() == [0]
             assert lst.currentRow() == 0
             assert "v2026.07.30.1" in window.update_changelog.toPlainText()
@@ -26571,7 +28955,7 @@ def _settings_updates_lists_the_release_history():
             window._on_update_check_done(releases)
             assert lst.count() == 30 and not marked()
             assert _update_verdict(window.update_status.text()) == "30 newer releases available."
-            assert not window.update_more_button.isEnabled()
+            assert window.update_more_button.isHidden()
 
             # Running a build the list does not carry, nothing newer: older
             # rows only, none marked, the first one shown but not installable.
@@ -26585,13 +28969,144 @@ def _settings_updates_lists_the_release_history():
             # Nothing published at all.
             window._on_update_check_done([])
             assert lst.count() == 0 and window.update_more_hint.isHidden()
-            assert not window.update_more_button.isEnabled()
+            assert window.update_more_button.isHidden()
             assert not button.isEnabled() and "nothing to install" in button.toolTip()
         finally:
             updater.current_version, updater.can_self_update = real_current, real_self_update
             _settings_module.threading = real_threading
             window.deleteLater()
             app.processEvents()
+
+
+def _updates_page_says_each_thing_once():
+    """Settings → Updates: the line under the headline is hidden where it would
+    repeat it, the release history says in one line why it is empty instead of
+    showing an empty box, and the install button is only there once a newer
+    release is known. The installed version sits level with its label."""
+    import threading
+    import types
+
+    from PySide6.QtCore import QPoint
+
+    from listen_to_me import settings_ui as _settings_module
+    from listen_to_me import updater
+    from listen_to_me.settings_ui import SettingsWindow
+
+    class _Unstarted:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    def mk(day):
+        tag = f"v2026.07.{day:02d}.1"
+        return updater.Release(
+            tag=tag, name=tag, body="- One\n- Two\n- Three\n- Four\n- Five\n- Six",
+            published_at=f"2026-07-{day:02d}T00:00:00Z", html_url="https://github.com/x",
+            prerelease=False, asset_url="https://github.com/a.exe", asset_name="a.exe",
+            asset_size=2 * 1024 * 1024,
+        )
+
+    app = _themed_qapp()
+    releases = [mk(day) for day in range(30, 0, -1)]
+    real_current, real_self_update = updater.current_version, updater.can_self_update
+    real_threading = _settings_module.threading
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            _settings_module.threading = types.SimpleNamespace(
+                Thread=_Unstarted, Event=threading.Event
+            )
+            updater.can_self_update = lambda: True
+            updater.current_version = lambda: (2026, 7, 27, 1)
+            headline, line = window.update_banner_title, window.update_status
+            why, lst = window.update_empty_hint, window.update_list
+            assert why.text() == "Not checked yet." and window.update_button.isHidden()
+            window.show()
+            window._show_page("Updates")  # starts a check, which never answers here
+
+            def settle() -> None:
+                for _ in range(4):
+                    app.processEvents()
+
+            def empty(reason: str) -> None:
+                settle()
+                assert not lst.isVisible() and not window.update_more_button.isVisible()
+                assert why.isVisible() and reason in why.text(), why.text()
+                # The title, one line and the margins; as a list it is over 300 px.
+                assert window._release_box.height() < 8 * why.fontMetrics().height(), (
+                    window._release_box.height()
+                )
+                assert window.update_button.isHidden(), "an install button with nothing to install"
+
+            def baseline(widget) -> int:
+                middle = widget.mapTo(window, QPoint(0, 0)).y() * 2 + widget.height()
+                return round(middle / 2)
+
+            assert headline.text() == "Checking for updates…" and not line.isVisible()
+            # The hidden line is still what the focused button reads out.
+            assert window.update_check_button.accessibleDescription() == headline.text()
+            empty("Waiting")
+            value = window.update_current_label
+            [label] = [
+                w for w in value.parentWidget().parentWidget().findChildren(type(value))
+                if w.text() == "Installed:"
+            ]
+            for other in (label, window.update_check_button):
+                assert abs(baseline(value) - baseline(other)) <= 1, (
+                    baseline(value), baseline(other),
+                )
+
+            window._on_update_check_failed("no connection")
+            assert line.isVisible() and headline.text() not in line.text()
+            assert line.text().endswith("no connection"), line.text()
+            empty("failed")
+
+            # An update: as many bullets as there may be, one action.
+            window._check_updates()
+            window._on_update_check_done(releases)
+            settle()
+            assert headline.text() == "Update available: v2026.07.30.1 (2.0 MB)", headline.text()
+            assert line.isVisible() and line.text().startswith("3 newer releases available. ")
+            assert window._update_bullets_label.text().count("<li>") == 5
+            button = window.update_button
+            assert button.isVisible() and button.isEnabled()
+            assert button.text() == "Download && install…"
+            assert lst.isVisible() and lst.height() >= lst.minimumHeight() and not why.isVisible()
+            more = window.update_more_button
+            assert more.isVisible() and more.width() <= more.sizeHint().width(), more.width()
+            # An older row cannot be installed; the button stays and says why.
+            lst.setCurrentRow(5)
+            assert button.isVisible() and not button.isEnabled() and button.toolTip()
+            lst.setCurrentRow(0)
+
+            # The download's own line, too, and its progress once there is one.
+            window._update_download_label = "v2026.07.30.1"
+            window._set_update_banner_headline("Downloading v2026.07.30.1…")
+            window._set_update_status("Downloading v2026.07.30.1…")
+            assert not line.isVisible()
+            window._on_update_progress(1024 * 1024, 2 * 1024 * 1024)
+            assert line.isVisible() and "1.0 MB of 2.0 MB" in line.text(), line.text()
+
+            # A failed check after one that worked keeps the list and its offer.
+            window._check_updates()
+            empty("Waiting")
+            window._on_update_check_failed("no connection")
+            settle()
+            assert lst.isVisible() and lst.count() and not why.isVisible()
+            assert button.isVisible() and button.isEnabled()
+
+            updater.current_version = lambda: (2026, 7, 30, 1)
+            window._on_update_check_done(releases)
+            assert button.isHidden() and headline.text() == "Up to date"
+            window._on_update_check_done([])
+            empty("No releases found.")
+        finally:
+            updater.current_version, updater.can_self_update = real_current, real_self_update
+            _settings_module.threading = real_threading
+            window.hide()
+            _delete_now(app, window)
 
 
 def _home_stat_cards_are_buttons():
@@ -26724,7 +29239,7 @@ def _home_stat_cards_are_buttons():
             box.addWidget(label)
         box.addStretch(1)
 
-    title, value, detail = "Microphone", "System default", "max. 300 s per recording"
+    title, value, detail = "Microphone", "System default", "up to 5 min per recording"
     host = QWidget()
     row = QHBoxLayout(host)
     row.setSpacing(10)
@@ -26791,6 +29306,220 @@ def _home_stat_cards_are_buttons():
     assert not alive, f"{alive} of {len(cards)} destroyed cards are still referenced"
     assert opened == [index for index in range(24) if index % 2], opened
     return ring_note
+
+
+def _home_leads_to_the_option():
+    """Each Home card and quick action lands on the field it names — page open,
+    field on screen and focused — instead of on top of a page to search. Every
+    first visit counts: a page never shown has no layout to scroll by yet."""
+    from PySide6.QtWidgets import QPushButton, QScrollArea
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    for backend, model_field in (
+        ("faster-whisper", "model_combo"),
+        ("openvino", "model_combo"),
+        ("parakeet", "pk_model_combo"),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = _StubApp(Path(tmp))
+            stub.cfg.data["backend"] = backend
+            window = SettingsWindow(stub)
+            window._status_probed = True  # no hardware probe on opening Engine
+            window._updates_auto_checked = True  # …and no update check on Updates
+            try:
+                home = window.home
+                for longest, label in ((90, "1 min 30 s"), (float("inf"), "5 min"), (300, "5 min")):
+                    stub.cfg.data["max_seconds"] = longest  # no length at all: the default
+                    home.refresh()
+                    assert home.card_mic.detail.text() == f"up to {label} per recording", longest
+                window.show()
+                app.processEvents()
+                quick = {b.text(): b for b in home.findChildren(QPushButton) if b.property("quick")}
+                for control, page, field in (
+                    (home.card_language, "Engine", "language_combo"),
+                    (home.card_model, "Engine", model_field),
+                    (quick["Engine"], "Engine", "backend_combo"),
+                    (quick["Mic"], "Audio", "mic_test_button"),
+                    (home.card_mic, "Audio", "input_combo"),
+                    (quick["Hotkey"], "General", "hotkey_edit"),
+                ):
+                    window._show_page("Home")
+                    app.processEvents()
+                    control.click()
+                    app.processEvents()
+                    assert window.stack.currentIndex() == window._page_index[page], field
+                    widget = getattr(window, field)
+                    # Parakeet greys the language out: shown, with the reason
+                    # below it, but a disabled field takes no focus.
+                    focused = window.focusWidget() is widget
+                    assert focused or not widget.isEnabled(), f"{field} is not focused"
+                    view = window.stack.currentWidget().findChild(QScrollArea).viewport()
+                    rect = widget.rect().translated(widget.mapTo(view, widget.rect().topLeft()))
+                    assert widget.isVisible() and view.rect().contains(rect), (field, rect)
+                assert not window.mic_test._running, "the shortcut started the test"
+                for control, page in (
+                    (quick["Updates"], "Updates"),
+                    (quick["Help"], "Help"),
+                    (home._open_history_button, "History"),
+                ):
+                    window._show_page("Home")
+                    control.click()
+                    assert window.stack.currentIndex() == window._page_index[page], page
+                # A window without the field still opens the page.
+                window._show_page("Home")
+                window.language_combo, field = None, window.language_combo
+                home.card_language.click()
+                window.language_combo = field
+                assert window.stack.currentIndex() == window._engine_index
+            finally:
+                window.hide()
+                _delete_now(app, window)
+
+
+def _home_stamps_follow_the_day():
+    """"Today" on Home is not still there the next morning: the window stays
+    open over midnight, over a suspend, or behind another one."""
+    import time
+
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    real_time = time.time
+    offset = 0.0
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        # Noon, so neither the run's own time of day nor a clock change
+        # between the days moves an entry over midnight.
+        day = time.localtime()
+        noon = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 12, 0, 0, 0, 0, -1))
+        offset = noon - real_time()
+        time.time = lambda: real_time() + offset
+        window = None
+        try:
+            # The stub's own entry is from this minute, which may be the same one.
+            stub.history.clear()
+            stub.history.add("Said today.", timestamp=noon - 60)
+            window = SettingsWindow(stub)
+            home = window.home
+            timer = home._midnight_timer
+            assert not timer.isActive(), "the clock runs for a window nobody sees"
+            window.show()
+            app.processEvents()
+
+            def stamp() -> str:
+                (label,) = (
+                    label for label in home._recent_frame.findChildren(QLabel)
+                    if label.toolTip() == full
+                )
+                return label.text()
+
+            # The full stamp stays reachable, and names the Copy button.
+            full = time.strftime("%Y-%m-%d %H:%M", time.localtime(noon - 60))
+            assert stamp() == "Today 11:59", stamp()
+            names = [b.accessibleName() for b in home._recent_frame.findChildren(QPushButton)]
+            assert f"Copy the transcript from {full}" in names, names
+
+            # On screen: one shot, shortly after the coming midnight.
+            midnight = time.mktime((day.tm_year, day.tm_mon, day.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+            assert timer.isActive() and timer.isSingleShot()
+            due = time.time() + timer.remainingTime() / 1000
+            assert midnight - 1 < due < midnight + 5, due - midnight
+            (label,) = (w for w in home._recent_frame.findChildren(QLabel) if w.toolTip() == full)
+            offset += 86400
+            timer.timeout.emit()
+            assert stamp() == "Yesterday 11:59", stamp()
+            assert label.text() == "Yesterday 11:59", "the row was rebuilt under its user"
+            assert timer.isActive(), "only the first midnight is caught"
+
+            # A suspend stops that timer's clock: activating the window asks.
+            offset += 86400
+            app.sendEvent(window, QEvent(QEvent.Type.WindowActivate))
+            assert stamp() == full, stamp()
+
+            # Hidden: nothing runs, and coming back asks again.
+            offset -= 86400
+            window.hide()
+            assert not timer.isActive()
+            window.show()
+            assert stamp() == "Yesterday 11:59", stamp()
+        finally:
+            time.time = real_time
+            if window is not None:
+                window.hide()
+                _delete_now(app, window)
+
+
+def _home_fits_its_transcripts():
+    """Five two-line transcripts and nothing else to report: the Home page
+    shows them at the window's default size without a scroll bar, each heading
+    closer to what it names than to what is above it."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QLabel, QScrollArea
+
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        for number in range(6):
+            stub.history.add(f"Entry {number}")
+        window = SettingsWindow(stub)
+        window._screen_clamped = True  # the default size, whatever this screen offers
+        try:
+            window.show()
+            app.processEvents()
+            home = window.home
+
+            def rows() -> list:
+                labels = home._recent_frame.findChildren(QLabel)
+                return [label for label in labels if label.text().startswith("Entry")]
+
+            assert [label.text() for label in rows()] == [f"Entry {n}" for n in (5, 4, 3, 2, 1)]
+            # Half a line more than one, measured: the font differs by machine.
+            probe = rows()[0]
+            text = "Entry"
+            while probe.fontMetrics().horizontalAdvance(text) < 1.5 * probe.width():
+                text += " word"
+            for _ in range(5):
+                stub.history.add(text)
+            home._refresh_recent()
+            app.processEvents()
+            line = probe.fontMetrics().lineSpacing()
+            assert all(2 * line <= label.height() < 3 * line for label in rows()), (
+                [label.height() for label in rows()]
+            )
+            scroll = home.findChild(QScrollArea)
+            # Windows' own font leaves no more than a pixel or two to spare.
+            spare = line if sys.platform == "win32" else 0
+            assert scroll.verticalScrollBar().maximum() <= spare, scroll.verticalScrollBar().maximum()
+
+            inner = scroll.widget()
+
+            def top(widget) -> int:
+                return widget.mapTo(inner, QPoint(0, 0)).y()
+
+            headings = [w for w in inner.findChildren(QLabel) if w.property("role") == "section"]
+            quick = home._glyph_buttons[0][0]
+            gaps = []
+            for heading, above, below in zip(
+                headings, (home._hero, quick), (home.card_model, home._recent_frame), strict=True
+            ):
+                text_top = top(heading) + (heading.height() - heading.fontMetrics().height()) // 2
+                text_end = text_top + heading.fontMetrics().height()
+                before, after = text_top - top(above) - above.height(), top(below) - text_end
+                assert before >= 1.5 * after, (heading.text(), before, after)
+                gaps.append((before, after))
+            assert gaps[0] == gaps[1], gaps
+        finally:
+            window.hide()
+            _delete_now(app, window)
 
 
 def _hero_and_icon_contrast():
@@ -26920,6 +29649,444 @@ def _info_button_and_hotkey_dialog():
         assert dlg._ok_button.toolTip().strip(), "disabled OK button has no tooltip"
     finally:
         _delete_now(app, dlg)
+
+
+def _hotkey_dialog_guides_without_resizing():
+    """The key picker tells what fits the moment and keeps its size (#541): how
+    to start, then, with two modifiers, that these alone will do. Its texts
+    differ in length, and the buttons moved with every one of them."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+
+    from listen_to_me import theme, widgets
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+    dialog = widgets.HotkeyCaptureDialog()
+    display, instruction = dialog._display, dialog._instruction
+    sizes = set()
+
+    def key(kind, code, text=""):
+        event = QKeyEvent(kind, code, Qt.KeyboardModifier.NoModifier, text)
+        QApplication.sendEvent(dialog, event)
+        for _ in range(3):
+            app.processEvents()
+        sizes.add((dialog.size().toTuple(), dialog.sizeHint().toTuple()))
+        role = display.property("role")
+        needed = display.heightForWidth(display.width())
+        assert needed <= display.height(), (display.text(), needed, display.height())
+        return display.text(), role, instruction.text()
+
+    press, release = QEvent.Type.KeyPress, QEvent.Type.KeyRelease
+    try:
+        dialog.show()
+        app.processEvents()
+        sizes.add((dialog.size().toTuple(), dialog.sizeHint().toTuple()))
+        start = widgets._HOW_TO_START
+        waiting = (widgets._WAITING, "hint", start)
+        assert (display.text(), display.property("role"), instruction.text()) == waiting
+        assert key(press, Qt.Key.Key_A, "a") == (widgets._NEEDS_MODIFIER, "error", start)
+        assert dialog.accessibleDescription() == widgets._NEEDS_MODIFIER
+        assert key(press, Qt.Key.Key_Control) == ("Ctrl + …", "", start)
+        assert key(press, Qt.Key.Key_VolumeUp) == (widgets._UNSUPPORTED, "error", start)
+        assert key(release, Qt.Key.Key_Control) == waiting, "one modifier was kept"
+        key(press, Qt.Key.Key_Control)
+        text, role, hint = key(press, Qt.Key.Key_Alt)
+        assert (text, role) == ("Ctrl + Alt + …", "") and "Enter" in hint, (text, role, hint)
+        assert dialog.accessibleDescription() == text and dialog._ok_button.isEnabled()
+        key(press, Qt.Key.Key_Shift)
+        text, role, hint = key(press, Qt.Key.Key_Meta)
+        assert text == "Ctrl + Alt + Shift + Win + …", text
+        for code in (Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_Shift, Qt.Key.Key_Meta):
+            text, role, hint = key(release, code)
+        assert text == "Ctrl + Alt + Shift + Win" and "Enter or click OK" in hint, (text, hint)
+        real, widgets.Hotkeys = widgets.Hotkeys, _RefusingHotkeys
+        try:
+            text, role, hint = key(press, Qt.Key.Key_Return, "\r")
+        finally:
+            widgets.Hotkeys = real
+        assert role == "error" and text.endswith("Win is not a valid combination"), text
+        # A refused key replaces the modifiers on screen, so nothing is left to confirm.
+        assert key(press, Qt.Key.Key_A, "a") == (widgets._NEEDS_MODIFIER, "error", start)
+        assert not dialog._ok_button.isEnabled()
+        assert len(sizes) == 1, sizes
+        with _fake_pynput():
+            key(press, Qt.Key.Key_Control)
+            key(press, Qt.Key.Key_Alt)
+            key(release, Qt.Key.Key_Alt)
+            key(release, Qt.Key.Key_Control)
+            key(press, Qt.Key.Key_Return, "\r")
+        assert dialog.result_combo == "<ctrl>+<alt>", dialog.result_combo
+    finally:
+        _delete_now(app, dialog)
+
+
+class _RefusingHotkeys:
+    validate = staticmethod(lambda _combo: False)
+
+
+def _info_button_sits_on_its_text_line():
+    """The (i) button is as large as it says, and its centre — like the BETA
+    badge's — is on the centre line of the text beside it wherever a helper
+    places it. A hint it belongs to takes one line when that fits and otherwise
+    the full width, with the button still in view."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QCheckBox, QLabel, QSlider, QVBoxLayout, QWidget
+
+    from listen_to_me import widgets
+    from listen_to_me.onboarding_engine import hint_with_info
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _themed_qapp()
+    size, with_beta_badge = widgets.InfoButton.SIZE, widgets.with_beta_badge
+    text = "Only drops listed phrases when the recording itself was silent or too quiet."
+
+    def _host(row, width: int):
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(row)
+        layout.addStretch(1)
+        host.resize(width, 200)
+        host.show()
+        app.processEvents()
+        return host
+
+    def _centre(row, widget) -> float:
+        return widget.mapTo(row, QPoint(0, 0)).y() + widget.height() / 2
+
+    def _button(row):
+        button = row.findChild(widgets.InfoButton)
+        assert (button.width(), button.height()) == (size, size), button.size()
+        assert button.grab().toImage().width() == size * button.devicePixelRatio()
+        return button
+
+    beside = {
+        "badge": with_beta_badge(QCheckBox("Option"), "Tip"),
+        "info": SettingsWindow._with_info(QCheckBox("Option"), "Tip"),
+        "label": widgets.make_label_with_info("Label:", "Tip"),
+    }
+    for name, row in beside.items():
+        host = _host(row, 600)
+        try:
+            control = row.findChild(QCheckBox) or row.findChild(QLabel)
+            line = _centre(row, control)
+            assert abs(_centre(row, _button(row)) - line) <= 1, name
+            for badge in row.findChildren(QLabel):
+                if badge.property("role") == "beta":
+                    assert abs(_centre(row, badge) - line) <= 1, "BETA badge off the line"
+                    assert badge.height() < size, "the badge is stretched over the row"
+            assert row.height() <= max(size, control.sizeHint().height()), f"{name}: taller row"
+        finally:
+            _delete_now(app, host)
+
+    def _hint():
+        label = QLabel(text)
+        label.setWordWrap(True)
+        return label
+
+    for name, build in (
+        ("settings", lambda: SettingsWindow._with_info(_hint(), "Tip")),
+        ("wizard", lambda: hint_with_info(text, "Tip")),
+    ):
+        for width in (900, 300):
+            row = build()
+            host = _host(row, width)
+            try:
+                label, button = row.findChild(QLabel), _button(row)
+                line_height = label.fontMetrics().height()
+                rows = round(label.contentsRect().height() / line_height)
+                spacing = row.layout().spacing()
+                gap = button.geometry().left() - label.geometry().right() - 1
+                assert gap == spacing, f"{name} {width}: {gap} px between the text and its (i)"
+                assert button.geometry().right() < width, f"{name} {width}: the (i) is cut off"
+                if width == 900:
+                    assert rows == 1, f"{name}: a hint that fits is wrapped into {rows} lines"
+                else:
+                    assert rows > 1, f"{name}: a hint that does not fit is on one line"
+                    assert label.width() == width - spacing - size, (
+                        f"{name}: a wrapped hint uses {label.width()} of {width} px"
+                    )
+                first = label.y() + label.contentsRect().top() + line_height / 2
+                assert abs(_centre(row, button) - first) <= 1, f"{name} {width}: (i) off the line"
+            finally:
+                _delete_now(app, host)
+
+    # Restyled along with the rest; the arrow keys are the only way in without
+    # a mouse.
+    slider = QSlider(Qt.Orientation.Horizontal)
+    try:
+        slider.setValue(50)
+        slider.show()
+        QTest.keyClick(slider, Qt.Key.Key_Right)
+        assert slider.value() == 51, slider.value()
+        assert slider.height() >= 18, "the slider's handle does not fit"
+    finally:
+        _delete_now(app, slider)
+
+
+def _forms_of_the_settings_pages_line_up():
+    """On every settings page a form's label is level with its one-line field,
+    and that of a radio group with the first button, at a larger font too; the
+    number fields of a card are equally wide, whatever they show; a BETA badge
+    is not stretched over its row."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QFormLayout, QLabel, QRadioButton, QStyle, QWidget
+
+    from listen_to_me.collapsible import Expandable
+    from listen_to_me.qtutil import _is_one_line
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.widgets import InfoButton
+
+    app = _themed_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg.data["history_days"] = 1
+        window = SettingsWindow(stub)
+        try:
+            days = window.history_days_spin
+            assert days.text() == "1 day", days.text()
+            window.fallback_card.enabled_box.setChecked(True)
+            for section in window.findChildren(QWidget):
+                if isinstance(section, Expandable):
+                    section.set_expanded(True)
+            # A form that did not exist when the window was built.
+            window._add_app({"name": "", "enabled": True, "mode": "hold", "hotkey": ""})
+            window.show()
+
+            def _middle(widget, inside=None) -> float:
+                rect = widget.rect() if inside is None else inside
+                top = widget.mapTo(window, QPoint(0, 0)).y() + rect.y()
+                return top + rect.height() / 2
+
+            def _set_size(points: float) -> None:
+                # On each widget: with the app's style sheet they do not follow
+                # the window's font.
+                font = window.font()
+                font.setPointSizeF(points)
+                for widget in (window, *window.findChildren(QWidget)):
+                    widget.setFont(font)
+
+            role = QFormLayout.ItemRole
+            for size in (10.0, 14.0):
+                _set_size(size)
+                assert days.font().pointSizeF() == size, days.font().pointSizeF()
+                seen = {"field": 0, "radio": 0}
+                for index in range(window.stack.count()):
+                    # Not _show_page: that would probe devices and ask GitHub.
+                    window.stack.setCurrentIndex(index)
+                    for _ in range(3):
+                        app.processEvents()
+                    for form in window.stack.currentWidget().findChildren(QFormLayout):
+                        for row in range(form.rowCount()):
+                            items = (form.itemAt(row, part) for part in (role.LabelRole, role.FieldRole))
+                            label, field = (item.widget() if item else None for item in items)
+                            if not isinstance(label, QLabel) or not label.text() or field is None:
+                                continue
+                            if not label.isVisible():
+                                continue
+                            radio = field.findChild(QRadioButton)
+                            if radio is None and not _is_one_line(field):
+                                continue
+                            seen["field" if radio is None else "radio"] += 1
+                            text = QStyle.alignedRect(  # where the label paints it
+                                Qt.LayoutDirection.LeftToRight, label.alignment(),
+                                label.fontMetrics().size(0, label.text()), label.contentsRect(),
+                            )
+                            off = _middle(label, text) - _middle(radio or field)
+                            # Heights are whole pixels, so half of one on each side.
+                            assert abs(off) <= 1.5, f"{size} pt, {label.text()!r}: {off} px off"
+                assert seen["field"] >= 20 and seen["radio"] == 3, seen
+
+            groups = {
+                "audio": (
+                    window.max_seconds_spin, window.auto_stop_spin, window.sys_max_seconds_spin,
+                ),
+                "engine": (window.beam_spin, window.cpu_threads_spin),
+                "fallback": (
+                    window.fallback_card.threshold_spin, window.fallback_card.interval_spin,
+                ),
+                "assistant": (window.a_temp_spin, window.a_timeout_spin),
+                "history": (window.history_max_spin, days, window.recording_days_spin),
+            }
+
+            def _widths(name: str) -> set[int]:
+                app.processEvents()
+                return {spin.width() for spin in groups[name]}
+
+            _set_size(10.0)
+            for index in range(window.stack.count()):
+                window.stack.setCurrentIndex(index)
+                app.processEvents()
+            for name in groups:
+                assert len(_widths(name)) == 1, f"{name}: number fields {_widths(name)} px wide"
+            before = _widths("history")
+            window.stack.setCurrentIndex(window._history_index)
+            days.setFocus()
+            days.selectAll()
+            QTest.keyClicks(days, "12")  # "1" is a day, "12" are days
+            assert days.value() == 12 and days.text() == "12 days", days.text()
+            assert _widths("history") == before, "the plural moves the field's edge"
+
+            badges = [
+                label for label in window.findChildren(QLabel) if label.property("role") == "beta"
+            ]
+            assert len(badges) >= 3, len(badges)
+            for badge in badges:
+                assert badge.height() < InfoButton.SIZE, f"a BETA badge {badge.height()} px high"
+        finally:
+            window.force_close()
+            _delete_now(app, window)
+
+
+def _pages_share_their_edges():
+    """What a page of the settings window starts with, and every card on it,
+    has the same left and right edge as on the other pages, also where the
+    window is wider than a page gets: then the page is in the middle. On History
+    "Show more" begins where the transcript above it does, and so does "Show
+    less"."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QFrame, QGroupBox, QLabel, QPushButton, QScrollArea
+
+    from listen_to_me import qtutil, theme
+    from listen_to_me import settings_ui as _settings_module
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _themed_qapp()
+
+    def _edges(window) -> dict[tuple[int, int], set[str]]:
+        """The room left and right of every card, and the pages that have it."""
+        edges = {}
+        for name, index in window._page_index.items():
+            window.stack.setCurrentIndex(index)
+            for _ in range(3):
+                app.processEvents()
+            page = window.stack.currentWidget()
+            cards = page.findChildren(QGroupBox) + page.findChildren(QFrame, "hero")
+            if name == "History":
+                cards += [f for f in page.findChildren(QFrame) if f.property("card") == "row"]
+            areas = [
+                area for area in page.findChildren(QScrollArea)
+                if area.verticalScrollBar().isVisible()
+                and area.verticalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAlwaysOn
+            ]
+            for card in cards:
+                if card.isVisible():
+                    left = card.mapTo(page, QPoint(0, 0)).x()
+                    # A page's own bar lies in its margin (fit_page); only the
+                    # list of History makes room for one that comes and goes.
+                    bars = sum(
+                        area.width() - area.viewport().width()
+                        for area in areas if area.isAncestorOf(card)
+                    )
+                    right = page.width() - left - card.width() - bars
+                    edges.setdefault((left, right), set()).add(name)
+        return edges
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # A narrower page instead of a wider window: a small screen has no room for one.
+        real_width = qtutil.PAGE_WIDTH
+        qtutil.PAGE_WIDTH = 640
+        try:
+            window = SettingsWindow(_StubApp(Path(tmp)))
+        finally:
+            qtutil.PAGE_WIDTH = real_width
+        try:
+            window._refresh_history()
+            window.show()
+            for wider in (0, 1):  # an odd rest is rounded the same way on each page
+                window.resize(window.width() + wider, window.height())
+                edges = _edges(window)
+                assert len(edges) == 1, edges
+                (left, right), pages = edges.popitem()
+                width = window.stack.width()
+                assert abs(left - right) <= 1 and width - left - right == 640 - 40, (
+                    left, right, width
+                )
+                assert {"Home", "Engine", "History"} <= pages, pages
+            assert window._help_browser.width() == 640 - 40, window._help_browser.width()
+        finally:
+            window.force_close()
+            _delete_now(app, window)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        for entry in stub.history.entries():
+            stub.history.remove(entry["text"])
+        long_text = " ".join(["Every word of the meeting"] * 80)
+        stub.history.add(long_text)
+        window = SettingsWindow(stub)
+        try:
+            window._refresh_history()
+            window.show()
+            edges = _edges(window)
+            assert len(edges) == 1, edges
+            assert {"Home", "Engine", "History"} <= next(iter(edges.values())), edges
+
+            window.stack.setCurrentIndex(window._history_index)
+            app.processEvents()
+            listed = window._history_inner
+            body = next(b for b in listed.findChildren(QLabel) if "Every word" in b.text())
+            more = next(
+                b for b in listed.findChildren(QPushButton)
+                if b.text() == _settings_module._HISTORY_MORE_LABEL
+            )
+
+            def _first_ink(widget) -> int:
+                """Where the text of `widget` starts, in the list's coordinates."""
+                image = listed.grab().toImage()
+                at = widget.mapTo(listed, QPoint(0, 0))
+                ground = QColor(theme.tokens()["base"]).lightness()
+                return next(
+                    x for x in range(at.x(), at.x() + widget.width())
+                    if any(
+                        abs(image.pixelColor(x, y).lightness() - ground) > 90
+                        for y in range(at.y(), at.y() + widget.height())
+                    )
+                )
+
+            for label in (_settings_module._HISTORY_MORE_LABEL, _settings_module._HISTORY_LESS_LABEL):
+                assert more.text() == label
+                off = _first_ink(more) - _first_ink(body)
+                assert abs(off) <= 2, f"{label!r} starts {off} px off the transcript"
+                more.click()
+                app.processEvents()
+        finally:
+            window.force_close()
+            _delete_now(app, window)
+
+
+def _footer_buttons_keep_their_distance():
+    """Close, Apply and Save stand 8 px apart: with the style's default spacing
+    they touched, and Close is one slip away from Apply."""
+    from PySide6.QtWidgets import QPushButton
+
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _themed_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        try:
+            window.show()
+            app.processEvents()
+            footer = [
+                next(b for b in window.findChildren(QPushButton) if b.text() == label)
+                for label in ("&Close", "&Apply", "&Save")
+            ]
+            gaps = [
+                right.geometry().left() - left.geometry().right() - 1
+                for left, right in zip(footer, footer[1:])
+            ]
+            assert gaps == [8, 8], gaps
+            assert window.minimumSizeHint().width() <= window.minimumWidth(), (
+                "the footer widens the window"
+            )
+        finally:
+            _delete_now(app, window)
 
 
 def _own_hotkey_operates_no_control():
@@ -27199,6 +30366,281 @@ def _tested_hotkey_operates_no_control():
             _delete_now(app, window)
 
 
+def _duration_field_reads_and_takes_durations():
+    """The two "Max recording length" fields hold seconds and speak in
+    durations. Whatever is typed counts at once — Ctrl+S saves mid-word — and a
+    bare number keeps the unit the field showed before the typing. An odd value
+    nobody touches stays what it is."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QFocusEvent
+    from PySide6.QtTest import QTest
+
+    from listen_to_me.duration_spin import DurationSpinBox
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+    field = DurationSpinBox()
+    field.setRange(10, 3600)
+    field.show()
+    try:
+        for start, typed, seconds, shown in (
+            (300, "10", 600, "10 min"),
+            (45, "30", 30, "30 s"),
+            (300, "0.5", 30, "30 s"),  # a value below a minute on the way changes no unit
+            (3600, "20", 1200, "20 min"),
+            (300, "90 s", 90, "1 min 30 s"),
+            (300, "1 min 30 s", 90, "1 min 30 s"),
+            (300, "1:30", 90, "1 min 30 s"),
+            (300, "1 h", 3600, "1 h"),
+            (300, "1.5 min", 90, "1 min 30 s"),
+            (300, "1,5 min", 90, "1 min 30 s"),
+            (300, "7 cats", 300, "5 min"),
+            (300, "-", 300, "5 min"),
+            (300, "60", 3600, "1 h"),
+            (300, "90", 90, "1 min 30 s"),  # too many minutes, so seconds
+            (300, "600", 600, "10 min"),
+            (300, "2 h", 3600, "1 h"),
+            (300, "2 s", 10, "10 s"),
+            (300, "9" * 400, 3600, "1 h"),
+        ):
+            field.setValue(start)
+            field.selectAll()
+            QTest.keyClicks(field, typed)
+            assert field.value() == seconds, (typed[:12], field.value())
+            QTest.keyClick(field, Qt.Key.Key_Return)
+            assert (field.value(), field.text()) == (seconds, shown), (typed[:12], field.text())
+            # Leaving the field does what Return does. The event Qt sends then,
+            # not setFocus(): that sends none in a window that is not active.
+            field.setValue(start)
+            field.selectAll()
+            QTest.keyClicks(field, typed)
+            app.sendEvent(field, QFocusEvent(QEvent.Type.FocusOut, Qt.FocusReason.TabFocusReason))
+            assert (field.value(), field.text()) == (seconds, shown), (typed[:12], field.text())
+        for value, up, down in (
+            (60, 70, 50), (110, 120, 100), (120, 180, 110), (150, 180, 120),
+            (95, 100, 90), (10, 20, 10), (3600, 3600, 3540),
+        ):
+            for key, after in ((Qt.Key.Key_Up, up), (Qt.Key.Key_Down, down)):
+                field.setValue(value)
+                QTest.keyClick(field, key)
+                assert field.value() == after, (value, key, field.value())
+        # Wide enough for every text, not only for the two limits Qt measures.
+        field.setValue(59 * 60 + 50)
+        room = field.sizeHint().width() - field.fontMetrics().horizontalAdvance(field.text())
+        field.setRange(3590, 3590)
+        needed = field.sizeHint().width() - field.fontMetrics().horizontalAdvance(field.text())
+        # 1 px: Qt rounds the text up together with the suffix, not alone.
+        assert room >= needed - 1, f"the longest duration does not fit: {room} px, not {needed}"
+    finally:
+        _delete_now(app, field)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.cfg["max_seconds"] = 95
+        window = SettingsWindow(stub)
+        try:
+            assert window.max_seconds_spin.text() == "1 min 35 s"
+            assert window.sys_max_seconds_spin.text() == "15 min"
+            assert window._collect()["max_seconds"] == 95
+            assert window._collect()["system_audio"]["max_seconds"] == 900
+            window.auto_stop_spin.setValue(4)
+            assert window.auto_stop_spin.text() == "4 s"
+        finally:
+            _delete_now(app, window)
+
+        # Far beyond what a spin box holds: the limit, never a window that does
+        # not open.
+        general = ("max_seconds", "beam_size", "history_max", "history_days", "cpu_threads")
+        for number in (10**12, -(10**12), 1e308, 10**400):
+            for key in general:
+                stub.cfg[key] = number
+            stub.cfg["system_audio"]["max_seconds"] = number
+            stub.cfg["assistant"]["timeout"] = number
+            stub.cfg["overlay"]["preview_seconds"] = number
+            window = SettingsWindow(stub)
+            try:
+                if number in (10**12, 1e308):
+                    assert window.max_seconds_spin.text() == "1 h"
+                    assert window.sys_max_seconds_spin.text() == "1 h"
+                elif number < 0:
+                    assert window.max_seconds_spin.text() == "10 s"
+            finally:
+                _delete_now(app, window)
+
+
+def _general_lines_show_only_when_they_say_something():
+    """Settings → General: the hotkey is tested from its own row, whose status
+    line exists only while it has text — also once a success has faded — and
+    the SSL warning only while the box is ticked, saved or not."""
+    from PySide6.QtWidgets import QLabel
+
+    from listen_to_me import qtutil
+    from listen_to_me.settings_ui import SettingsWindow
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        window = SettingsWindow(stub)
+        try:
+            row = window.hotkey_edit.parentWidget()
+            assert window.hotkey_test_button.parentWidget() is row
+            form, status = window._general_form, window.hotkey_test_status
+            assert not form.isRowVisible(status) and status.isHidden()
+            window._set_hotkey_test_status("Press Ctrl + Alt + Space now…")
+            assert form.isRowVisible(status) and not status.isHidden()
+            fade = []
+            real, qtutil.QTimer = qtutil.QTimer, type(
+                "_Now", (), {"singleShot": staticmethod(lambda _ms, slot: fade.append(slot))}
+            )
+            try:
+                window._set_hotkey_test_status("Hotkey works ✓", success=True)
+            finally:
+                qtutil.QTimer = real
+            assert form.isRowVisible(status) and len(fade) == 1
+            fade[0]()
+            assert not form.isRowVisible(status), "an empty status row stays"
+
+            network = window.chk_insecure_ssl.parentWidget().parentWidget()
+            (warning,) = [
+                label for label in network.findChildren(QLabel) if label.text().startswith("⚠")
+            ]
+            assert warning.isHidden(), "the warning shows while the option is off"
+            window.chk_insecure_ssl.setChecked(True)
+            assert not warning.isHidden() and warning.property("role") == "warning"
+            window.chk_insecure_ssl.setChecked(False)
+            assert warning.isHidden()
+        finally:
+            _delete_now(app, window)
+
+        stub.cfg["insecure_ssl"] = True
+        window = SettingsWindow(stub)
+        try:
+            shown = [
+                label.text() for label in window.findChildren(QLabel)
+                if label.text().startswith("⚠ Disables TLS") and not label.isHidden()
+            ]
+            assert shown, "a saved insecure_ssl opens without its warning"
+        finally:
+            _delete_now(app, window)
+
+
+def _footer_says_what_is_not_saved():
+    """The footer reads "Unsaved changes" exactly while the window holds
+    something Save would write: after an edit on any page, on an app row added
+    later too, gone once the value is back or a tray choice moved the config
+    under the open window. A confirmation or an error keeps the line."""
+    from listen_to_me.choices import language_label
+    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.qtutil import set_status_feedback
+
+    app = _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        window = SettingsWindow(stub)
+        note, timer = window.footer_status, window._unsaved_timer
+        note_text = "Unsaved changes"
+
+        def shown() -> str:
+            """The note once the debounce has run — by hand, not by the clock.
+            An edit that did not arm it leaves the old text."""
+            if timer.isActive():
+                timer.stop()
+                timer.timeout.emit()
+            return note.text()
+
+        try:
+            assert timer.isSingleShot() and 100 <= timer.interval() <= 500
+            assert shown() == "", "a fresh window claims an edit"
+            spin, line, box = window.max_seconds_spin, window.a_url_edit, window.chk_beep
+            prompt, slider = window.initial_prompt_edit, window.beep_volume_slider
+            combo, days = window.clipboard_combo, window.history_days_spin
+            temperature = window.a_temp_spin
+            for name, edit, undo in (
+                ("spin box", lambda: spin.setValue(600), lambda: spin.setValue(300)),
+                ("text field", lambda: line.setText("x"),
+                 lambda: line.setText(window.cfg["assistant"]["base_url"])),
+                ("check box", box.toggle, box.toggle),
+                ("radio button", lambda: window.rb_hold.setChecked(True),
+                 lambda: window.rb_toggle.setChecked(True)),
+                ("long text", lambda: prompt.setPlainText("x"), lambda: prompt.setPlainText("")),
+                ("slider", lambda: slider.setValue(slider.value() - 5),
+                 lambda: slider.setValue(slider.value() + 5)),
+                ("dropdown", lambda: combo.setCurrentIndex(2),
+                 lambda: combo.setCurrentText(window._saved_label)),
+                ("day count", lambda: days.setValue(days.value() + 1),
+                 lambda: days.setValue(days.value() - 1)),
+                ("decimal", lambda: temperature.setValue(temperature.value() + 0.1),
+                 lambda: temperature.setValue(window.cfg["assistant"]["temperature"])),
+            ):
+                window._saved_label = combo.currentText()
+                edit()
+                assert timer.isActive(), f"{name}: the edit is not noticed"
+                assert shown() == note_text, name
+                assert note.property("role") == "hint", name
+                undo()
+                assert shown() == "", f"{name}: the note outlives the undone edit"
+
+            # An app row added while the window is open, edited and removed.
+            rows = len(window._target_rows)
+            window._add_target_row({"name": "", "enabled": False, "mode": "hold", "hotkey": ""})
+            assert shown() == note_text
+            added = window._target_rows[-1]
+            window._saved_snapshot = window._collect()
+            window._on_edited()
+            assert shown() == ""
+            added.chk_enabled.setChecked(True)
+            assert shown() == note_text, "a new row's editors are not watched"
+            added.chk_enabled.setChecked(False)
+            assert shown() == ""
+            window._remove_target_row(added)
+            assert len(window._target_rows) == rows and shown() == note_text
+            window._saved_snapshot = window._collect()
+            window._on_edited()
+            assert shown() == ""
+
+            # The tray writes the same keys: no edit, no note — and an unsaved
+            # choice the tray then makes too is none any more.
+            stub.cfg["language"] = "de"
+            window.sync_language()
+            assert shown() == ""
+            window._select_combo(window.language_combo, language_label("fr"))
+            assert shown() == note_text
+            stub.cfg["language"] = "fr"
+            window.sync_language()
+            assert shown() == "", "the tray's language left the note behind"
+            window.chk_o_enabled.toggle()
+            assert shown() == note_text
+            stub.cfg["overlay"]["enabled"] = window.chk_o_enabled.isChecked()
+            window.sync_overlay()
+            assert shown() == "", "the tray's choice left the note behind"
+            stub.cfg["assistant"]["enabled"] = not stub.cfg["assistant"]["enabled"]
+            window.sync_assistant()
+            assert shown() == ""
+            # A device known by its index alone: the late scan is no edit.
+            stub.cfg["input_device"] = 3
+            window.sync_input_device()
+            window._show_page("Audio")
+            assert shown() == "", "opening the Audio page reads as an edit"
+
+            # A confirmation has the line, then the truth has it again.
+            spin.setValue(600)
+            set_status_feedback(note, "Settings applied ✓", success=True)
+            assert shown() == "Settings applied ✓"
+            window._footer_status_timer.timeout.emit()
+            assert note.text() == note_text and note.property("role") == "hint"
+            spin.setValue(300)
+            assert shown() == ""
+            set_status_feedback(note, "Could not open your browser", error=True)
+            spin.setValue(600)
+            assert shown() == "Could not open your browser"
+            window._footer_status_timer.timeout.emit()
+            assert note.property("role") == "error"
+        finally:
+            _delete_now(app, window)
+
+
 def _settings_search_popup_and_disambiguation():
     """SettingsSearch widens its completer popup to >= 400 px and disambiguates
     duplicate labels on the same page so neither Audio max-length setting is
@@ -27219,7 +30661,7 @@ def _settings_search_popup_and_disambiguation():
             audio_max = [
                 key
                 for key in window.settings_search._index
-                if "Max recording length (s)" in key and key.endswith("Audio")
+                if "Max recording length" in key and key.endswith("Audio")
             ]
             assert len(audio_max) == 2, f"expected 2 Audio max-length entries, got {audio_max}"
             lowered = [k.lower() for k in audio_max]
@@ -27229,6 +30671,92 @@ def _settings_search_popup_and_disambiguation():
             assert len(targets) == 2, "duplicate Audio max-length entries point to the same widget"
         finally:
             _delete_now(app, window)
+
+
+def _whats_new_entries_are_complete():
+    """The What's new dialog shows each entry whole (#541): its text ends as a
+    sentence, no line is cut off, and the dialog is as high as that takes, up
+    to the screen — then the list scrolls. It opens with the focus on Close.
+
+    With the longest entries CHANGELOG.md has, which two lines each were given
+    before — two of them where the dialog has to show them whole: with all five
+    at a large font it would be higher than Windows makes a window on a small
+    screen. A build without the file is checked with one long entry."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QLabel
+
+    from listen_to_me import changelog, theme, whats_new_dialog
+
+    app = _ensure_qapp()
+    theme.apply_theme(app)
+
+    brief = whats_new_dialog._brief
+    assert brief("Short. Second sentence.") == "Short."
+    assert brief("Said once. (#541)") == brief("Said once (#532, #534).") == "Said once."
+    assert brief('It reads "Failed at 14:02. Try again" now. More.') == (
+        'It reads "Failed at 14:02. Try again" now.'
+    )
+    long = "Settings → Engine (off by default) switches to the second engine — {} — and back; {}."
+    assert brief(long.format("the processor of this PC " * 5, "it says so " * 8)) == (
+        "Settings → Engine switches to the second engine and back."
+    )
+    # No place to stop early: the sentence stays, whatever its length.
+    assert brief("word " * 60) == f"{('word ' * 60).strip()}."
+
+    entries = [entry for section in changelog.parse_changelog() for entry in section.entries]
+    entries.append(changelog.ChangelogEntry("Added", "A long one", "word " * 60))
+    for entry in entries:
+        text = brief(entry.detail)
+        assert not entry.detail or text[-1:] in ".!?…", (entry.title, text)
+        assert text.count("(") == text.count(")") and text.count('"') % 2 == 0, text
+        assert "(#" not in text, text
+    entries.sort(key=lambda entry: -len(brief(entry.detail)))
+
+    class _Screen:
+        def __init__(self, height):
+            self._height = height
+
+        def availableGeometry(self):
+            return QRect(0, 0, 1920, self._height)
+
+    real, real_font = changelog.latest_highlights, app.font()
+    try:
+        # Several font sizes: whether the scroll bar of the still low dialog
+        # stays behind depends on where the lines break.
+        for height, points, count in (*((1040, points, 2) for points in range(9, 14)), (400, 10, 5)):
+            changelog.latest_highlights = lambda limit=5, count=count: ("Unreleased", entries[:count])
+            font = app.font()
+            font.setPointSize(points)
+            app.setFont(font)
+            dialog = whats_new_dialog.WhatsNewDialog(None)
+            try:
+                dialog.screen = lambda height=height: _Screen(height)
+                dialog.show()
+                app.processEvents()
+                focus = dialog.focusWidget()
+                assert focus is dialog.close_button, type(focus).__name__
+                bullets = [
+                    label for label in dialog.findChildren(QLabel) if label.text().startswith("• ")
+                ]
+                assert len(bullets) == min(count, len(entries)), len(bullets)
+                for label in bullets:
+                    need = label.heightForWidth(label.width())
+                    assert label.height() >= need, (label.text(), label.height(), need)
+                hidden = dialog.summary_area.verticalScrollBar().maximum()
+                assert dialog.frameGeometry().height() <= height, dialog.frameGeometry()
+                if height > 1000:
+                    assert hidden == 0, hidden
+                    spare = dialog.summary_area.height() - dialog._summary_card.heightForWidth(
+                        dialog.summary_area.width()
+                    )
+                    assert spare == 0, f"{spare} px more than the entries need"
+                else:
+                    assert hidden > 0, "a list higher than the screen does not scroll"
+            finally:
+                _delete_now(app, dialog)
+    finally:
+        changelog.latest_highlights = real
+        app.setFont(real_font)
 
 
 def _home_whats_new_and_persistent_update_state():
@@ -27320,7 +30848,7 @@ def _home_whats_new_and_persistent_update_state():
 
             assert stub.available_update is release, stub.available_update
             assert tray._act_updates is not None
-            assert tray._act_updates.text().startswith(f"Update available ({future_tag})"), (
+            assert _shown(tray._act_updates).startswith(f"Update available ({future_tag})"), (
                 tray._act_updates.text()
             )
             nav_item = window.nav.item(window._nav_row["Updates"])
@@ -27871,7 +31399,8 @@ def _running_engine_is_named():
             stub.check()
             assert "Parakeet" in shown()[0] and shown()[2] == "Auto-detect", shown()
             tray._menu.aboutToShow.emit()
-            assert tray._language_menu.title() == "Dictation language: Auto-detect"
+            title = _shown(tray._language_menu.menuAction())
+            assert title == "Dictation language: Auto-detect", title
             tray._fill_language_menu()
             (note,) = tray._language_menu.actions()
             assert note.text() == tray_module._LANGUAGE_PARAKEET_NOTE
@@ -28270,6 +31799,7 @@ def _run_checks(checks, imports=()) -> int:
             lines.append(f"FAIL {name}\n{traceback.format_exc()}")
         finally:
             foreground._shell_in_front = shell_in_front
+            _delete_leftovers()
 
     for name, fn in checks:
         check(name, fn)
@@ -28301,6 +31831,7 @@ _LIGHT_CHECKS = [
      _copy_last_transcript_says_why_there_is_nothing),
     ("history search matching", _history_search_matching),
     ("history search matches the date", _history_search_matches_the_date),
+    ("history search matches the day names", _history_search_matches_the_day_names),
     ("history search takes phrases and exclusions", _history_search_takes_phrases_and_exclusions),
     ("history preview cuts long transcripts", _history_preview_cuts_long_transcripts),
     ("history deletes one entry", _history_delete_one_entry),
@@ -28308,6 +31839,8 @@ _LIGHT_CHECKS = [
     ("history refuses to overwrite an unreadable file",
      _history_refuses_to_overwrite_an_unreadable_file),
     ("history export format", _history_export_format),
+    ("friendly time names the day", _friendly_time_names_the_day),
+    ("duration label reads naturally", _duration_label_reads_naturally),
     ("history export opens in a real folder", _history_export_start_path),
     ("history clear names what it deletes", _history_clear_prompt),
     ("history inserts a retried take where it was recorded",
@@ -28392,6 +31925,8 @@ _LIGHT_CHECKS = [
     ("assistant API key can be shown", _assistant_api_key_can_be_shown),
     ("assistant connection fields show their shape",
      _assistant_connection_fields_show_their_shape),
+    ("assistant page folds its details", _assistant_page_folds_its_details),
+    ("assistant test offers Cancel while it runs", _assistant_test_offers_cancel_while_it_runs),
     ("recorder start failure resets", _recorder_start_failure_resets),
     ("injector paste fallback", _injector_paste_falls_back_to_typing),
     ("injector clipboard policy", _injector_clipboard_policy),
@@ -28407,6 +31942,7 @@ _LIGHT_CHECKS = [
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
     ("theme accent text contrast", _theme_accent_text_contrast),
+    ("theme control outline contrast", _theme_control_outline_contrast),
     ("theme assets stay out of shared temp", _theme_assets_stay_out_of_shared_temp),
     ("mute integrations no-op", _integrations_noop),
     ("only a microphone take mutes other apps", _only_a_microphone_take_mutes_other_apps),
@@ -28416,6 +31952,14 @@ _LIGHT_CHECKS = [
     ("mute keybind does not wait for itself", _mute_keybind_does_not_wait_for_itself),
     ("mute keybind worker failure is logged", _mute_keybind_worker_failure_is_logged),
     ("mute presets are usable", _mute_presets_are_usable),
+    ("mute apps are one line each", _mute_apps_are_one_line_each),
+    ("mute apps step back without the master switch",
+     _mute_apps_step_back_without_the_master_switch),
+    ("mute app problem opens its row", _mute_app_problem_opens_its_row),
+    ("tab walks the settings pages in reading order",
+     _tab_walks_the_settings_pages_in_reading_order),
+    ("mute add app opens only what is unfinished", _add_app_opens_only_what_is_unfinished),
+    ("mute app removal keeps the keyboard focus", _removing_an_app_keeps_the_keyboard_focus),
     ("mute targets are validated", _mute_targets_are_validated),
     ("mute keybind hold-mode guard", _mute_keybind_hold_mode_guard),
     ("mute keybind spares the own hotkeys", _mute_keybind_spares_the_own_hotkeys),
@@ -28432,6 +31976,8 @@ _LIGHT_CHECKS = [
     ("live typing logic", _live_typing_logic),
     ("icon render", _icon_render),
     ("key picker key mapping", _key_mapping),
+    ("typed hotkeys are understood", _typed_hotkeys_are_understood),
+    ("hotkey fields read as key names", _hotkey_fields_read_as_key_names),
     ("autostart entry refresh", _autostart_refresh),
     ("autostart creates a missing Run key", _autostart_creates_a_missing_run_key),
     ("autostart reports a failed registration", _autostart_reporting),
@@ -28495,6 +32041,10 @@ _LIGHT_CHECKS = [
     ("glyph icons render", _glyph_icons),
     ("keyboard focus stays visible", _theme_focus_visible),
     ("disabled buttons look disabled", _theme_disabled_visible),
+    ("check marks are painted", _check_marks_are_painted),
+    ("menu entries show their state", _menu_entries_show_their_state),
+    ("menu button shows the combo chevron", _menu_button_shows_the_combo_chevron),
+    ("card title stands above its card", _card_title_stands_above_its_card),
     ("voice mic widget", _voice_mic_widget),
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
@@ -28506,14 +32056,19 @@ _LIGHT_CHECKS = [
     ("the poll ticks the cursor preview", _the_poll_ticks_the_cursor_preview),
     ("the take starts the preview its anchor needs", _the_take_starts_the_preview_its_anchor_needs),
     ("overlay preview anchor round-trips", _overlay_preview_anchor_round_trips),
+    ("overlay page is two cards", _overlay_page_is_two_cards),
     ("overlay counts the recording time", _overlay_counts_the_recording_time),
     ("overlay lists recent transcripts", _overlay_lists_recent_transcripts),
     ("overlay menu follows the state", _overlay_menu_follows_the_state),
+    ("menus give every entry its own key", _menus_give_every_entry_its_own_key),
     ("tray names the hotkey", _tray_names_the_hotkey),
     ("tray notification click is forwarded", _tray_notification_click_is_forwarded),
     ("settings window reopens as it was left", _settings_window_reopens_as_it_was_left),
     ("minimized settings come back", _minimized_settings_come_back),
     ("settings can be found by name", _settings_can_be_found_by_name),
+    ("section opens and folds", _section_opens_and_folds),
+    ("section header follows the color scheme", _section_header_follows_the_color_scheme),
+    ("settings search reaches into folded sections", _search_reaches_into_folded_sections),
     ("settings pages step with Ctrl+Tab", _settings_pages_step_with_ctrl_tab),
     ("settings search takes Ctrl+F", _settings_search_takes_ctrl_f),
     ("page keys work from the sidebar", _page_keys_work_from_the_sidebar),
@@ -28534,15 +32089,28 @@ _LIGHT_CHECKS = [
     ("surfaces name an unreadable history", _surfaces_name_an_unreadable_history),
     ("history page lists a failed take", _history_page_lists_a_failed_take),
     ("history page joins recordings to transcripts", _history_page_joins_recordings_to_transcripts),
+    ("history page belongs to the transcripts", _history_page_belongs_to_the_transcripts),
+    ("history days follow the calendar", _history_days_follow_the_calendar),
+    ("row actions are quiet", _row_actions_are_quiet),
     ("history delete takes the recording only with the transcript",
      _history_delete_takes_the_recording_only_with_the_transcript),
     ("playback plays a kept recording", _playback_plays_a_kept_recording),
     ("settings window edits the new options", _settings_window_edits_the_new_options),
     ("settings engine offers the Parakeet model and CPU threads",
      _settings_engine_offers_the_parakeet_model_and_cpu_threads),
+    ("settings engine folds its expert options", _settings_engine_folds_its_expert_options),
+    (
+        "settings hardware lines judge the entered setup",
+        _settings_hardware_lines_judge_the_entered_setup,
+    ),
+    (
+        "settings engine status lines are never cut off",
+        _settings_engine_status_lines_are_never_cut_off,
+    ),
     ("settings names a prompt beyond the window", _settings_prompt_window_hint),
     ("settings engine auto-configures for this PC",
      _settings_engine_auto_configures_for_this_pc),
+    ("duration field reads and takes durations", _duration_field_reads_and_takes_durations),
     ("microphone test widget", _microphone_test_widget),
     ("settings audio tests the microphone through the widget",
      _settings_audio_tests_the_microphone_through_the_widget),
@@ -28552,6 +32120,7 @@ _LIGHT_CHECKS = [
     ("quit ends an open setup wizard", _quit_ends_an_open_setup_wizard),
     ("settings stay closed behind the setup wizard",
      _settings_stay_closed_behind_the_setup_wizard),
+    ("setup wizard shows the way through", _setup_wizard_shows_the_way_through),
     ("wizard hotkey error follows the field", _wizard_hotkey_error_follows_the_field),
     ("wizard refresh keeps the picked microphone", _wizard_refresh_keeps_the_picked_microphone),
     ("wizard asks before dropping choices", _wizard_asks_before_dropping_choices),
@@ -28565,17 +32134,30 @@ _LIGHT_CHECKS = [
     ("saved empty prompt shows what was stored", _saved_empty_prompt_shows_what_was_stored),
     ("settings updates lists the release history",
      _settings_updates_lists_the_release_history),
+    ("updates page says each thing once", _updates_page_says_each_thing_once),
     ("elastic hint in a form is as tall as its text",
      _elastic_hint_in_a_form_is_as_tall_as_its_text),
     ("selectable hint in a form comes to rest", _selectable_hint_in_a_form_comes_to_rest),
     ("home stat cards are buttons to a screen reader", _home_stat_cards_are_buttons),
+    ("home leads to the option", _home_leads_to_the_option),
+    ("home stamps follow the day", _home_stamps_follow_the_day),
+    ("home fits its transcripts", _home_fits_its_transcripts),
     ("hero and light/dark icon contrast", _hero_and_icon_contrast),
     ("bundled changelog parser", _bundled_changelog_parser),
     ("info button and hotkey capture dialog", _info_button_and_hotkey_dialog),
+    ("hotkey dialog guides without resizing", _hotkey_dialog_guides_without_resizing),
+    ("info button sits on its text line", _info_button_sits_on_its_text_line),
+    ("forms of the settings pages line up", _forms_of_the_settings_pages_line_up),
+    ("pages share their edges", _pages_share_their_edges),
+    ("footer buttons keep their distance", _footer_buttons_keep_their_distance),
     ("own hotkey operates no control", _own_hotkey_operates_no_control),
     ("tested hotkey operates no control", _tested_hotkey_operates_no_control),
+    ("general lines show only when they say something",
+     _general_lines_show_only_when_they_say_something),
+    ("footer says what is not saved", _footer_says_what_is_not_saved),
     ("settings search popup and duplicate disambiguation",
      _settings_search_popup_and_disambiguation),
+    ("what's new entries are complete", _whats_new_entries_are_complete),
     ("home what's new and persistent update state",
      _home_whats_new_and_persistent_update_state),
     ("help categorization and deep-linking", _help_categorization_and_deep_linking),

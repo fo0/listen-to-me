@@ -34,10 +34,24 @@ _OK_DISABLED_TOOLTIP = (
 )
 _CANCEL_TOOLTIP = "Close without changing the hotkey (Esc)."
 
+# The hotkey dialog's one line of instruction, by moment. While modifiers are
+# held, Enter is one more key of the combination.
+_HOW_TO_START = "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels."
+_HOW_TO_GO_ON = "Press a key, or let go and press Enter to use just these."
+_HOW_TO_CONFIRM = "Press Enter or click OK to use just these. Esc cancels."
+_WAITING = "Press the keys…"
+_UNSUPPORTED = "Unsupported key — try another"
+_NEEDS_MODIFIER = "Add a modifier — Ctrl / Alt / Shift / Win — or use an F-key"
+_NEEDS_TWO = "Hold at least two modifiers — e.g. Ctrl + Alt"
+
 
 class InfoButton(QToolButton):
     """Compact keyboard-accessible `(i)` button that shows a tooltip on click,
     Space, Enter or hover."""
+
+    # Whole button, focus ring included, and the only place that says so: the
+    # height of a check box row, so the button makes no row taller.
+    SIZE = 24
 
     def __init__(
         self,
@@ -48,7 +62,7 @@ class InfoButton(QToolButton):
     ):
         super().__init__(parent)
         self.setProperty("role", "info")
-        self.setFixedSize(20, 20)
+        self.setFixedSize(self.SIZE, self.SIZE)
         self.setIconSize(QSize(16, 16))
         self.setAutoRaise(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -62,6 +76,30 @@ class InfoButton(QToolButton):
     def recolor(self) -> None:
         """Refresh the `(i)` icon colour for the active light/dark theme."""
         self.setIcon(glyphs.glyph_icon("info", theme.tokens()["muted"], size=16))
+
+    def follow_text(self, row: QHBoxLayout, label: QLabel) -> None:
+        """Add the wrapping `label` and this button behind it to `row`: on one
+        line while the text fits, else wrapped at the full width, with the
+        button level with the first line.
+
+        A wrapping QLabel's size hint aims at a fixed aspect ratio, so a layout
+        that honours it wraps the text at about half the card. The label takes
+        all the width there is instead, capped at the length of its text so
+        that the button stays right behind it (`fit_text` after a new text)."""
+        self.fit_text(label)
+        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        label.setContentsMargins(0, max(0, (self.SIZE - label.fontMetrics().height()) // 2), 0, 0)
+        row.addWidget(label, 1)
+        row.addWidget(self, 0, Qt.AlignmentFlag.AlignTop)
+        row.addStretch(0)
+
+    @staticmethod
+    def fit_text(label: QLabel) -> None:
+        """Let `label` be as wide as its text on one line, and no wider."""
+        label.setWordWrap(False)
+        natural = label.sizeHint().width()
+        label.setWordWrap(True)
+        label.setMaximumWidth(max(natural, label.minimumWidth()))
 
     def _show_tooltip(self) -> None:
         text = self.toolTip()
@@ -103,9 +141,40 @@ def make_label_with_info(
             tooltip,
             accessible_name=f"About {text.rstrip(':')}",
             parent=container,
-        )
+        ),
+        0,
+        Qt.AlignmentFlag.AlignVCenter,
     )
     return container
+
+
+def with_beta_badge(
+    widget: QWidget, info_tooltip: str | None = None, *, info_name: str = "More information"
+) -> QWidget:
+    """Place a subtle BETA pill (and optional InfoButton) beside `widget`.
+
+    Pass `info_name` with the tooltip, as "About <topic>" like every other
+    InfoButton: the default name tells a screen reader nothing about which
+    option the button explains."""
+    row = QWidget()
+    hl = QHBoxLayout(row)
+    hl.setContentsMargins(0, 0, 0, 0)
+    hl.setSpacing(6)
+    centre = Qt.AlignmentFlag.AlignVCenter
+    hl.addWidget(widget, 0, centre)
+    badge = QLabel("BETA")
+    badge.setProperty("role", "beta")
+    badge.setToolTip("Experimental feature — behavior may change in future releases.")
+    hl.addWidget(badge, 0, centre)
+    if info_tooltip:
+        hl.addWidget(InfoButton(info_tooltip, accessible_name=info_name, parent=row), 0, centre)
+    hl.addStretch(1)
+    return row
+
+
+def _not_valid(combo: str) -> str:
+    # Key caps, like the line it replaces — not the pynput token.
+    return f"{' + '.join(pretty_keys(combo))} is not a valid combination"
 
 
 class HotkeyCaptureDialog(QDialog):
@@ -131,27 +200,15 @@ class HotkeyCaptureDialog(QDialog):
         layout.setContentsMargins(24, 20, 24, 18)
         layout.setSpacing(10)
 
-        title = QLabel("Press the key combination you want to use.")
-        title.setStyleSheet("font-weight: 600;")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(title)
+        self._instruction = QLabel(_HOW_TO_START)
+        self._instruction.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self._instruction)
 
-        self._display = QLabel("…")
+        self._display = QLabel()
         self._display.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._display.setWordWrap(True)
         self._display.setStyleSheet("font-size: 15pt; padding: 8px;")
-        self._display.setAccessibleDescription("Waiting for a key combination")
         layout.addWidget(self._display)
-
-        hint = QLabel(
-            "Hold modifiers (Ctrl / Alt / Shift / Win), then press the final key to apply "
-            "immediately. For a modifier-only combo (e.g. Ctrl + Alt), press and release "
-            "the modifiers, then press Enter or click OK. Esc cancels."
-        )
-        hint.setProperty("role", "hint")
-        hint.setWordWrap(True)
-        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(hint)
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
@@ -167,12 +224,32 @@ class HotkeyCaptureDialog(QDialog):
         buttons.addWidget(cancel)
         buttons.addWidget(self._ok_button)
         layout.addLayout(buttons)
+        self._reserve_space()
+        self._show_text(_WAITING, "hint")
+        self._display.setAccessibleDescription("Waiting for a key combination")
 
     @classmethod
     def ask(cls, parent=None) -> str | None:
         dialog = cls(parent)
         dialog.exec()
         return dialog.result_combo
+
+    def _reserve_space(self) -> None:
+        """Give both lines the room their longest text takes: the dialog must
+        not change its size under the user's hands."""
+        self._instruction.ensurePolished()
+        metrics = self._instruction.fontMetrics()
+        margins = self.layout().contentsMargins()
+        width = max(
+            self.minimumWidth() - margins.left() - margins.right(),
+            *map(metrics.horizontalAdvance, (_HOW_TO_START, _HOW_TO_GO_ON, _HOW_TO_CONFIRM)),
+        )
+        heights = []
+        for text in (_UNSUPPORTED, _NEEDS_MODIFIER, _NEEDS_TWO, _not_valid("+".join(MOD_ORDER))):
+            self._show_text(text, "error")
+            self._display.ensurePolished()
+            heights.append(self._display.heightForWidth(width))
+        self._display.setFixedSize(width, max(heights))
 
     # ------------------------------------------------------------ events
 
@@ -219,20 +296,16 @@ class HotkeyCaptureDialog(QDialog):
             return
         token = key_token(key, e.text())
         if token is None:
-            self._set_display("(unsupported key — try another)", refusal=True)
+            self._refuse(_UNSUPPORTED)
             return
         mods = [m for m in MOD_ORDER if m in self._held]
         if not mods and not allowed_standalone(token):
             # A modifier-less printable/editing key would fire on ordinary typing.
-            self._set_display(
-                "(add a modifier — Ctrl / Alt / Shift / Win — or use an F-key)", refusal=True
-            )
+            self._refuse(_NEEDS_MODIFIER)
             return
         combo = "+".join(mods + [token])
         if not Hotkeys.validate(combo):
-            # Key caps, like the line it replaces — not the pynput token.
-            caps = " + ".join(pretty_keys(combo))
-            self._set_display(f"({caps} is not a valid combination)", refusal=True)
+            self._refuse(_not_valid(combo))
             return
         self.result_combo = combo
         self.accept()
@@ -243,7 +316,17 @@ class HotkeyCaptureDialog(QDialog):
         token = MODIFIER_KEY_TOKENS.get(int(e.key()))
         if token and token in self._held:
             self._held.remove(token)
+            if not self._held and len(self._captured) < 2:
+                self._captured = []  # one modifier alone is nothing to confirm
             self._update_display()
+
+    def _refuse(self, text: str) -> None:
+        """Refuse the key just pressed. The message takes the place of the
+        modifiers let go before, so Enter and OK must not take those either."""
+        if not self._held:
+            self._captured = []
+            self._update_display()
+        self._set_display(text, refusal=True)
 
     def _confirm(self) -> None:
         """Apply a modifier-only combo (e.g. Ctrl+Alt) selected via the OK button
@@ -251,13 +334,11 @@ class HotkeyCaptureDialog(QDialog):
         mods = [m for m in MOD_ORDER if m in self._captured]
         if len(mods) < 2:
             # A single modifier alone would fire on every ordinary keypress.
-            self._set_display("(hold at least two modifiers — e.g. Ctrl + Alt)", refusal=True)
+            self._set_display(_NEEDS_TWO, refusal=True)
             return
         combo = "+".join(mods)
         if not Hotkeys.validate(combo):
-            # Key caps, like the line it replaces — not the pynput token.
-            caps = " + ".join(pretty_keys(combo))
-            self._set_display(f"({caps} is not a valid combination)", refusal=True)
+            self._set_display(_not_valid(combo), refusal=True)
             return
         self.result_combo = combo
         self.accept()
@@ -265,16 +346,18 @@ class HotkeyCaptureDialog(QDialog):
     def _set_display(self, text: str, *, refusal: bool = False) -> None:
         """Show `text` in the big display line, styled as an error when it is a
         refusal. A refusal replaces the combination in the same display line, and
-        "(unsupported key — try another)" set like a captured "Ctrl + Alt + …"
+        "Unsupported key — try another" set like a captured "Ctrl + Alt + …"
         reads as a result; `QLabel[role="error"]` (theme.py) exists precisely
         so an inline failure cannot be mistaken for the text beside it."""
-        self._display.setText(text)
+        self._show_text(text, "error" if refusal else "hint" if text == _WAITING else "")
         # Voiced on both the dialog and the display label: every key is
         # captured, so no control here takes focus, and a screen reader user
         # hears what was captured or why it was refused.
         self.setAccessibleDescription(text)
         self._display.setAccessibleDescription(text)
-        role = "error" if refusal else ""
+
+    def _show_text(self, text: str, role: str) -> None:
+        self._display.setText(text)
         if self._display.property("role") != role:
             self._display.setProperty("role", role)
             # A dynamic property only restyles once the style re-polishes.
@@ -292,6 +375,11 @@ class HotkeyCaptureDialog(QDialog):
         # made this the only surface showing the Windows key as "Cmd" while
         # every other one says "Win".
         pretty = " + ".join(pretty_keys("+".join(mods)))
-        self._set_display((pretty + " + …") if pretty else "…")
-        # Enable OK once a modifier-only combo (>= 2 modifiers) is selected.
-        self._sync_ok_button(len(mods) >= 2)
+        if pretty and self._held:
+            pretty += " + …"  # still open for a key
+        self._set_display(pretty or _WAITING)
+        # OK takes a modifier-only combo (>= 2 modifiers).
+        confirmable = len(mods) >= 2
+        self._sync_ok_button(confirmable)
+        going_on = _HOW_TO_GO_ON if self._held else _HOW_TO_CONFIRM
+        self._instruction.setText(going_on if confirmable else _HOW_TO_START)

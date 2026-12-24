@@ -59,6 +59,10 @@ _LIGHT = {
     # the only hint that a settings page continues below the fold. These clear
     # the 3:1 WCAG minimum for non-text UI components (asserted by gui_smoke).
     "scroll": "#868c9c",
+    # Outline of an empty check box / radio button and the unfilled part of the
+    # slider. NOT "border": the outline is the whole control while nothing is
+    # ticked, so it has to clear 3:1 on every surface (asserted by gui_smoke).
+    "control": "#767d8e",
     "accent_soft": "#e2e8fd",
     # The accent wherever it is a label rather than a shape: the selected
     # sidebar entry, the footer link on hover, the Help page's links. ACCENT
@@ -87,6 +91,7 @@ _DARK = {
     "hover": "#2a2d35",
     "sidebar": "#101114",
     "scroll": "#6e7381",  # see the light palette's note
+    "control": "#7f8593",  # see the light palette's note
     "accent_soft": "#28304f",
     "accent_text": "#9aabfc",  # see the light palette's note
     "on_accent": "#ffffff",
@@ -150,7 +155,7 @@ def _palette(t: dict) -> QPalette:
     return p
 
 
-# Combo-box / spin-box arrows -------------------------------------------------
+# Arrows, check marks and radio dots ------------------------------------------
 #
 # The stylesheet below paints the input backgrounds and borders, which switches
 # Qt to stylesheet rendering for those widgets. The moment QComboBox::drop-down
@@ -159,20 +164,27 @@ def _palette(t: dict) -> QPalette:
 # is barely noticeable on the light palette but completely invisible on the dark
 # one. Qt style sheets can't load an inline / `data:` image, so we render tiny
 # theme-coloured chevrons to SVG files in the cache dir once and point `image:`
-# at them (SVG so they stay crisp at any display scale).
+# at them (SVG so they stay crisp at any display scale). The marks of check boxes
+# and radio buttons follow the same rule: once the indicator has a background,
+# its tick has to come from us too.
 
-_CHEVRON_PATHS = {
-    "down": "M4 6.5 L8 10.5 L12 6.5",
-    "up": "M4 9.5 L8 5.5 L12 9.5",
+# Shape → (path, stroke width). The dot is a round-capped stroke of no length.
+_MARK_PATHS = {
+    "down": ("M4 6.5 L8 10.5 L12 6.5", 1.7),
+    "up": ("M4 9.5 L8 5.5 L12 9.5", 1.7),
+    "right": ("M6.5 4 L10.5 8 L6.5 12", 1.7),
+    "check": ("M3.8 8.4 L6.8 11.4 L12.2 5.2", 2.0),
+    "dot": ("M8 8 L8 8.01", 6.5),
 }
 
 
-def _chevron_svg(direction: str, color: str) -> str:
+def _mark_svg(shape: str, color: str) -> str:
+    path, width = _MARK_PATHS[shape]
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" '
         'width="16" height="16">'
-        f'<path d="{_CHEVRON_PATHS[direction]}" fill="none" stroke="{color}" '
-        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        f'<path d="{path}" fill="none" stroke="{color}" '
+        f'stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/></svg>'
     )
 
 
@@ -182,8 +194,9 @@ def _svg_supported() -> bool:
     present. A QSS ``image: url(….svg)`` renders through that same plugin, so if
     it's missing (e.g. a packaged build that didn't bundle it) our chevrons would
     silently fail to draw *and* the styled spin-box buttons would lose their
-    native arrows. When this is False we emit no arrow rules at all and let Qt
-    draw its native arrows instead. Constant per process, so cached."""
+    native arrows — a ticked check box even its tick. When this is False we emit
+    none of those rules and let Qt draw its native arrows and indicators instead.
+    Constant per process, so cached."""
     try:
         formats = {bytes(f).decode().lower() for f in QImageReader.supportedImageFormats()}
         return "svg" in formats
@@ -220,8 +233,8 @@ def _own_dir(path: Path) -> Path:
 
 
 def _asset_dir() -> Path:
-    """Directory for the generated chevron SVGs — always one the current user
-    owns.
+    """Directory for the generated arrow and mark SVGs — always one the current
+    user owns.
 
     The fallback used to be ``<system temp>/listen-to-me``, which is the same
     predictable path for every account on the machine: on a multi-user host
@@ -243,10 +256,10 @@ def _asset_dir() -> Path:
         raise
 
 
-def _chevron_asset(direction: str, color: str) -> str | None:
-    """Write a themed chevron SVG (idempotently) and return its path with forward
-    slashes, ready to drop into a QSS ``url("…")``. Returns None if the file
-    can't be written so the caller can fall back to Qt's native arrow.
+def _mark_asset(shape: str, color: str) -> str | None:
+    """Write a themed arrow or mark SVG (idempotently) and return its path with
+    forward slashes, ready to drop into a QSS ``url("…")``. Returns None if the
+    file can't be written so the caller can fall back to Qt's native look.
 
     Written via a temp sibling + ``os.replace`` like config.atomic_write_json,
     fsync included: the existence check never re-validates the content, so a
@@ -257,9 +270,9 @@ def _chevron_asset(direction: str, color: str) -> str | None:
     the zero-length asset the replace exists to rule out.
     """
     try:
-        svg = _chevron_svg(direction, color)
+        svg = _mark_svg(shape, color)
         digest = hashlib.md5(svg.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
-        path = _asset_dir() / f"{direction}-{digest}.svg"
+        path = _asset_dir() / f"{shape}-{digest}.svg"
         if not path.exists():
             tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
             try:
@@ -273,23 +286,26 @@ def _chevron_asset(direction: str, color: str) -> str | None:
                 raise
         return path.as_posix()
     except Exception:
-        log.debug("could not generate combo/spin arrow asset", exc_info=True)
+        log.debug("could not generate the %s asset", shape, exc_info=True)
         return None
 
 
 def _arrows(t: dict) -> dict | None:
-    """Paths for the four chevrons the inputs need — down/up in the normal text
-    colour and in the disabled colour. None if SVG can't be rendered or any asset
-    failed, so the QSS can fall back to Qt's native arrows instead of hiding
+    """Paths of the arrows and marks the QSS needs, each in its normal and its
+    disabled colour. None if SVG can't be rendered or any asset failed, so the
+    QSS can fall back to Qt's native arrows and indicators instead of hiding
     them."""
     if not _svg_supported():
         return None
-    assets = {
-        "down": _chevron_asset("down", t["text"]),
-        "up": _chevron_asset("up", t["text"]),
-        "down_disabled": _chevron_asset("down", t["disabled"]),
-        "up_disabled": _chevron_asset("up", t["disabled"]),
+    normal = {
+        "down": t["text"],
+        "up": t["text"],
+        "right": t["muted"],
+        "check": t["on_accent"],
+        "dot": t["on_accent"],
     }
+    assets = {shape: _mark_asset(shape, color) for shape, color in normal.items()}
+    assets |= {f"{shape}_disabled": _mark_asset(shape, t["disabled"]) for shape in normal}
     if any(v is None for v in assets.values()):
         return None
     return assets
@@ -305,6 +321,12 @@ def _arrow_qss(t: dict, arrows: dict | None) -> str:
     QComboBox::drop-down {{ border: none; width: 22px; }}
     QComboBox::down-arrow {{ image: url("{arrows["down"]}"); width: 12px; height: 12px; }}
     QComboBox::down-arrow:disabled {{ image: url("{arrows["down_disabled"]}"); }}
+    /* A button that opens a menu carries the chevron of a combo box. */
+    QPushButton::menu-indicator {{
+        image: url("{arrows["down"]}"); width: 12px; height: 12px;
+        subcontrol-origin: padding; subcontrol-position: center right; right: 6px;
+    }}
+    QPushButton::menu-indicator:disabled {{ image: url("{arrows["down_disabled"]}"); }}
 
     QSpinBox, QDoubleSpinBox {{ padding-right: 22px; }}
     QSpinBox::up-button, QDoubleSpinBox::up-button {{
@@ -328,7 +350,57 @@ def _arrow_qss(t: dict, arrows: dict | None) -> str:
     """
 
 
+def _indicator_qss(t: dict, marks: dict | None) -> str:
+    """Check boxes, radio buttons and the checkable menu entries, which share one
+    look. Without the generated marks nothing is styled here: a background on
+    `::indicator` switches the native tick off, and an accent-filled box that
+    never shows its tick is worse than Qt's own."""
+    if not marks:
+        return "QCheckBox::indicator, QRadioButton::indicator { width: 17px; height: 17px; }"
+    return f"""
+    QCheckBox::indicator, QRadioButton::indicator, QMenu::indicator {{
+        width: 16px;
+        height: 16px;
+        background: {t["base"]};
+        border: 1px solid {t["control"]};
+        border-radius: 5px;
+    }}
+    QRadioButton::indicator, QMenu::indicator:exclusive {{ border-radius: 9px; }}
+    QMenu::indicator {{ margin-left: 8px; }}
+    QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {ACCENT}; }}
+    QCheckBox::indicator:checked, QRadioButton::indicator:checked, QMenu::indicator:checked {{
+        background: {ACCENT_FILL};
+        border-color: {ACCENT_FILL};
+        image: url("{marks["check"]}");
+    }}
+    QRadioButton::indicator:checked, QMenu::indicator:exclusive:checked {{
+        image: url("{marks["dot"]}");
+    }}
+    QCheckBox::indicator:checked:hover, QRadioButton::indicator:checked:hover {{
+        border-color: {ACCENT};
+    }}
+    /* Last and as specific as the rules above, so neither the accent fill nor
+       the hover outline comes back on a dead option; the mark stays. */
+    QCheckBox::indicator:disabled, QCheckBox::indicator:checked:disabled,
+    QRadioButton::indicator:disabled, QRadioButton::indicator:checked:disabled,
+    QMenu::indicator:disabled, QMenu::indicator:checked:disabled {{
+        background: {t["disabled_bg"]};
+        border-color: {t["disabled"]};
+    }}
+    QCheckBox::indicator:checked:disabled, QMenu::indicator:checked:disabled {{
+        image: url("{marks["check_disabled"]}");
+    }}
+    QRadioButton::indicator:checked:disabled, QMenu::indicator:exclusive:checked:disabled {{
+        image: url("{marks["dot_disabled"]}");
+    }}
+
+    QMenu::right-arrow {{ image: url("{marks["right"]}"); width: 14px; height: 14px; }}
+    QMenu::right-arrow:disabled {{ image: url("{marks["right_disabled"]}"); }}
+    """
+
+
 def _qss(t: dict) -> str:
+    arrows = _arrows(t)
     return f"""
     QWidget {{ color: {t["text"]}; }}
     QDialog, QMainWindow {{ background: {t["window"]}; }}
@@ -388,6 +460,10 @@ def _qss(t: dict) -> str:
         font-weight: 600;
     }}
     QLabel[role="title"] {{ font-size: 15pt; font-weight: 600; }}
+    /* Setup wizard: the step line above each page's title. */
+    QLabel[role="step"] {{ color: {t["muted"]}; font-size: 8.5pt; }}
+    QFrame[role="stepDone"] {{ background: {ACCENT}; border-radius: 1px; }}
+    QFrame[role="stepOpen"] {{ background: {t["border"]}; border-radius: 1px; }}
 
     /* Home page ------------------------------------------------------- */
     /* Hero card: accent gradient with white content; its children must not
@@ -513,26 +589,46 @@ def _qss(t: dict) -> str:
         font-weight: 700;
         letter-spacing: 1px;
     }}
+    /* Header row of a section that opens on demand (collapsible.py): no box of
+       its own inside a card. The transparent border reserves the ring's space. */
+    QToolButton[role="collapse"] {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 6px;
+    }}
+    QToolButton[role="collapse"]:hover {{ background: {t["hover"]}; }}
+    QToolButton[role="collapse"]:pressed {{ background: {t["alt"]}; }}
+    QToolButton[role="collapse"]:focus {{ border-color: {ACCENT}; }}
 
+    /* The title is a heading above the card, not a legend on its border: the
+       margin holds it, and more of that margin sits above the text than below,
+       so a title belongs to the card under it. In em, because the reserved
+       space has to follow the font's line height. */
     QGroupBox {{
         border: 1px solid {t["border"]};
         border-radius: 12px;
-        margin-top: 14px;
-        padding: 12px 12px 6px 12px;
+        margin-top: 1.8em;
+        padding: 8px 12px 6px 12px;
         background: {t["base"]};
-    }}
-    QGroupBox[compact="true"] {{
-        margin-top: 0px;
-        padding: 8px 10px;
+        font-weight: 600;
     }}
     QGroupBox::title {{
         subcontrol-origin: margin;
         subcontrol-position: top left;
-        left: 12px;
-        padding: 0 4px;
-        color: {t["muted"]};
-        font-weight: 600;
+        top: 0.35em;
+        /* Qt measures the title with a space appended and centres it. */
+        left: -2px;
+        color: {t["text"]};
     }}
+    /* A list row that is a card of its own, for lists of items (not clickable,
+       so no hover). A frame: a group box keeps space for its title, even for
+       a missing one. */
+    QFrame[card="row"] {{
+        background: {t["base"]};
+        border: 1px solid {t["border"]};
+        border-radius: 10px;
+    }}
+    QFrame[card="row"] QLabel {{ background: transparent; }}
 
     QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
         background: {t["base"]};
@@ -636,20 +732,48 @@ def _qss(t: dict) -> str:
     QPushButton:focus {{ border: 1px solid {ACCENT}; }}
     QPushButton[accent="true"]:focus {{ border: 1px solid {t["on_accent"]}; }}
     QPushButton[destructive="true"]:focus {{ border: 1px solid {t["danger"]}; }}
+    /* Actions inside a list row (Copy, Play, Delete… — qtutil.quiet_button):
+       plain labels at rest, because a frame around each of them, on every row,
+       outweighs the text the list is there for. Delete… shows its red once it
+       is pointed at or focused. The transparent border reserves the ring's
+       space. After the disabled and focus rules, which would frame them. */
+    QPushButton[quiet="true"] {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 3px 8px;
+    }}
+    QPushButton[quiet="true"]:hover {{ background: {t["hover"]}; }}
+    QPushButton[quiet="true"]:pressed {{ background: {t["alt"]}; }}
+    QPushButton[quiet="true"]:focus {{ border-color: {ACCENT}; }}
+    QPushButton[quiet="true"][destructive="true"] {{ color: {t["muted"]}; }}
+    QPushButton[quiet="true"][destructive="true"]:hover {{
+        background: {t["danger_hover"]};
+        color: {t["danger"]};
+    }}
+    QPushButton[quiet="true"][destructive="true"]:focus {{
+        border-color: {t["danger"]};
+        color: {t["danger"]};
+    }}
+    QPushButton[quiet="true"]:disabled, QPushButton[quiet="true"][destructive="true"]:disabled {{
+        background: transparent;
+        border-color: transparent;
+        color: {t["disabled"]};
+    }}
     /* Hero buttons sit on the accent gradient, where the accent ring would
        disappear — ring them in the button's own foreground colour instead. */
     QPushButton#recordBtn:focus {{ border: 2px solid {ACCENT_DOWN}; padding: 9px 22px; }}
     QPushButton#heroCancel:focus {{ border: 1px solid #ffffff; }}
 
     /* Inline info tooltip triggers — circular muted icon button with a
-       reserved transparent border so keyboard focus never shifts layout. */
+       reserved transparent border so keyboard focus never shifts layout. The
+       size is InfoButton's alone (setFixedSize): a minimum here would be added
+       to padding and border and outgrow it. */
     QToolButton[role="info"], QPushButton[role="info"] {{
         background: transparent;
         border: 1px solid transparent;
-        border-radius: 11px;
-        padding: 2px;
-        min-width: 20px;
-        min-height: 20px;
+        border-radius: 12px;
+        padding: 0;
         color: {t["muted"]};
     }}
     QToolButton[role="info"]:hover, QPushButton[role="info"]:hover {{
@@ -714,7 +838,6 @@ def _qss(t: dict) -> str:
         border-radius: 6px;
     }}
     QCheckBox:focus, QRadioButton:focus {{ border-color: {ACCENT}; }}
-    QCheckBox::indicator, QRadioButton::indicator {{ width: 17px; height: 17px; }}
     /* The rule above switches check boxes to stylesheet rendering, and the
        palette's Disabled group stops applying: a greyed-out option rendered
        pixel-identically to a live one (same trap as the buttons below). The
@@ -723,10 +846,64 @@ def _qss(t: dict) -> str:
        visible that they no longer apply. */
     QCheckBox:disabled, QRadioButton:disabled {{ color: {t["disabled"]}; }}
 
+    /* Slider: slim groove, the part up to the value in the accent, a round
+       handle. The handle's lighter outline carries it on the dark card, where
+       the accent fill alone is only just visible. */
+    QSlider {{ border: 1px solid transparent; border-radius: 6px; min-height: 22px; }}
+    QSlider:focus {{ border-color: {ACCENT}; }}
+    QSlider::groove:horizontal {{
+        height: 4px;
+        margin: 0 4px;
+        border-radius: 2px;
+        background: {t["control"]};
+    }}
+    QSlider::sub-page:horizontal {{
+        margin: 0 4px;
+        border-radius: 2px;
+        background: {ACCENT_FILL};
+    }}
+    QSlider::handle:horizontal {{
+        width: 14px;
+        height: 14px;
+        margin: -6px 0;
+        border: 1px solid {t["accent_text"]};
+        border-radius: 8px;
+        background: {ACCENT_FILL};
+    }}
+    QSlider::handle:horizontal:hover {{ background: {ACCENT_HOVER}; }}
+    QSlider::handle:horizontal:pressed {{ background: {ACCENT_DOWN}; }}
+    QSlider::groove:horizontal:disabled {{ background: {t["border"]}; }}
+    QSlider::sub-page:horizontal:disabled {{ background: {t["disabled"]}; }}
+    QSlider::handle:horizontal:disabled {{
+        background: {t["disabled_bg"]};
+        border-color: {t["disabled"]};
+    }}
+
+    /* Menus: tray, floating icon, "Add app", context menus. No rounded corners
+       (see the QToolTip note below). */
+    QMenu {{
+        background: {t["base"]};
+        border: 1px solid {t["border"]};
+        padding: 4px 0;
+    }}
+    QMenu::item {{ padding: 6px 28px 6px 12px; background: transparent; }}
+    QMenu::item:selected {{ background: {t["accent_soft"]}; color: {t["text"]}; }}
+    /* `QWidget {{ color }}` overrules the palette's Disabled group, so a dead
+       entry looked live. "muted", not "disabled": the tray menu's first line is
+       a disabled entry that carries the app's status and has to stay readable. */
+    QMenu::item:disabled {{ background: transparent; color: {t["muted"]}; }}
+    QMenu::separator {{ height: 1px; margin: 4px 0; background: {t["border"]}; }}
+
     QScrollArea {{ border: none; background: transparent; }}
-    QScrollBar:vertical {{ background: transparent; width: 11px; margin: 0; }}
+    /* 11 px to see, but an even width: Qt centres the pages with a bar and those
+       without one a pixel apart otherwise (qtutil.fit_page, cap_page). */
+    QScrollBar:vertical {{ background: transparent; width: 12px; margin: 0 0 0 1px; }}
     QScrollBar::handle:vertical {{ background: {t["scroll"]}; border-radius: 5px; min-height: 28px; }}
+    /* The History rows reach the edge of their list: the bar keeps off them. */
+    QScrollArea#historyList QScrollBar:vertical {{ width: 13px; margin-left: 2px; }}
     QScrollBar::handle:vertical:hover {{ background: {t["muted"]}; }}
+    /* qtutil.fit_page: a bar with nothing to scroll only keeps its place. */
+    QScrollBar::handle:vertical:disabled {{ background: transparent; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
     /* Match the horizontal bars (Help browser, changelog) to the vertical ones
@@ -746,7 +923,7 @@ def _qss(t: dict) -> str:
         border: 1px solid {t["border"]};
         padding: 5px 7px;
     }}
-    """ + _arrow_qss(t, _arrows(t))
+    """ + _arrow_qss(t, arrows) + _indicator_qss(t, arrows)
 
 
 def _apply_font(app: QApplication) -> None:

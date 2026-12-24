@@ -2,7 +2,8 @@
 
 Indexed off the pages' own widgets, so a new option needs no registration, and
 rebuilt on every focus-in: which rows a page shows depends on values edited
-meanwhile (the OpenVINO rows), and a hit on a hidden row would lead nowhere."""
+meanwhile (the OpenVINO rows), and a hit on a hidden row would lead nowhere.
+What a folded section hides is listed all the same: going there opens it."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QCompleter, QGroupBox, QLabel, QLineEdit, QRadioButton, QToolTip, QWidget,
 )
 
+from .collapsible import Collapsible, shown_when_open
 from .qtutil import clear_on_escape, keep_return_in_field
 
 log = logging.getLogger(__name__)
@@ -27,22 +29,25 @@ def _clean_text(text: str) -> str:
 
 
 def _enclosing_group_title(widget: QWidget, page: QWidget) -> str:
-    """Title of the nearest enclosing QGroupBox inside `page`, or ''."""
+    """Title of the nearest enclosing card or folding section inside `page`, or ''."""
     parent = widget.parentWidget()
     while parent is not None and parent is not page:
-        if isinstance(parent, QGroupBox):
-            title = _clean_text(parent.title())
-            if title:
-                return title
+        if isinstance(parent, (QGroupBox, Collapsible)):
+            title = setting_label(parent)
+            if title is not None:
+                return title[0]
         parent = parent.parentWidget()
     return ""
 
 
 def setting_label(widget) -> tuple[str, QWidget] | None:
-    """(name, widget to focus) for a card title, a checkbox / radio button or a
-    form row's label (the one with a buddy) — never a hint or a push button."""
+    """(name, widget to focus) for a card title, a folding section's title, a
+    checkbox / radio button or a form row's label (the one with a buddy) —
+    never a hint or a push button."""
     if isinstance(widget, QGroupBox):
         text, target = widget.title(), widget
+    elif isinstance(widget, Collapsible):
+        text, target = widget.header.text(), widget.header
     elif isinstance(widget, (QCheckBox, QRadioButton)):
         text, target = widget.text(), widget
     elif isinstance(widget, QLabel) and widget.buddy() is not None:
@@ -55,17 +60,18 @@ def setting_label(widget) -> tuple[str, QWidget] | None:
 
 def build_index(pages) -> dict[str, tuple[str, QWidget]]:
     """`{"<option> — <page>": (page title, widget)}` for every option shown on
-    `pages`, (title, page) pairs in sidebar order; hidden rows are left out.
+    `pages`, (title, page) pairs in sidebar order; hidden rows are left out,
+    unless only a folded section hides them.
 
     Duplicate labels on the same page (e.g. Audio's Microphone vs System audio
-    "Max recording length (s)") are disambiguated with their enclosing
-    QGroupBox title so neither setting is dropped."""
+    "Max recording length") are disambiguated with the title of their
+    enclosing card or section so neither setting is dropped."""
     index: dict[str, tuple[str, QWidget]] = {}
     for title, page in pages:
         found_on_page: list[tuple[str, QWidget, QWidget]] = []
         for widget in page.findChildren(QWidget):
             found = setting_label(widget)
-            if found is not None and widget.isVisibleTo(page):
+            if found is not None and shown_when_open(widget, page):
                 found_on_page.append((found[0], found[1], widget))
         counts: dict[str, int] = {}
         for label, _target, _widget in found_on_page:

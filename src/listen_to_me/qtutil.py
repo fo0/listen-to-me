@@ -2,9 +2,10 @@
 pixmaps/icons, the wheel guard for value widgets on scrollable pages, the
 Return and Escape guards for search fields inside a dialog, the width cap
 for combo boxes with unbounded item texts, the font-derived height for boxes that
-should show a fixed number of lines, the Tab order of lists rebuilt at runtime,
-the wait cursor for a blocking
-main-thread call, and the one clipboard
+should show a fixed number of lines, the width of a settings page, one width
+for the number fields of a card, form labels level with their field, the Tab
+order of lists rebuilt at runtime, the wait cursor for a blocking main-thread
+call, and the one clipboard
 path every "Copy" in the app uses — plus the button feedback that reports how
 that copy went, and the generic on-the-button confirmation every one-shot
 action uses.
@@ -145,9 +146,9 @@ def elastic_combo(*combos, min_chars: int = 24) -> None:
     Hugging Face model id, an audio device name) silently forces the whole
     page wider than the viewport, and with the horizontal scroll bar off the
     right edge of every card is clipped. After this, the combo only asks for
-    `min_chars` characters and stretches into whatever width the layout
-    offers; long entries are elided in the closed combo but stay fully
-    readable in the tooltip and while editing.
+    `min_chars` characters and takes whatever width the layout offers; long
+    entries are elided in the closed combo but stay fully readable in the
+    tooltip and while editing.
     """
     from PySide6.QtWidgets import QComboBox, QSizePolicy
 
@@ -163,6 +164,13 @@ def elastic_combo(*combos, min_chars: int = 24) -> None:
         # a long value out of view — show the value from its beginning instead.
         if combo.isEditable() and combo.lineEdit() is not None:
             combo.lineEdit().setCursorPosition(0)
+
+
+def let_shrink(*combos) -> None:
+    """Let `combos` that share a row with others get narrower than they ask
+    for: in the smallest window the row would push the page past its viewport."""
+    for combo in combos:
+        combo.setMinimumWidth(12 * combo.fontMetrics().averageCharWidth())
 
 
 def elastic_label(*labels, min_chars: int = 24) -> None:
@@ -207,6 +215,7 @@ def elastic_label(*labels, min_chars: int = 24) -> None:
         )
         label.setSizePolicy(policy)
         label.setMinimumWidth(min_chars * label.fontMetrics().averageCharWidth())
+        label.setProperty("_formHeightCap", True)
         label.installEventFilter(_form_height_cap())
 
 
@@ -227,18 +236,26 @@ def _form_height_cap():
     have changed. Other layouts already do height-for-width, and a cap would
     only re-centre the label in its row there, so they are left alone.
 
-    A new text is announced by nothing but the `Paint` that shows it, and
-    measuring on every one of them never ends: a label with selectable text
+    A new text reaches the label itself with nothing but the `Paint` that shows
+    it. A label scrolled out of view gets none, and its old cap cut the text off
+    until it was scrolled to — so the row's parent is watched as well: it gets a
+    `LayoutRequest` for every changed size hint in it.
+
+    Measuring on every one of these never ends: a label with selectable text
     answers `heightForWidth()` with another update, so an open page kept a
-    whole core busy repainting itself. A `Paint` therefore measures only when
+    whole core busy repainting itself. Both therefore measure only when
     something the height depends on differs from the last one that did, and
     once after each of the other events: they come here before the label has
     dealt with them, so a selectable one still answers for its old font then.
+
+    And a QFormLayout squeezed while the page grows keeps the rows it worked
+    out for that width when its parent then only gets higher: the last line
+    stayed cut off with the room for it empty below. So it works them out anew.
     """
     global _FORM_HEIGHT_CAP
     if _FORM_HEIGHT_CAP is None:
         from PySide6.QtCore import QEvent, QObject
-        from PySide6.QtWidgets import QFormLayout
+        from PySide6.QtWidgets import QFormLayout, QLabel
 
         watched = (
             QEvent.Type.Resize,
@@ -256,21 +273,35 @@ def _form_height_cap():
             ))
 
         class _Cap(QObject):
-            def eventFilter(self, label, event):  # noqa: N802 (Qt naming)
-                if event.type() in watched:
-                    parent = label.parentWidget()
-                    form = parent.layout() if parent is not None else None
-                    if isinstance(form, QFormLayout) and form.indexOf(label) >= 0:
-                        paint = event.type() == QEvent.Type.Paint
-                        if paint and label.property("_capBasis") == basis(label):
-                            return False
-                        need = label.heightForWidth(label.width())
-                        if need > 0:
-                            need = max(need, label.minimumHeight())
-                            if label.maximumHeight() != need:
-                                label.setMaximumHeight(need)
-                        label.setProperty("_capBasis", basis(label) if paint else None)
+            def eventFilter(self, obj, event):  # noqa: N802 (Qt naming)
+                if event.type() == QEvent.Type.LayoutRequest:
+                    direct = Qt.FindChildOption.FindDirectChildrenOnly
+                    for label in obj.findChildren(QLabel, options=direct):
+                        if label.property("_formHeightCap") and not label.isHidden():
+                            self._measure(label, if_changed=True)
+                elif event.type() == QEvent.Type.Resize and obj.property("_formHeightWatch"):
+                    if event.size().width() == event.oldSize().width():
+                        obj.layout().invalidate()
+                elif obj.property("_formHeightCap") and event.type() in watched:
+                    self._measure(obj, if_changed=event.type() == QEvent.Type.Paint)
                 return False
+
+            def _measure(self, label, *, if_changed: bool) -> None:
+                parent = label.parentWidget()
+                form = parent.layout() if parent is not None else None
+                if not isinstance(form, QFormLayout) or form.indexOf(label) < 0:
+                    return
+                if not parent.property("_formHeightWatch"):
+                    parent.setProperty("_formHeightWatch", True)
+                    parent.installEventFilter(self)
+                if if_changed and label.property("_capBasis") == basis(label):
+                    return
+                need = label.heightForWidth(label.width())
+                if need > 0:
+                    need = max(need, label.minimumHeight())
+                    if label.maximumHeight() != need:
+                        label.setMaximumHeight(need)
+                label.setProperty("_capBasis", basis(label) if if_changed else None)
 
         _FORM_HEIGHT_CAP = _Cap()
     return _FORM_HEIGHT_CAP
@@ -427,6 +458,134 @@ def busy_cursor() -> Iterator[None]:
         QApplication.restoreOverrideCursor()
 
 
+def width_for(button, *labels: str) -> int:
+    """How wide `button` is with the widest of `labels` on it. Measured through
+    the real size hint (style, padding and font all count) rather than by
+    comparing string lengths."""
+    original = button.text()
+    widest = 0
+    for label in labels:
+        button.setText(label)
+        widest = max(widest, button.sizeHint().width())
+    button.setText(original)
+    return widest
+
+
+def pin_width(button, *labels: str) -> None:
+    """Stop `button` from resizing when its label is swapped at runtime.
+
+    A control that changes width while the user is pressing it can move out
+    from under the cursor, so the release lands nowhere and the click is
+    lost — the very failure the Updates page was already reported for.
+    """
+    button.setMinimumWidth(width_for(button, *labels))
+
+
+# A settings page grows with the window up to this width, then it stays in the
+# middle: across a maximized window "Copy" stood a metre of pixels away from the
+# transcript it belongs to.
+PAGE_WIDTH = 1000
+
+
+def cap_page(body) -> None:
+    """Keep `body`, alone in its layout, within the width of a page."""
+    body.setMaximumWidth(PAGE_WIDTH)
+
+
+def fit_page(scroll) -> None:
+    """Keep the page in `scroll` as wide without its scroll bar as with it, and
+    within the width of a page.
+
+    A bar that comes and goes takes its width off the page, so opening a
+    section moved the very button that had been clicked. The bar keeps its
+    place instead, inside the page's right margin; with nothing to scroll it is
+    disabled, and the theme draws no handle for it."""
+    bar = scroll.verticalScrollBar()
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    bar.setEnabled(bar.maximum() > bar.minimum())
+    bar.rangeChanged.connect(lambda low, high: bar.setEnabled(high > low))
+    page = scroll.widget()
+    margins = page.layout().contentsMargins()
+    bar.ensurePolished()
+    room = bar.sizeHint().width()
+    margins.setRight(max(0, margins.right() - room))
+    page.layout().setContentsMargins(margins)
+    page.setMaximumWidth(PAGE_WIDTH - room)  # in line with cap_page
+    scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+
+
+def match_widths(*fields) -> None:
+    """Give number fields that stand below one another the width of the widest:
+    each asks for the room its own limits need, which leaves a ragged edge."""
+    for field in fields:
+        field.ensurePolished()  # or the hint lacks the padding of the style sheet
+    widest = max(field.sizeHint().width() for field in fields)
+    for field in fields:
+        field.setMinimumWidth(widest)
+
+
+def _is_one_line(field) -> bool:
+    """Whether a form's field is a single control, or controls side by side —
+    not a radio group, whose label belongs to its first line."""
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QHBoxLayout, QLineEdit, QPushButton
+
+    controls = (QComboBox, QAbstractSpinBox, QLineEdit, QPushButton)
+    if isinstance(field, controls):
+        return True
+    row = field.layout()
+    return isinstance(row, QHBoxLayout) and any(
+        isinstance(row.itemAt(index).widget(), controls) for index in range(row.count())
+    )
+
+
+def level_form_labels(root) -> None:
+    """Put the labels of the forms below `root` level with their one-line field,
+    and that of a radio group with its first button.
+
+    QFormLayout gives a label at most 7/4 of the height it asks for, at the top
+    of the row, so beside a field with a frame the text sits a few pixels high.
+    With a little margin the label asks for enough to get the field's whole
+    height and centres itself. Not an expanding size policy, which the form
+    hands on: the page would then spread the rows over its free height.
+    """
+    from PySide6.QtWidgets import QFormLayout, QLabel, QRadioButton
+
+    role = QFormLayout.ItemRole
+    for form in root.findChildren(QFormLayout):
+        for row in range(form.rowCount()):
+            items = form.itemAt(row, role.LabelRole), form.itemAt(row, role.FieldRole)
+            label, field = (item.widget() if item is not None else None for item in items)
+            if not isinstance(label, QLabel) or field is None:
+                continue
+            radios = field.findChild(QRadioButton) is not None
+            if radios or _is_one_line(field):
+                # Also the space a radio button has above its text (theme.py).
+                label.setContentsMargins(0, 3, 0, 3)
+            if radios:
+                across = label.alignment() & Qt.AlignmentFlag.AlignHorizontal_Mask
+                label.setAlignment(across | Qt.AlignmentFlag.AlignTop)
+
+
+def quiet_button(*labels: str):
+    """An action inside a list row, in the quiet look of theme.py, reading
+    `labels[0]`. Name every label it can show: it is wide enough for each of
+    them, so none that changes moves its neighbours. A Copy button is the
+    first of its group instead and grows into the free space on its left
+    (`copy_with_feedback`): as wide as its rare "Copy failed" it would stand
+    apart from the others all the time."""
+    from PySide6.QtWidgets import QPushButton
+
+    button = QPushButton(labels[0])
+    button.setProperty("quiet", True)  # before the width is measured
+    if len(labels) > 1:
+        pin_width(button, *labels)
+    return button
+
+
+# What a Copy button reads after a click: it worked, it did not.
+COPY_OUTCOMES = ("Copied ✓", "Copy failed")
+
+
 def copy_to_clipboard(text: str) -> bool:
     """Put `text` on the system clipboard; True when it got there.
 
@@ -499,22 +658,18 @@ def copy_with_feedback(text: str, button, *, label: str = "Copy") -> bool:
         return False
     # Pin the width across every label this button can show, once. Without it
     # the button (and in a transcript row, the text beside it) reflows as the
-    # label changes and again when it changes back — same trick as
-    # SettingsWindow._pin_width, applied where the labels are known.
+    # label changes and again when it changes back. A quiet one has room of its
+    # own to grow into, see `quiet_button`.
     if not button.property("copyWidthPinned"):
         button.setProperty("copyWidthPinned", True)
+        if not button.property("quiet"):
+            pin_width(button, label, *COPY_OUTCOMES)
         # Captured in the same one-shot branch, because `restore` below puts it
         # back: reading it at every call would let a second click while the
         # first flash is still pending "restore" that flash's own outcome.
         button.setProperty("copyBaseDescription", button.accessibleDescription())
-        widest = 0
-        for candidate in (label, "Copied ✓", "Copy failed"):
-            button.setText(candidate)
-            widest = max(widest, button.sizeHint().width())
-        button.setText(label)
-        button.setMinimumWidth(widest)
     ok = copy_to_clipboard(text)
-    outcome = "Copied ✓" if ok else "Copy failed"
+    outcome = COPY_OUTCOMES[0] if ok else COPY_OUTCOMES[1]
     button.setText(outcome)
     # The swapped label is the whole report, and Qt reads an explicit
     # accessible name *instead of* a button's text (QAccessibleButton::text) —

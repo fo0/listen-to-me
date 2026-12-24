@@ -4003,7 +4003,7 @@ class App:
             self.notify(f"Could not open the config folder — it is {folder}.", force=True)
 
     def _open_log_file(self) -> None:
-        """Tray → "Open log file": show the file a dozen notifications name.
+        """Tray → More → "Open log file": show the file a dozen notifications name.
 
         "See the log file." is what this app says when saving fails, when the
         clipboard fails, when the floating icon cannot be moved — and until
@@ -4036,7 +4036,7 @@ class App:
             # the file is sitting in it.
             self.notify(
                 f"Could not open the log file — it is {path}. "
-                "Use “Open config folder” and open it from there.",
+                "Use “More → Open config folder” in the tray menu and open it from there.",
                 force=True,
             )
 
@@ -4222,7 +4222,7 @@ Usage: listen-to-me [--version | --selftest | --help]
   -h, --help    Show this help and exit.
 
 Settings live in config.json in {location}\
-The tray menu's "Open config folder" points at it. Full docs: {REPO_URL}"""
+The tray menu's "More → Open config folder" points at it. Full docs: {REPO_URL}"""
 
 _FLAGS = ("--version", "--selftest", "--help", "-h")
 

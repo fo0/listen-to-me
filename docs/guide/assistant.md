@@ -28,11 +28,12 @@ German" or "translate everything to English".
 **Two profiles, one connection.** A dictation and a recorded meeting want
 opposite things from the assistant, so the page has one card per recording
 source — **Microphone dictation** and **System audio** — each with its own
-switch and its own prompt. What they share is the connection: one endpoint, one
-API key, one temperature, one timeout. The system-audio card additionally takes
-a **model override** (leave it empty to use the shared model — one endpoint
-usually serves one). Its default prompt only tidies the transcript up; it is a
-starting point meant to be replaced by whatever you actually want out of a
+switch and its own prompt (folded away under **Instructions**, whose header says
+whether it is the default or customized). What they share is the connection: one
+endpoint, one API key, one temperature, one timeout. The system-audio card
+additionally takes a **model override** (leave it empty to use the shared model
+— one endpoint usually serves one). Its default prompt only tidies the transcript
+up; it is a starting point meant to be replaced by whatever you actually want out of a
 recorded meeting — minutes, a summary, a translation. The two switches are
 independent: turning the assistant on for dictations does not turn it on for
 system audio. A prompt field saved empty gets the built-in prompt back — the
@@ -86,7 +87,8 @@ and a test against an endpoint that is simply not there should not hold the page
 for that long. The request itself cannot be recalled once sent; it is left to run
 out on its own and its answer is discarded.
 
-**Request timeout** decides how long a finished dictation is held back waiting
-for the answer before the raw transcript is inserted instead. Raise it if your
-local model is slow to respond, lower it so an unreachable endpoint fails fast
-rather than delaying every recording by two minutes.
+**Request timeout**, under **Advanced** on the _Connection_ card, decides how
+long a finished dictation is held back waiting for the answer before the raw
+transcript is inserted instead. Raise it if your local model is slow to respond,
+lower it so an unreachable endpoint fails fast rather than delaying every
+recording by two minutes.

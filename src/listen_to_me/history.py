@@ -23,6 +23,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 from .config import atomic_write_json
@@ -121,7 +122,12 @@ def _query_terms(query: str) -> list[tuple[str, bool]]:
     return terms
 
 
-def filter_entries(entries: list[dict], query: str) -> list[dict]:
+# The words a row may show in place of its date (see `friendly_time`).
+_DAY_NAMES = {0: "Today", 1: "Yesterday"}
+_DAY_TERMS = frozenset(name.casefold() for name in _DAY_NAMES.values())
+
+
+def filter_entries(entries: list[dict], query: str, now: float | None = None) -> list[dict]:
     """The entries matching every term of `query`, case-insensitively; an
     empty query returns `entries` unchanged. A term is a word, a quoted
     phrase, or either one with a leading "-" to exclude it (see
@@ -130,10 +136,12 @@ def filter_entries(entries: list[dict], query: str) -> list[dict]:
     A term matches when the transcript text contains it — or, for a term that
     reads like a date or clock fragment (see `_is_stamp_term`), when the
     entry's rendered ``YYYY-MM-DD HH:MM`` stamp does. Every row on the History
-    page shows that stamp, so "what did I dictate on 2026-09-05" was the one
+    page carries that stamp, so "what did I dictate on 2026-09-05" was the one
     obvious question the search field could not answer; the transcript itself
-    never repeats its own date. An excluded term is looked for in the same
-    places, so ``-2025`` leaves out last year's dictations as well as the
+    never repeats its own date. "today" and "yesterday" match the entries of
+    that day (as of `now`, default: this moment), whose rows say so — as whole
+    words, or typing "day" would list them. An excluded term is looked for in
+    the same places, so ``-2025`` leaves out last year's dictations as well as the
     ones that mention the year. Additive for every query without a quote or a
     leading "-": such a query matches exactly what it matched before.
 
@@ -165,6 +173,8 @@ def filter_entries(entries: list[dict], query: str) -> list[dict]:
                 if stamp is None:
                     stamp = entry_timestamp(entry)
                 found = term in stamp
+            if not found and term in _DAY_TERMS:
+                found = friendly_time(entry.get("time"), now).casefold().startswith(term)
             if found == excluded:
                 hit = False
                 break
@@ -241,6 +251,38 @@ def entry_timestamp(entry: dict) -> str:
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(when)))
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
+
+
+def friendly_time(when, now: float | None = None) -> str:
+    """`when` as a list row shows it: "Today 10:34", "Yesterday 09:49", and
+    `entry_timestamp`'s full stamp for every other day — or "" where that has
+    none (the stored value is untrusted, so this never raises either).
+
+    Calendar days in local time, not 24-hour distances: the day a clock change
+    makes 23 or 25 hours long still has exactly one yesterday. A time ahead of
+    `now` (default: this moment) keeps the full stamp, which cannot mislead.
+
+    For the screen only, and only where the label is renewed when the day
+    changes: exports and copies keep the full stamp."""
+    stamp = entry_timestamp({"time": when})
+    if not stamp:
+        return ""
+    try:
+        now = time.time() if now is None else float(now)
+        if float(when) > now:
+            return stamp
+        days = (date.fromtimestamp(now) - date.fromtimestamp(float(when))).days
+    except (TypeError, ValueError, OverflowError, OSError):
+        return stamp
+    name = _DAY_NAMES.get(days)
+    return f"{name} {stamp[-5:]}" if name else stamp
+
+
+def next_midnight(now: float) -> float:
+    """When the local day after `now` begins, and every "Today" on screen with
+    it. mktime finds the real length of a day with a clock change in it."""
+    day = time.localtime(now)
+    return time.mktime((day.tm_year, day.tm_mon, day.tm_mday + 1, 0, 0, 0, 0, 0, -1))
 
 
 def format_entries(entries: list[dict]) -> str:
