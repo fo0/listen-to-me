@@ -1616,7 +1616,10 @@ def _failed_takes_are_kept_for_a_retry():
 
             store_module.open = _locked  # shadows the builtin inside the module
             try:
-                assert store.entries() == [] and store.purge_expired() == 0
+                started = FailedTakes(folder)  # has not read any of them yet
+                assert started.entries() == [] and started.purge_expired() == 0
+                # One that was read before does not need its file to be listed.
+                assert [e["id"] for e in store.entries()] == [good["id"]]
             finally:
                 del store_module.open
             assert (folder / f"{good['id']}.wav").exists(), "a locked take was deleted"
@@ -1640,6 +1643,14 @@ def _failed_takes_are_kept_for_a_retry():
             assert [e["id"] for e in store.entries()] == [good["id"]]
             assert not (folder / f"{'9' * 32}.wav").exists()
             (folder / f"{'9' * 32}.json").rmdir()
+            # A link there is a broken take like any other, even one that leads
+            # to itself: asking for its target raises, and that must not cost
+            # the listing, the purge and every new take.
+            if os.name == "posix":
+                loop = folder / f"{'9' * 32}.json"
+                loop.symlink_to(loop.name)
+                assert [e["id"] for e in store.entries()] == [good["id"]]
+                assert not loop.is_symlink()
             # A "[[[[…" json overflows the decoder's recursion: corrupt, dropped
             # — and the rest of the store keeps working (retention included).
             deep = "c" * 32
@@ -1853,6 +1864,52 @@ def _failed_takes_are_kept_for_a_retry():
     assert row_status({"status": "ok"}) == (
         "Recording — its transcript is not in the history", "hint", ""
     )
+
+
+def _kept_takes_are_read_again_only_when_they_changed():
+    """Every take asks for the list of the kept recordings several times, on
+    the main thread as well. Each listing opened the json of every one of them,
+    which made the app hang once a day had seen a few hundred takes (#543)."""
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.failed_takes import FailedTakes
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / "failed-takes"
+        keep = FailedTakes(folder).keep
+        first, second, third = (
+            keep([0.1] * 1600, SOURCE_MIC, "boom")["id"] for _ in range(3)
+        )
+        store = FailedTakes(folder)
+        load, opened = store._load, []
+
+        def counted(file):
+            opened.append(Path(file).stem)
+            return load(file)
+
+        store._load = counted
+
+        def listed() -> dict:
+            opened.clear()
+            return {take["id"]: take["error"] for take in store.entries()}
+
+        assert listed() == dict.fromkeys((first, second, third), "boom")
+        assert sorted(opened) == sorted((first, second, third)), opened
+        assert len(listed()) == 3 and not opened, opened
+        # What the app writes itself counts even when the file looks the same
+        # afterwards: two writes in a row can have one time and size.
+        path = folder / f"{first}.json"
+        before = path.stat()
+        assert store.update_error(first, "bang")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert path.stat().st_size == before.st_size
+        assert listed()[first] == "bang" and opened == [first], opened
+        # Changed or deleted by hand.
+        path = folder / f"{second}.json"
+        path.write_text(path.read_text(encoding="utf-8").replace("boom", "by hand"), "utf-8")
+        for suffix in ("json", "wav"):
+            (folder / f"{third}.{suffix}").unlink()
+        assert listed() == {first: "bang", second: "by hand"}
+        assert opened == [second], opened
 
 
 def _history_preview_cuts_long_transcripts():
@@ -4963,8 +5020,8 @@ def _pluggable_sounddevice(*plugged):
     "#jack" puts one under the second host API. The system default is the device
     named `preferred`, else the first one. `positional` opens the way MME does —
     whatever has that place now, the default being the place it had at the last
-    `_initialize`. `streams` holds every stream opened, with the `device` it got
-    and the `name` of what it really records."""
+    `_initialize`. `streams` holds every stream opened, with the `device` and
+    the `callback` it got and the `name` of what it really records."""
     import types
 
     fake = types.ModuleType("sounddevice")
@@ -4998,7 +5055,8 @@ def _pluggable_sounddevice(*plugged):
         ]
 
     class InputStream:
-        def __init__(self, device=None, **_kwargs):
+        def __init__(self, device=None, callback=None, **_kwargs):
+            self.callback = callback
             place, listed = device, fake.plugged if fake.positional else fake.listed
             if device is None:
                 if not fake.plugged:
@@ -17493,40 +17551,45 @@ def _overlay_fades_while_idle():
             app.processEvents()
 
 
-def _take_end_cue_says_whether_text_arrived():
-    """A take too short to keep sounds the "nothing inserted" cue *instead of*
-    the stop cue — one after the other the second would only cut the first
-    off — and a normal stop still sounds the stop cue (`App._finish_recording`).
-    The other ways to an empty cursor are asserted where their paths are
-    driven: no speech, a recognition error, a failed transcription and a
-    failed insertion."""
-    import types
+def _ending_take(tmp, seconds: float, *, so_far: float | None = None, bound=False, stop=None):
+    """An App as far as ending a take goes, with one of `seconds` running:
+    `log` is what its end does, in order, and `ended` is set once the worker
+    is through. The recorder has `so_far` of it when it is asked (default: all),
+    is `bound` to its thread or not, and `stop` runs while it stops."""
+    import threading
 
-    from listen_to_me import app as app_module
     from listen_to_me.app import App
     from listen_to_me.audio import SAMPLE_RATE
     from listen_to_me.config import Config
 
     class _Recorder:
-        def __init__(self, seconds):
-            self.audio = [0.0] * int(seconds * SAMPLE_RATE)
+        def __init__(self, log):
+            self.log, self.seconds = log, seconds if so_far is None else so_far
+            self.thread_bound = bound
 
         def stop(self):
-            return self.audio
+            if stop is not None:
+                stop()
+            self.log.append("stopped")
+            self.stopped_by = threading.get_ident()
+            return [0.0] * int(seconds * SAMPLE_RATE)
 
     class _App:
+        # Borrowed unbound: a real App needs a tray, a recorder, a transcriber.
         _finish_recording = App._finish_recording
+        _end_take = App._end_take
 
-        def __init__(self, tmp, seconds):
+        def __init__(self):
             self.cfg = Config(path=Path(tmp) / "config.json")
-            self.recorder = _Recorder(seconds)
+            self.log: list[str] = []
+            self.recorder = _Recorder(self.log)
             self._live_typer = None
             self.state = "recording"
-            self.cues: list[str] = []
             self.messages: list[str] = []
+            self.ended = threading.Event()
 
         def _beep(self, cue):
-            self.cues.append(cue)
+            self.log.append(cue)
 
         def _set_state(self, state):
             self.state = state
@@ -17534,31 +17597,98 @@ def _take_end_cue_says_whether_text_arrived():
         def notify(self, message, force=False):
             self.messages.append(message)
 
-        def _process(self, *args, **kwargs):
-            raise AssertionError("never started: the worker is stubbed out")
+        def _process(self, audio, *_args):
+            self.log.append(f"processed {len(audio) / SAMPLE_RATE:g} s")
+            self.post("done")
 
-    class _NoThread:
-        def __init__(self, *args, **kwargs):
-            pass
+        def post(self, kind, payload=None):
+            self.log.append(kind)
+            self.ended.set()
 
-        def start(self):
-            pass
+    return _App()
+
+
+def _take_end_cue_says_whether_text_arrived():
+    """A take too short to keep sounds the "nothing inserted" cue *instead of*
+    the stop cue — one after the other the second would only cut the first
+    off — and a normal stop still sounds the stop cue (`App._finish_recording`).
+    The other ways to an empty cursor are asserted where their paths are
+    driven: no speech, a recognition error, a failed transcription and a
+    failed insertion."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tap = _ending_take(tmp, 0.1)
+        tap._finish_recording()
+        assert tap.log == ["stopped", "fail"], tap.log
+        assert tap.state == "idle" and "too short" in tap.messages[0], tap.messages
+        take = _ending_take(tmp, 2.0)
+        take._finish_recording()
+        assert take.ended.wait(10)
+        assert take.log == ["stopped", "stop", "processed 2 s", "done"], take.log
+        assert not take.messages, take.messages
+
+
+def _ending_a_take_does_not_wait_for_the_microphone():
+    """Stopping the recorder waits for the audio driver, and the app hung for
+    as long as that took (#543). So the worker does it, before anything else:
+    the stop cue must not end up in the recording. A take that looks too short
+    is stopped at once, and is kept when the rest of it turns out long enough.
+    So is one no other thread may stop: on Windows everything but MME, its
+    default. A recorder that fails ends the take as well — nobody else would."""
+    import threading
+
+    from listen_to_me.audio import Recorder
 
     with tempfile.TemporaryDirectory() as tmp:
-        tap = _App(tmp, 0.1)
-        tap._finish_recording()
-        assert tap.cues == ["fail"], tap.cues
-        assert tap.state == "idle" and "too short" in tap.messages[0], tap.messages
-        # The transcription worker is not under test: app.py's own reference
-        # to the module is swapped, never the process-wide threading.Thread.
-        real_threading = app_module.threading
-        app_module.threading = types.SimpleNamespace(Event=real_threading.Event, Thread=_NoThread)
-        try:
-            take = _App(tmp, 2.0)
-            take._finish_recording()
-        finally:
-            app_module.threading = real_threading
-        assert take.cues == ["stop"], take.cues
+        released = threading.Event()
+        take = _ending_take(tmp, 2.0, stop=lambda: released.wait(10))
+        take._finish_recording()  # would come back after 10 s
+        assert take.state == "processing" and not take.log, (take.state, take.log)
+        released.set()
+        assert take.ended.wait(10)
+        assert take.log == ["stopped", "stop", "processed 2 s", "done"], take.log
+
+        late = _ending_take(tmp, 1.0, so_far=0.1)
+        late._finish_recording()
+        assert late.ended.wait(10)
+        assert late.log == ["stopped", "stop", "processed 1 s", "done"], late.log
+        assert late.state == "processing" and not late.messages, late.messages
+
+        for bound in (True, False):
+            taken = _ending_take(tmp, 2.0, bound=bound)
+            taken._finish_recording()
+            assert taken.ended.wait(10)
+            assert taken.log == ["stopped", "stop", "processed 2 s", "done"], taken.log
+            assert (taken.recorder.stopped_by == threading.get_ident()) is bound, bound
+
+        def fail():
+            raise MemoryError("no room for it")
+
+        broken = _ending_take(tmp, 2.0, stop=fail)
+        with _quiet("app"):
+            broken._finish_recording()
+            assert broken.ended.wait(10)
+        assert broken.log == ["fail", "done"], broken.log
+        assert "no room for it" in broken.messages[0], broken.messages
+
+    def recording_through(api: str) -> Recorder:
+        fake.query_hostapis = lambda index=None: {"name": api} if api else {}[index]
+        recorder = Recorder()
+        recorder.start(device=1, max_seconds=60)
+        return recorder  # not stopped: that needs numpy, and the CI runner has none
+
+    # The real recorder on what the end of a take goes by.
+    with _pluggable_devices("Mic", "Headset") as fake:
+        fake.query_devices = lambda device=None, kind=None: {"hostapi": 2}
+        recorder = recording_through("Windows WASAPI")
+        assert not recorder.thread_bound, "not on Windows: any thread may"
+        assert recorder.seconds == 0
+        for _ in range(3):
+            fake.streams[-1].callback([0.0] * 4000, 4000, None, None)
+        assert recorder.seconds == 0.75, recorder.seconds
+        with _win32(), _quiet("audio"):
+            for api in ("Windows WASAPI", "Windows DirectSound", "Windows WDM-KS", ""):
+                assert recording_through(api).thread_bound, api or "unknown"
+            assert not recording_through("MME").thread_bound
 
 
 def _overlay_preview_anchor_places_the_bubble():
@@ -22007,6 +22137,79 @@ def _history_page_joins_recordings_to_transcripts():
         finally:
             again.force_close()
             again.deleteLater()
+
+
+def _take_costs_the_settings_window_little():
+    """What the settings window does for a take delays the text and holds the app
+    up (#543). An open History page gets one row for it and measures no other:
+    Qt asked all of them for their height at a width nothing is drawn in. And
+    Home lists the kept recordings only while it is on screen — a closed window
+    hears of every take until the next one is opened."""
+    import time
+
+    from listen_to_me import settings_ui as settings_module
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.failed_takes import FailedTakes
+    from listen_to_me.theme import apply_theme
+
+    app = _ensure_qapp()
+    apply_theme(app)
+
+    from PySide6.QtWidgets import QLabel
+
+    measured: list[str] = []
+
+    class _Label(QLabel):
+        def heightForWidth(self, width):  # noqa: N802 (Qt naming)
+            measured.append(self.text())
+            return super().heightForWidth(width)
+
+    def settle() -> None:
+        for _ in range(5):  # shown, then laid out: more than one round
+            app.processEvents()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = _StubApp(Path(tmp))
+        stub.failed_takes = store = FailedTakes(Path(tmp) / "failed-takes")
+        stub.retrying_take, stub.player = None, _FakePlayer()
+        stub.history.clear()
+        now = time.time()
+        for index in range(12):
+            stub.history.add(f"Transcript {index}.", timestamp=now - 200 + index)
+        window = settings_module.SettingsWindow(stub)
+        real_label = settings_module.QLabel
+        settings_module.QLabel = _Label
+        try:
+            window._show_page("History")
+            window.show()
+            settle()
+            assert "Transcript 0." in measured, "the rows were never laid out"
+            measured.clear()
+            store.keep([0.1] * 16000, SOURCE_MIC, status="pending")
+            stub.state = "processing"
+            window.set_app_state("processing")
+            window.history_changed()
+            settle()
+            assert len(window._history_rows()) == 13, "the take got no row"
+            again = [text for text in measured if text.startswith("Transcript ")]
+            assert not again, f"{len(again)} heights measured for rows that stayed"
+
+            listings: list[int] = []
+            entries = store.entries
+            store.entries = lambda: listings.append(1) or entries()
+            window._show_page("Home")
+            assert listings, "Home did not look for failed recordings"
+            for state, on_screen in (("idle", True), ("recording", False)):
+                if not on_screen:
+                    window.hide()
+                listings.clear()
+                stub.state = state
+                window.set_app_state(state)
+                assert bool(listings) is on_screen, (state, listings)
+        finally:
+            settings_module.QLabel = real_label
+            window.force_close()
+            window.deleteLater()
 
 
 def _history_page_belongs_to_the_transcripts():
@@ -31851,6 +32054,8 @@ _LIGHT_CHECKS = [
     ("transcribing again makes the last transcript copyable",
      _transcribe_again_makes_the_last_transcript_copyable),
     ("failed takes are kept for a retry", _failed_takes_are_kept_for_a_retry),
+    ("kept takes are read again only when they changed",
+     _kept_takes_are_read_again_only_when_they_changed),
     ("failed takes stay on this machine", _failed_takes_stay_on_this_machine),
     ("CLI flags", _cli_flags),
     ("recording length warning", _recording_length_warning),
@@ -32050,6 +32255,8 @@ _LIGHT_CHECKS = [
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
     ("overlay fades while idle", _overlay_fades_while_idle),
     ("take end cue says whether text arrived", _take_end_cue_says_whether_text_arrived),
+    ("ending a take does not wait for the microphone",
+     _ending_a_take_does_not_wait_for_the_microphone),
     ("overlay preview anchor places the bubble", _overlay_preview_anchor_places_the_bubble),
     ("overlay preview follows the pointer", _overlay_preview_follows_the_pointer),
     ("overlay bubble caps a long transcript", _overlay_bubble_caps_a_long_transcript),
@@ -32089,6 +32296,7 @@ _LIGHT_CHECKS = [
     ("surfaces name an unreadable history", _surfaces_name_an_unreadable_history),
     ("history page lists a failed take", _history_page_lists_a_failed_take),
     ("history page joins recordings to transcripts", _history_page_joins_recordings_to_transcripts),
+    ("a take costs the settings window little", _take_costs_the_settings_window_little),
     ("history page belongs to the transcripts", _history_page_belongs_to_the_transcripts),
     ("history days follow the calendar", _history_days_follow_the_calendar),
     ("row actions are quiet", _row_actions_are_quiet),

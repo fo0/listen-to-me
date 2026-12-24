@@ -685,6 +685,11 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **The app no longer hangs when a recording ends, before the text is
+  inserted.** An open History page measured every transcript again, half a
+  second with 300 of them. Once Settings had been open, every kept recording's
+  file was read again several times per dictation. And the app waited for the
+  microphone to close. (#543)
 - **Check boxes and radio buttons are visible in dark mode.** Their outline was
   almost as dark as the card behind it. Box, tick and dot now stand out in both
   color schemes, and menus and sliders follow the app's colors. (#541)

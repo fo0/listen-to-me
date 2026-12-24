@@ -2329,19 +2329,23 @@ class App:
         return self.state == STATE_RECORDING and recording_id == self._recording_id
 
     def _finish_recording(self) -> None:
-        audio = self.recorder.stop()
         live, self._live_typer = self._live_typer, None
-        too_short = len(audio) / SAMPLE_RATE < MIN_TAKE_SECONDS
-        # A take too short to keep sounds the "nothing inserted" cue in place
-        # of the stop cue — played one after the other, the second would only
-        # cut the first off.
-        self._beep("fail" if too_short else "stop")
-        if too_short:
-            if live is not None:
-                live.hand_over()  # discarded: the worker must not type into idle
-            self._set_state(STATE_IDLE)
-            self.notify(too_short_message(self.cfg, _take_source(self)))
-            return
+        audio = None
+        if self.recorder.thread_bound or self.recorder.seconds < MIN_TAKE_SECONDS:
+            # Not left to the worker when no other thread may stop it, nor when
+            # the take is perhaps too short to keep, which only all of it can
+            # tell: whoever let go too early presses again at once, and that
+            # press is refused while a take is processed.
+            audio = self.recorder.stop()
+            if len(audio) / SAMPLE_RATE < MIN_TAKE_SECONDS:
+                # In place of the stop cue — played one after the other, the
+                # second would only cut the first off.
+                self._beep("fail")
+                if live is not None:
+                    live.hand_over()  # discarded: the worker must not type into idle
+                self._set_state(STATE_IDLE)
+                self.notify(too_short_message(self.cfg, _take_source(self)))
+                return
         self._set_state(STATE_PROCESSING)
         withhold = threading.Event()
         self._withhold = withhold
@@ -2349,11 +2353,29 @@ class App:
         # the next take may start while this one is still being transcribed,
         # and the assistant profile belongs to the audio being processed.
         threading.Thread(
-            target=self._process,
+            target=self._end_take,
             args=(audio, live, _take_source(self), withhold),
             name="process",
             daemon=True,
         ).start()
+
+    def _end_take(self, audio, live, source: str, withhold: threading.Event) -> None:
+        """Worker thread: stop the recorder and `_process` what it recorded —
+        `audio`, when `_finish_recording` has stopped it already. Stopping waits
+        for the audio driver, and on the main thread the app hung with it (#543)."""
+        try:
+            if audio is None:
+                audio = self.recorder.stop()
+        except Exception as exc:
+            log.exception("could not stop the recording")
+            if live is not None:
+                live.hand_over()
+            self._beep("fail")
+            self.notify(f"The recording could not be read: {exc}", force=True)
+            self.post("done")  # or the app would stay in "Transcribing…"
+            return
+        self._beep("stop")
+        self._process(audio, live, source, withhold)
 
     def _cancel_recording(self) -> None:
         if self.state != STATE_RECORDING:

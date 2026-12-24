@@ -96,6 +96,10 @@ class FailedTakes:
         self._lock = threading.Lock()
         # The take a retry is transcribing right now (see `pin`), or None.
         self._pinned: str | None = None
+        # What each take's json held, and its file's time and size then. Every
+        # take asks for the list several times, on the main thread as well, and
+        # opening hundreds of files for each made the app hang (#543).
+        self._known: dict[str, tuple[tuple[int, int], object]] = {}
 
     def pin(self, take_id) -> dict | None:
         """Look the take up and keep it from the purge and the caps until
@@ -183,7 +187,7 @@ class FailedTakes:
                 os.replace(tmp, self._path(take_id, "wav"))
                 tmp = None
                 try:
-                    atomic_write_json(self._path(take_id, "json"), entry)
+                    self._write(take_id, entry)
                 except Exception:
                     self._delete(take_id)  # a wav nothing commits is no take
                     raise
@@ -288,7 +292,7 @@ class FailedTakes:
                     continue
                 take["status"], take["error"] = STATUS_FAILED, _error_text(error)
                 try:
-                    atomic_write_json(self._path(take["id"], "json"), take)
+                    self._write(take["id"], take)
                     marked += 1
                 except Exception:
                     log.exception("could not update the kept recording %s", take["id"])
@@ -311,7 +315,7 @@ class FailedTakes:
                     entry["status"] = status
                 if error is not None:
                     entry["error"] = _error_text(error)
-                atomic_write_json(self._path(take_id, "json"), entry)
+                self._write(take_id, entry)
             except Exception:
                 log.exception("could not update the kept recording %s", take_id)
                 return False
@@ -378,19 +382,24 @@ class FailedTakes:
         """The live takes, after removing the expired and broken ones."""
         if not _own_dir(self.directory, create=False):
             return [], 0
-        names: dict[str, set[str]] = {"wav": set(), "json": set()}
-        for path in self.directory.iterdir():
-            match = _TAKE_FILE.fullmatch(path.name)
-            # Anything else is not ours, and left alone — a directory under a
-            # take's name included: it is no take file, and counting it would
-            # keep its wav unpurgeable (skipped as unreadable on every round).
-            if match is not None and not path.is_dir():
-                names[match.group(2)].add(match.group(1))
+        # scandir, not iterdir: on Windows its entries come with type, time and
+        # size, so a take that is known costs no access to its files.
+        names: dict[str, dict[str, os.DirEntry]] = {"wav": {}, "json": {}}
+        with os.scandir(self.directory) as files:
+            for file in files:
+                match = _TAKE_FILE.fullmatch(file.name)
+                # Anything else is not ours, and left alone — a directory under a
+                # take's name included: it is no take file, and counting it would
+                # keep its wav unpurgeable (skipped as unreadable on every round).
+                # Never through a link: asking one that leads to itself raises.
+                if match is not None and not file.is_dir(follow_symlinks=False):
+                    names[match.group(2)][match.group(1)] = file
+        self._known = {take: known for take, known in self._known.items() if take in names["json"]}
         takes, removed = [], 0
-        for take_id in names["json"]:
+        for take_id, file in names["json"].items():
             pinned = take_id == self._pinned
             try:
-                entry = self._read(take_id, now) if take_id in names["wav"] else None
+                entry = self._read(take_id, now, file) if take_id in names["wav"] else None
             except OSError:
                 # Not corruption: a virus scanner, an indexer or a backup
                 # holding the file (typically at logon, when the startup
@@ -411,7 +420,7 @@ class FailedTakes:
             if entry is None:
                 log.warning("dropping the kept recording %s — incomplete or unreadable", take_id)
             removed += int(self._delete(take_id))
-        for take_id in names["wav"] - names["json"]:
+        for take_id in names["wav"].keys() - names["json"].keys():
             # Age-gated like a temp file: another instance may be mid-write.
             wav = self._path(take_id, "wav")
             try:
@@ -433,21 +442,23 @@ class FailedTakes:
                 continue
         return False
 
-    def _read(self, take_id: str, now: float) -> dict | None:
+    def _read(self, take_id: str, now: float, file: os.DirEntry | None = None) -> dict | None:
         """One take's metadata, normalized; None when it is corrupt. An
         OSError is passed on: a file that cannot be opened right now is not
-        a broken one (see `_current`)."""
-        path = self._path(take_id, "json")
-        if path.is_symlink() or path.stat().st_size > _JSON_MAX_BYTES:
+        a broken one (see `_current`). `file` is the json as a listing of the
+        directory has it; it is opened only when it changed since the last time."""
+        file = file or self._path(take_id, "json")
+        if file.is_symlink():
             return None
-        with open(path, encoding="utf-8") as fh:
-            try:
-                data = json.load(fh)
-            # ValueError covers UnicodeDecodeError and JSONDecodeError; a
-            # hand-made "[[[[…" overflows the decoder's recursion instead.
-            except (ValueError, RecursionError):
-                return None
-        mtime = min(path.stat().st_mtime, now)
+        stat = file.stat()
+        if stat.st_size > _JSON_MAX_BYTES:
+            return None
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        known = self._known.get(take_id)
+        if known is None or known[0] != stamp:
+            known = self._known[take_id] = (stamp, self._load(file))
+        data = known[1]
+        mtime = min(stat.st_mtime, now)
         if not isinstance(data, dict):
             return None
         return {
@@ -458,6 +469,23 @@ class FailedTakes:
             "error": _error_text(data.get("error")),
             "status": known_status(data.get("status")),
         }
+
+    @staticmethod
+    def _load(file) -> object:
+        """What a take's json holds, None when it is no JSON."""
+        with open(file, encoding="utf-8") as fh:
+            try:
+                return json.load(fh)
+            # ValueError covers UnicodeDecodeError and JSONDecodeError; a
+            # hand-made "[[[[…" overflows the decoder's recursion instead.
+            except (ValueError, RecursionError):
+                return None
+
+    def _write(self, take_id: str, entry: dict) -> None:
+        """Write a take's metadata."""
+        # Two writes in a row can leave the same time and size.
+        self._known.pop(take_id, None)
+        atomic_write_json(self._path(take_id, "json"), entry)
 
     def _delete(self, take_id: str, *, strict: bool = False) -> bool:
         """Remove a take's files, json first — it is what commits the take."""

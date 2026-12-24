@@ -26,6 +26,7 @@ import logging
 import math
 import sys
 import threading
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -81,6 +82,24 @@ def band_levels(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> tuple[fl
     return levels[0], levels[1], levels[2]
 
 
+def _hostapi_name(sd, device: int | str | None) -> str:
+    """The audio system PortAudio opens `device` through. Raises where it cannot
+    tell: the host API of a device index that just disappeared."""
+    info = sd.query_devices(device, "input")
+    return str(sd.query_hostapis(int(info["hostapi"])).get("name", ""))
+
+
+def _is_thread_bound(sd, device: int | str | None) -> bool:
+    """What `Recorder.thread_bound` says of a stream on `device`. Never raises."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return _hostapi_name(sd, device) != "MME"
+    except Exception:
+        log.debug("could not tell the audio system of device %s", device, exc_info=True)
+        return True
+
+
 def _wasapi_auto_convert(sd, device: int | str | None) -> object | None:
     """`WasapiSettings(auto_convert=True)` for a WASAPI device, else None —
     which is what `extra_settings` defaults to anyway.
@@ -96,9 +115,7 @@ def _wasapi_auto_convert(sd, device: int | str | None) -> object | None:
     if sys.platform != "win32":
         return None
     try:
-        info = sd.query_devices(device, "input")
-        api = sd.query_hostapis(int(info["hostapi"]))
-        if "wasapi" not in str(api.get("name", "")).lower():
+        if "wasapi" not in _hostapi_name(sd, device).lower():
             return None
         return sd.WasapiSettings(auto_convert=True)
     except Exception:
@@ -145,10 +162,27 @@ class Recorder:
         # asked what it recorded; start() resets them.
         self._resampler: Resampler | None = None
         self._stream_format: tuple[int, int] | None = None
+        self._thread_bound = False
 
     @property
     def active(self) -> bool:
         return self._stream is not None
+
+    @property
+    def thread_bound(self) -> bool:
+        """Whether the thread that called `start()` has to call `stop()`, too.
+
+        On Windows only a stream of MME, its default, is left to another one.
+        WASAPI forbids it: a capture client is released by the thread that got
+        it (Microsoft's reference on IAudioCaptureClient), and PortAudio does
+        both on the thread that opens and closes the stream. For DirectSound
+        and WDM-KS nothing says that it is allowed."""
+        return self._thread_bound
+
+    @property
+    def seconds(self) -> float:
+        """How much the running or most recent take has recorded so far."""
+        return self._frames / SAMPLE_RATE
 
     @property
     def dropped_buffers(self) -> int:
@@ -201,8 +235,8 @@ class Recorder:
         # `portaudio.log_once()` used to sit on this line and was moved to
         # `input_device_profiles()` for it. start() runs on the Qt main thread
         # (App._start_recording ← _handle ← the 100 ms drain timer), and with
-        # the default `input_device: null` nothing else on this path asks
-        # PortAudio anything: the first take of a session paid a full
+        # the default `input_device: null` nothing else on this path goes
+        # through PortAudio's device list: the first take of a session paid a full
         # `sd.query_devices()` — a stall of hundreds of milliseconds, the very
         # one `settings_ui` defers its own enumeration for — at the moment the
         # user has pressed the hotkey and is about to speak.
@@ -269,7 +303,7 @@ class Recorder:
 
         def finished():
             # Fires whenever the stream ends. Snapshot the callbacks:
-            # Recorder.stop() nulls the attributes from the main thread, and
+            # Recorder.stop() nulls the attributes from another thread, and
             # re-reading one between check and call would raise inside the
             # PortAudio callback thread.
             cb = self._on_limit
@@ -333,6 +367,7 @@ class Recorder:
             )
         device_scan.hold(stream)
         self._stream_format = (SAMPLE_RATE, 1) if native is None else native
+        self._thread_bound = _is_thread_bound(sd, device)
         # Published to self._stream only once it actually runs: a stream that
         # opens but fails to start (device pulled between open and start) would
         # otherwise leave `active` True forever, so every later start() raised
@@ -423,9 +458,11 @@ class Recorder:
         return audio
 
     def stop(self) -> np.ndarray:
-        """Stop recording and return the audio as a 1-D float32 numpy array."""
+        """Stop recording and return the audio as a 1-D float32 numpy array.
+        Waits for the audio driver, see also `thread_bound`."""
         import numpy as np
 
+        began = time.monotonic()
         stream, self._stream = self._stream, None
         self._on_limit = None
         self._on_ended = None
@@ -440,6 +477,7 @@ class Recorder:
                     stream.close()
             except Exception:
                 log.exception("error closing audio stream")
+        waited = time.monotonic() - began
         resampler = self._resampler
         if resampler is not None:
             # The stream is closed, so no callback can be in flight: the last
@@ -461,9 +499,10 @@ class Recorder:
             return np.zeros(0, dtype="float32")
         audio = np.concatenate(chunks).flatten()
         log.info(
-            "recording stopped: %.1fs%s",
+            "recording stopped: %.1fs%s, the device closed in %.0f ms",
             len(audio) / SAMPLE_RATE,
             f" ({self._dropped} audio buffers dropped)" if self._dropped else "",
+            waited * 1000,
         )
         return audio
 
