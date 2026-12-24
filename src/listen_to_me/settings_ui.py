@@ -679,17 +679,17 @@ class SettingsWindow(QDialog):
         self._history_filter_timer.setSingleShot(True)
         self._history_filter_timer.setInterval(200)
         self._history_filter_timer.timeout.connect(self._refresh_history)
+        # The same for the footer's "Unsaved changes" (see _watch_edits).
+        self._unsaved_timer = QTimer(self)
+        self._unsaved_timer.setSingleShot(True)
+        self._unsaved_timer.setInterval(200)
+        self._unsaved_timer.timeout.connect(self._refresh_unsaved_note)
         # A row's "Today" is only true until midnight, see _update_history_days.
         # Very coarse is within a second; the default type may be 5 % off.
         self._history_midnight_timer = QTimer(self)
         self._history_midnight_timer.setSingleShot(True)
         self._history_midnight_timer.setTimerType(Qt.TimerType.VeryCoarseTimer)
         self._history_midnight_timer.timeout.connect(self._update_history_days)
-        # The same for the footer's "Unsaved changes" (see _watch_edits).
-        self._unsaved_timer = QTimer(self)
-        self._unsaved_timer.setSingleShot(True)
-        self._unsaved_timer.setInterval(200)
-        self._unsaved_timer.timeout.connect(self._refresh_unsaved_note)
 
         # The sidebar groups the pages into sections: the Home hub (no header),
         # the settings proper, and the "around the app" pages
