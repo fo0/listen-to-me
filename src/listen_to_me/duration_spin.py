@@ -80,6 +80,10 @@ class DurationSpinBox(QSpinBox):
         seconds = parse_duration(text, minutes=before >= 60)
         if seconds is None:
             return before
+        if seconds > self.maximum():
+            # "300" cannot be minutes any more: seconds, as the field once took
+            # them. Units in the text leave nothing to reread.
+            seconds = parse_duration(text, minutes=False)
         return round(min(max(seconds, self.minimum()), self.maximum()))
 
     def validate(self, text: str, pos: int) -> tuple:

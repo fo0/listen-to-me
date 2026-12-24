@@ -23298,19 +23298,21 @@ def _microphone_test_widget():
         assert widget.level_bar.accessibleName() == "Microphone level"
         resting = widget.layout().itemAt(0).sizeHint().height()
 
-        for verdict, peak, text in (
-            ("ok", 0.5, "Microphone works ✓ — peak level 50 %."),
+        for verdict, peak, text, role in (
+            ("ok", 0.5, "Microphone works ✓ — peak level 50 %.", "success"),
             (
                 "quiet",
                 0.03,
                 "Signal is very quiet (peak 3 %) — move closer to the microphone or "
                 "raise its input volume.",
+                "warning",
             ),
             (
                 "silent",
                 0.001,
                 "No signal — check that the right device is selected and the OS "
                 "allows microphone access.",
+                "error",
             ),
         ):
             gate.clear()
@@ -23320,6 +23322,7 @@ def _microphone_test_widget():
             assert widget.start()
             assert widget.is_running() and events == ["started"], events
             assert widget.status.text() == mtw.RECORDING_TEXT
+            assert widget.status.property("role") == "hint", "the last verdict's style outlived it"
             assert not widget.button.isEnabled() and widget.cancel_button.isEnabled()
             assert not any(control.isHidden() for control in run_controls)
             assert widget.layout().itemAt(0).sizeHint().height() == resting
@@ -23330,6 +23333,7 @@ def _microphone_test_widget():
             gate.set()
             assert _process_events_until(app, lambda: not widget.is_running())
             assert widget.status.text() == text, (verdict, widget.status.text())
+            assert widget.status.property("role") == role, verdict
             # Voiced where focus is, not only shown on a label nobody reads out.
             assert widget.button.accessibleDescription() == text, verdict
             assert events == ["started", mtw.DONE], events
@@ -23364,6 +23368,7 @@ def _microphone_test_widget():
         assert widget.start()
         assert _process_events_until(app, lambda: not widget.is_running())
         assert widget.status.text() == "Microphone test failed: device unplugged"
+        assert widget.status.property("role") == "error"
         assert widget.button.accessibleDescription() == widget.status.text()
         assert events == ["started", mtw.FAILED], events
         widget._worker.join(5)
@@ -23858,6 +23863,7 @@ def _setup_wizard_shows_the_way_through():
     from PySide6.QtWidgets import QLabel, QWizard
 
     from listen_to_me import onboarding, theme
+    from listen_to_me.mic_test_widget import verdict
 
     app = _ensure_qapp()
     theme.apply_theme(app)
@@ -23936,7 +23942,7 @@ def _setup_wizard_shows_the_way_through():
                     engine.recommended_radio.setChecked(True)
                     assert not engine.rec_detail.isHidden()
                 if page is wizard._audio_page:
-                    wizard.mic_test._say("Signal is very quiet — move closer. " * 2)
+                    wizard.mic_test._say(*verdict({"peak": 0.01, "verdict": "quiet"}))
                     same_size("microphone verdict")
                 if last:
                     steps = wizard._next_steps_label
@@ -29892,7 +29898,10 @@ def _duration_field_reads_and_takes_durations():
             (300, "1,5 min", 90, "1 min 30 s"),
             (300, "7 cats", 300, "5 min"),
             (300, "-", 300, "5 min"),
-            (300, "90", 3600, "1 h"),
+            (300, "60", 3600, "1 h"),
+            (300, "90", 90, "1 min 30 s"),  # too many minutes, so seconds
+            (300, "600", 600, "10 min"),
+            (300, "2 h", 3600, "1 h"),
             (300, "2 s", 10, "10 s"),
             (300, "9" * 400, 3600, "1 h"),
         ):

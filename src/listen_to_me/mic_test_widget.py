@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .qtutil import elastic_label, set_status_error
+from .qtutil import elastic_label, set_status_feedback
 
 log = logging.getLogger(__name__)
 
@@ -83,25 +83,26 @@ def app_busy(app) -> bool:
     return getattr(app, "state", "idle") != "idle"
 
 
-def verdict_text(result) -> str:
-    """The status line for a finished test's `clip_stats` dict."""
+def verdict(result) -> tuple[str, str]:
+    """The status line for a finished test's `clip_stats` dict and the role it
+    is styled with (`set_status_feedback`)."""
     try:
         peak = int(float(result.get("peak", 0.0)) * 100)
-        verdict = result.get("verdict")
+        level = result.get("verdict")
     except Exception:  # not a dict — a broken run() stand-in
         log.warning("microphone test returned %r", result)
-        return "Microphone test failed: no level was measured."
-    if verdict == "silent":
+        return "Microphone test failed: no level was measured.", "error"
+    if level == "silent":
         return (
             "No signal — check that the right device is selected and the "
             "OS allows microphone access."
-        )
-    if verdict == "quiet":
+        ), "error"
+    if level == "quiet":
         return (
             f"Signal is very quiet (peak {peak} %) — move closer to the "
             "microphone or raise its input volume."
-        )
-    return f"Microphone works ✓ — peak level {peak} %."
+        ), "warning"
+    return f"Microphone works ✓ — peak level {peak} %.", "success"
 
 
 def _default_run(device, on_level, is_cancelled) -> dict:
@@ -263,7 +264,7 @@ class MicTestWidget(QWidget):
             device = self._device()
         except Exception as exc:  # surfaced, never a dead button
             log.exception("could not read the device for the microphone test")
-            self._say(f"Microphone test failed: {exc}", error=True)
+            self._say(f"Microphone test failed: {exc}", "error")
             return False
         self._gen += 1
         gen = self._gen
@@ -335,7 +336,7 @@ class MicTestWidget(QWidget):
         else:
             self.button.setToolTip(_START_TOOLTIP)
 
-    def _say(self, text: str, *, error: bool = False) -> None:
+    def _say(self, text: str, role: str = "hint") -> None:
         """Show `text` on the status line and voice it on the test button.
 
         The verdict is the whole point of the test, but a status label is
@@ -343,10 +344,15 @@ class MicTestWidget(QWidget):
         back to it, see _end_run). The button's accessible description is the
         channel that reaches assistive tech, as for the settings window's
         field statuses. While the clip records, focus is on Cancel (see
-        start), so "speak now" is voiced there too. `error` styles the line
-        as a failure; every other write puts the muted hint style back."""
-        self.status.setText(text)
-        set_status_error(self.status, error)
+        start), so "speak now" is voiced there too. A verdict brings its `role`;
+        every other write puts the muted hint style back."""
+        set_status_feedback(
+            self.status,
+            text,
+            error=role == "error",
+            warning=role == "warning",
+            success=role == "success",
+        )
         self.button.setAccessibleDescription(text)
         self.cancel_button.setAccessibleDescription(text if self._running else "")
 
@@ -390,12 +396,12 @@ class MicTestWidget(QWidget):
         if gen != self._gen or not self._running:
             return
         self._end_run()
-        self._say(verdict_text(result))
+        self._say(*verdict(result))
         self.finished.emit(DONE)
 
     def _on_failed(self, gen: int, message: str) -> None:
         if gen != self._gen or not self._running:
             return
         self._end_run()
-        self._say(f"Microphone test failed: {message}", error=True)
+        self._say(f"Microphone test failed: {message}", "error")
         self.finished.emit(FAILED)
