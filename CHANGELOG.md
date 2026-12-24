@@ -642,6 +642,25 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **The assistant sends a transcript only to the server you entered.** One that
+  redirects to another host or port is refused, and the notification names the
+  address. A token in the path or query of the base URL and a password from
+  `~/.netrc` no longer appear in the log file or in notifications; the password
+  of a model mirror no longer appears in the console.
+- **Without a microphone the message says so**, and where to pick one, instead
+  of `Error querying device -1`.
+- **Live-typed text is not lost when the keyboard fails at the end of a take.**
+  The rest goes to the clipboard, instead of “Transcription failed”.
+- **A relative model folder written into `config.json` is ignored.** It created
+  the folder wherever the app was started from; the default folder is used, and
+  a model stored in the other one is downloaded again.
+- **Linux: “Unload model” gives the memory back**, about 800 MB more with
+  Parakeet.
+- **Linux: a logout during a take lets go of the push-to-mute keys.**
+- **Parakeet stays on the CPU for the session once the graphics card failed**
+  while the model was loading, as the notification says, and the status line
+  names it. When the fallback engine fails, the message names its own device
+  field.
 - **Installing an update no longer cuts off a recording.** A finished manual
   download waits until the take is transcribed, or until a test or model
   download in Settings is over, says so on the Updates page and can still be

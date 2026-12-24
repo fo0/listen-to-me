@@ -59,7 +59,7 @@ from .failed_takes_text import (
     with_note,
 )
 from .history import same_time, start_prune
-from .transcriber import is_cuda_library_error
+from .transcriber import cpu_notice_words, is_cuda_library_error
 
 log = logging.getLogger(__name__)
 
@@ -67,13 +67,22 @@ PURGE_INTERVAL_S = 3600.0  # how often a running app purges expired takes
 MIN_TAKE_SECONDS = 0.3  # shorter takes are never transcribed, and never kept
 
 # A GPU/CUDA library failure the CPU fallback could not recover from: an
-# actionable message, not the raw DLL name. Shared by a take and its retry;
-# moved here from `App._process` word for word.
+# actionable message, not the raw DLL name. Shared by a take and its retry.
+# `{field}` is the device field of the engine that failed (`_failure_message`).
 _CUDA_MESSAGE = (
     "GPU transcription needs the NVIDIA CUDA 12 libraries. "
-    "Set Device = CPU in Settings → Engine, or see the tray "
+    "Set {field} = CPU in Settings → Engine, or see the tray "
     "menu → Help / Troubleshooting."
 )
+
+
+def _failure_message(exc: BaseException, engine: TakeEngine, what: str) -> str:
+    """What to say about a take that raised on `engine`. The VRAM fallback
+    engine has a device field of its own (`cpu_notice_words`). getattr: stubs."""
+    if not is_cuda_library_error(exc):
+        return f"{what}: {_error_of(exc)}"
+    cfg = getattr(engine.transcriber, "cfg", None)
+    return _CUDA_MESSAGE.format(field=cpu_notice_words(cfg)[1])
 
 
 def _error_of(exc: BaseException) -> str:
@@ -242,7 +251,9 @@ def transcribe(app, engine: TakeEngine, audio, *, auto_retry: bool) -> str:
     return attempt()
 
 
-def report_failure(app, exc: BaseException, take: KeptTake | None) -> None:
+def report_failure(
+    app, exc: BaseException, take: KeptTake | None, engine: TakeEngine
+) -> None:
     """Notify about a fresh take whose processing raised, and settle its kept
     recording as failed (#363, #506).
 
@@ -252,12 +263,12 @@ def report_failure(app, exc: BaseException, take: KeptTake | None) -> None:
     still pending becomes "failed", with the error on its row and a note that
     says where to retry it — or that the recording could not be kept, when
     that is what happened. No `take` (a stub without a store), the history
-    off or a take too short to keep: the message as it always was.
+    off or a take too short to keep: the message as it always was. `engine` is
+    the one the take ran on.
     """
-    error = _error_of(exc)
-    message = _CUDA_MESSAGE if is_cuda_library_error(exc) else f"Transcription failed: {error}"
+    message = _failure_message(exc, engine, "Transcription failed")
     if take is not None and take.wanted and not take.settled:
-        kept = take.settle(STATUS_FAILED, error)
+        kept = take.settle(STATUS_FAILED, _error_of(exc))
         message = with_note(message, KEPT_NOTE if kept else NOT_KEPT_NOTE)
     app.notify(message, force=True)
     app._beep("fail")
@@ -470,12 +481,12 @@ def implausible_retry(app, retry: dict, reason: str, text: str) -> None:
     _keep_row(app, retry, note + ".", note)
 
 
-def retry_failed(app, retry: dict, exc: BaseException) -> None:
+def retry_failed(app, retry: dict, exc: BaseException, engine: TakeEngine) -> None:
     """A retry that raised again — the take stays, "failed" with the new
     error (one that has a transcript stays as it is). One whose audio was
     deleted under it (Delete…, "Clear history…") raises too, and is told
     apart by `_keep_row`."""
-    reason = _CUDA_MESSAGE if is_cuda_library_error(exc) else f"Retry failed: {_error_of(exc)}"
+    reason = _failure_message(exc, engine, "Retry failed")
     _keep_row(app, retry, _error_of(exc), reason, STATUS_FAILED)
 
 

@@ -508,6 +508,17 @@ def expand_model_dir(value):
     return os.path.expanduser(value) if isinstance(value, str) else value
 
 
+def _stored_model_dir(value):
+    """`expand_model_dir` for the value of config.json, where a relative path
+    counts as not set: it named another folder on every start from another
+    directory, and Settings refuses one for that reason."""
+    folder = expand_model_dir(value)
+    if folder and isinstance(folder, str) and not Path(folder).is_absolute():
+        log.warning("model_dir %r is not a full path — using the default folder", value)
+        return DEFAULTS["model_dir"]
+    return folder
+
+
 def config_dir() -> Path:
     # `or`, not a .get() default: a set-but-empty variable must count as unset
     # (the XDG spec says so explicitly) — Path("") is the current directory,
@@ -935,7 +946,7 @@ class Config:
                 with open(self.path, encoding="utf-8-sig") as fh:
                     stored = json.load(fh)
                 self.data = _merge(copy.deepcopy(DEFAULTS), stored)
-                self.data["model_dir"] = expand_model_dir(self.data["model_dir"])
+                self.data["model_dir"] = _stored_model_dir(self.data["model_dir"])
             else:
                 self.save()
             self.load_failed = False

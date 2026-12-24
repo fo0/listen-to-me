@@ -37,7 +37,7 @@ import os
 import re
 import threading
 import traceback
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +139,26 @@ def secret_forms(url: str, *plain: str) -> tuple[str, ...]:
     # urllib drops these three from a URL, wherever they are.
     found += [re.sub("[\t\r\n]", "", secret) for secret in found]
     return tuple({form for secret in found if secret for form in (secret, unquote(secret))})
+
+
+def url_tokens(url: str) -> tuple[str, ...]:
+    """What may be a token behind the host of `url`: every value of its query,
+    and a path segment too long to be a plain name like "v1" or "openai"."""
+    path, _, query = _authority(url)[1].partition("?")
+    values = [pair.partition("=")[2] or pair for pair in query.split("&")]
+    return tuple(values + [segment for segment in path.split("/") if len(segment) >= 16])
+
+
+def netrc_secrets(url: str) -> tuple[str, ...]:
+    """`secret_forms` of the `~/.netrc` entry `requests` uses for `url`. ()
+    without one, or without requests."""
+    try:
+        from requests.utils import get_netrc_auth
+
+        user, password = (quote(part, safe="") for part in get_netrc_auth(url) or ("", ""))
+    except Exception:  # not installed, or a URL it cannot read
+        return ()
+    return secret_forms(f"https://{user}:{password}@host") if password else ()
 
 
 @functools.lru_cache(maxsize=1)
@@ -367,8 +387,10 @@ def _configure_huggingface(enabled: bool) -> None:
         from huggingface_hub import set_client_factory  # >= 1.0 (httpx/httpx2)
     except ImportError:
         _configure_huggingface_legacy(enabled)
+        _redact_hub_console()
         _hub_bounded = True
         return
+    _redact_hub_console()
     factory = _insecure_hub_client if enabled else _default_hub_client
     # Built once now, not first when the hub calls the factory: a client
     # that cannot be built then fails this call (logged, the hub keeps the
@@ -381,6 +403,14 @@ def _configure_huggingface(enabled: bool) -> None:
         raise RuntimeError(f"no HTTP client package for huggingface_hub: {exc}") from exc
     set_client_factory(factory)
     _hub_bounded = True
+
+
+def _redact_hub_console() -> None:
+    """huggingface_hub prints its warnings to stderr through a handler of its
+    own, which would show the password in a mirror's URL to whoever started the
+    app from a terminal. Our own handlers get the same lines, redacted."""
+    for handler in logging.getLogger("huggingface_hub").handlers:
+        handler.setFormatter(RedactingFormatter())
 
 
 def _insecure_hub_client():

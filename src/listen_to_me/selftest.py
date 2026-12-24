@@ -226,7 +226,7 @@ def _config_guards_scalar_types():
                     "hotkey_mode": "hold",  # a valid sibling must still apply
                     "overlay": {"preview_seconds": "9", "enabled": []},
                     "input_device": 2,  # default is null → no type to check
-                    "model_dir": "/models",  # default is null → passed through
+                    "model_dir": str(Path(tmp) / "models"),  # default is null → passed through
                 },
                 ensure_ascii=False,
             ),
@@ -244,7 +244,7 @@ def _config_guards_scalar_types():
         assert cfg["overlay"]["preview_seconds"] == 9
         assert cfg["overlay"]["enabled"] == DEFAULTS["overlay"]["enabled"]
         assert cfg["input_device"] == 2
-        assert cfg["model_dir"] == "/models"
+        assert cfg["model_dir"] == str(Path(tmp) / "models")
         # A bool where a number belongs is a mistake, not a 1 (bool subclasses
         # int) — and the repaired config must survive a save/reload cycle.
         path.write_text(json.dumps({"beam_size": True}), encoding="utf-8")
@@ -308,6 +308,11 @@ def _model_folder_expands_the_home_directory():
             cfg = Config(path=stored)
             assert Path(cfg["model_dir"]) == home / "old", cfg["model_dir"]
             assert FallbackConfig(cfg)["model_dir"] == cfg["model_dir"]
+            # A relative one would name a folder in the start directory (BACKLOG 111).
+            for relative in ("models", "./models", "%USERPROFILE%/models"):
+                stored.write_text(json.dumps({"model_dir": relative}), encoding="utf-8")
+                with _quiet("config"):
+                    assert Config(path=stored)["model_dir"] is None, relative
 
             for name, below in zip(hub_names, ("", "", "hub")):
                 for unset in hub_names:
@@ -4874,9 +4879,11 @@ def _pluggable_sounddevice(*plugged):
         assert all(stream.closed for stream in fake.streams), "re-scan under an open stream"
         fake._initialized -= 1
 
-    def query_devices():
+    def query_devices(device=None, kind=None):
         if not fake._initialized:
             raise PortAudioError("PortAudio not initialized")
+        if kind and not fake.listed:
+            raise PortAudioError("Error querying device -1")
         return [
             {"name": name.partition("#")[0], "hostapi": int(name.endswith("#jack")),
              "max_input_channels": 2, "max_output_channels": 0, "default_samplerate": 48000.0}
@@ -4887,6 +4894,8 @@ def _pluggable_sounddevice(*plugged):
         def __init__(self, device=None, **_kwargs):
             place, listed = device, fake.plugged if fake.positional else fake.listed
             if device is None:
+                if not fake.plugged:
+                    raise PortAudioError("Error querying device -1")
                 place = fake.default_input if fake.positional else default_input()
                 listed = fake.plugged
             name = listed[place] if place < len(listed) else None
@@ -5179,7 +5188,7 @@ def _unplugged_microphone_is_noticed_by_the_take():
         fake.plugged.clear()
         stream, notes = app.take()
         assert stream is None and len(notes) == 1, notes
-        assert "Could not start recording" in notes[0], notes
+        assert "no microphone was found" in notes[0] and "Settings → Audio" in notes[0], notes
 
 
 def _take_makes_room_for_a_rescan():
@@ -6677,6 +6686,7 @@ def _quit_asks_while_a_take_would_be_lost():
     Qt would not fire that timer again, and the hotkey press that stops the
     take in question sat there until the box was answered."""
     import queue
+    import signal
     import time
 
     from PySide6.QtCore import QEventLoop, QTimer
@@ -6807,6 +6817,17 @@ def _quit_asks_while_a_take_would_be_lost():
     timer.stop()
     assert polled.state_behind_the_box == STATE_IDLE, "the queue stood still behind the box"
     assert len(polled.asked) == 1 and polled.quits == 0
+
+    # SIGTERM quits without the question, a second one is the system's again.
+    if sys.platform != "win32":  # which has no such signal to send
+        real = signal.signal(signal.SIGTERM, lambda *args: App._note_sigterm(polled, *args))
+        try:
+            signal.raise_signal(signal.SIGTERM)
+            assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL and polled.quits == 0
+        finally:
+            signal.signal(signal.SIGTERM, real)
+        polled._poll()
+        assert len(polled.asked) == 1 and polled.quits == 1
 
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
@@ -7453,6 +7474,39 @@ def _assistant_config_is_checked():
             assert named in str(exc), (named, str(exc))
         else:
             raise AssertionError(f"refine accepted an assistant config with no {named}")
+
+
+def _assistant_tokens_and_redirects():
+    """A token in the path or query of the base URL and a `~/.netrc` password
+    are redacted; a redirect to another server is refused (BACKLOG 102)."""
+    import types
+
+    from listen_to_me import assistant, netutil
+
+    for tail in ("/dummy0123456789abcdef/v1", "/v1?key=dummy01", "/v1?dummy01"):
+        url = f"https://h.example{tail}"
+        said = netutil.redact(f"404 for url: {url}/chat", assistant.secrets({"base_url": url}))
+        assert "dummy" not in said and "https://h.example/" in said and "/v1" in said, said
+    try:
+        import requests
+    except ImportError:
+        return "requests is not installed: .netrc and redirects not checked"
+    real, requests.utils.get_netrc_auth = requests.utils.get_netrc_auth, lambda url: ("me", "p:w")
+    try:
+        found = assistant.secrets({"base_url": "https://h.example/v1"})
+    finally:
+        requests.utils.get_netrc_auth = real
+    assert {"p:w", "bWU6cDp3"} <= set(found), found  # in clear, and in the Basic header
+    for target, refused in (("https://x.example/v1", True), ("http://h.example:81/", True),
+                            ("/v2", False), ("https://h.example/v1", False)):
+        response = types.SimpleNamespace(is_redirect=True, url="http://h.example/v1",
+                                         headers={"location": target}, close=lambda: None)
+        try:
+            assistant._refuse_foreign_redirect(response)
+        except assistant.AssistantError:
+            assert refused, target
+        else:
+            assert not refused, target
 
 
 @contextlib.contextmanager
@@ -9341,6 +9395,45 @@ def _typing_on_windows_sends_characters():
                 assert not app.messages and [said[1:] for said in told] == [(1, 6, 5)], told
     finally:
         injector.modifiers_down, unicode_input.log = down, log
+
+
+def _live_typing_that_raises_keeps_the_text():
+    """A keyboard controller that fails during the final flush of live typing
+    is a failed insertion, not a failed transcription (BACKLOG 100): what was
+    not typed goes to the clipboard, or the message says where it is."""
+    from listen_to_me import injector
+    from listen_to_me.injector import Injector
+    from listen_to_me.livetype import LiveTyper
+
+    typed: list[str] = []
+
+    def type_text(chunk):
+        if len(typed) == 2:
+            raise RuntimeError("the display is gone")
+        typed.append(chunk)
+
+    real, injector._typist = injector._typist, lambda: type_text
+    try:
+        with tempfile.TemporaryDirectory() as tmp, _quiet("injector", "app"):
+            app = _StoringApp(Path(tmp))
+            app.injector = Injector(app.cfg)
+            copied: list[str] = []
+            app.injector.copy_to_clipboard = lambda text: not copied.append(text)
+            app.injector.clipboard_has = lambda text: False
+            for policy, ending in (("on_failure", "is on the clipboard, press Ctrl+V."),
+                                   ("off", "copy it from Settings → History.")):
+                typed.clear()
+                app.messages.clear()
+                app.cfg["clipboard_copy"] = policy
+                live = LiveTyper(app, 1, post_preview=False)
+                live.join, live.is_alive = lambda timeout=None: None, lambda: False
+                app.take("One two three four.", live)
+                (message, _forced), = app.messages
+                assert message.startswith("The text could not be typed — "), message
+                assert message.endswith(ending) and typed == ["One ", "two "], (message, typed)
+            assert copied == ["three four."], copied
+    finally:
+        injector._typist = real
 
 
 def _contrast(a: str, b: str) -> float:
@@ -12044,10 +12137,16 @@ def _insecure_ssl_hub_httpx():
     package is whichever one the hub's own module binds — httpx on 1.x, httpx2
     on 2.x, httpx2 first should both be bound —
     and each switch builds one client up front (#312)."""
+    import io
+    import logging
     import types
 
     from listen_to_me import netutil
 
+    # The hub's own console handler, as importing the package attaches it: no
+    # password of a mirror's URL on stderr (BACKLOG 112).
+    console, hub_log = logging.StreamHandler(io.StringIO()), logging.getLogger("huggingface_hub")
+    hub_log.addHandler(console)
     built: list = []
 
     def fake_http_package(name):
@@ -12095,7 +12194,10 @@ def _insecure_ssl_hub_httpx():
             netutil.bound_hub_requests()
             netutil.bound_hub_requests()
             assert calls[2:] == [netutil._default_hub_client], bound
+        console.handle(hub_log.makeRecord("x", 30, "", 0, "GET http://u:pw@mirror/x", (), None))
+        assert console.stream.getvalue() == "GET http://***@mirror/x\n", console.stream.getvalue()
     finally:
+        hub_log.removeHandler(console)
         netutil.apply_insecure_ssl(False)
         for name, module in saved.items():
             if module is None:
@@ -12315,6 +12417,7 @@ def _transcriber_cpu_fallback():
 def _model_unload() -> None:
     """unload() drops the model on every backend, never waits on a busy one,
     and leaves the transcriber reporting itself as not loaded."""
+    from . import transcriber
     from .config import DEFAULTS
     from .transcriber import Transcriber
     from .transcriber_openvino import OpenVinoTranscriber
@@ -12339,6 +12442,13 @@ def _model_unload() -> None:
         assert getattr(t, attr) is None and not t.loaded, cls
         assert t.runtime is None, cls
         assert not t._lock.locked() and not t._use_lock.locked(), cls
+    trimmed, real_trim = [], transcriber._trim_heap
+    transcriber._trim_heap = lambda: trimmed.append(1)
+    try:
+        t._model = object()
+        assert t.unload() == "unloaded" and trimmed, "glibc keeps the memory (BACKLOG 99)"
+    finally:
+        transcriber._trim_heap = real_trim
 
 
 def _model_unload_covers_settings_diagnostics() -> None:
@@ -13222,7 +13332,7 @@ def _config_clamps_out_of_range_values():
             def close(self):
                 pass
 
-        def _post(url, json=None, headers=None, timeout=None, verify=None, stream=None):
+        def _post(url, json=None, headers=None, timeout=None, verify=None, stream=None, hooks=None):
             sent.append(
                 {"url": url, "payload": json, "timeout": timeout, "stream": stream,
                  "headers": headers}
@@ -27780,9 +27890,10 @@ def _cpu_notices_name_the_fallbacks_own_field():
     onnxruntime, a session that cannot be created, and a failing inference."""
     import types
 
+    from listen_to_me import failed_takes_flow
     from listen_to_me import transcriber_parakeet as pk
     from listen_to_me.config import Config
-    from listen_to_me.engine_fallback import FallbackConfig
+    from listen_to_me.engine_fallback import FallbackConfig, describe_transcriber
     from listen_to_me.transcriber import create_transcriber
 
     said: list[str] = []
@@ -27800,7 +27911,11 @@ def _cpu_notices_name_the_fallbacks_own_field():
         gpu, cpu = "CUDAExecutionProvider", "CPUExecutionProvider"
         for offered in ([cpu], [gpu, cpu]):
             pk._resolve_providers = lambda device, offered=offered: offered
-            create_transcriber(cfg).ensure_loaded(notify=notify)
+            engine = create_transcriber(cfg)
+            engine.ensure_loaded(notify=notify)
+        # The session that could not be created leaves the marker the status
+        # line reads (BACKLOG 104).
+        assert describe_transcriber(engine).endswith("failed, running on the CPU")
         engine = create_transcriber(cfg)
         engine._providers = [gpu, cpu]
         assert engine._recover_on_cpu(RuntimeError("device lost"), notify)
@@ -27839,6 +27954,11 @@ def _cpu_notices_name_the_fallbacks_own_field():
                     if view is cfg:
                         now = "switched to CPU"
                     assert f" — {now} for this session." in said[-1], said
+                    # The take the CPU could not save either.
+                    ran_on = types.SimpleNamespace(transcriber=create_transcriber(view))
+                    lost = RuntimeError("cublas64_12.dll is not found")
+                    text = failed_takes_flow._failure_message(lost, ran_on, "Retry failed")
+                    assert f"Set {field} = CPU in Settings → Engine" in text, text
     finally:
         for name, original in real.items():
             setattr(pk, name, original)
@@ -28263,6 +28383,7 @@ _LIGHT_CHECKS = [
     ("assistant answer comes without its thinking", _assistant_answer_comes_without_its_thinking),
     ("assistant credentials stay out of log and notification",
      _assistant_credentials_stay_out_of_log_and_notification),
+    ("assistant tokens and redirects", _assistant_tokens_and_redirects),
     ("credentials stay out of every failure shown",
      _credentials_stay_out_of_every_failure_shown),
     ("assistant profiles follow the source", _assistant_profiles_follow_the_source),
@@ -28282,6 +28403,7 @@ _LIGHT_CHECKS = [
     ("own window gets no transcript", _own_window_gets_no_transcript),
     ("tray menu gives the front back", _tray_menu_gives_the_front_back),
     ("typing on Windows sends characters", _typing_on_windows_sends_characters),
+    ("live typing that raises keeps the text", _live_typing_that_raises_keeps_the_text),
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
     ("theme accent text contrast", _theme_accent_text_contrast),

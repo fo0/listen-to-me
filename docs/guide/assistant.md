@@ -40,11 +40,16 @@ field shows it after the save. Only a hand-edited `config.json` can leave a
 profile without a prompt; each take then reports “no system prompt is set” and
 the raw transcript is inserted.
 
-The API key and a password in the base URL (`https://user:password@host/v1`) are
-replaced with `***` in the log file and in notifications when an error quotes
-them. A token in the path or the query of the base URL is not recognized, and a
-server can send a key back in a form the app does not know — so look through a
-log file before passing it on.
+The API key, a password in the base URL (`https://user:password@host/v1`) and one
+from `~/.netrc` are replaced with `***` in the log file and in notifications when
+an error quotes them. So is what may be a token in the base URL: every value of
+its query, and a part of its path with 16 characters or more. A shorter one is
+not recognized, and a server can send a key back in a form the app does not know
+— so look through a log file before passing it on.
+
+A server that redirects to another host or port is not followed: that one would
+get the transcript. The notification names it, so you can enter its address as
+the API base URL if it is the right one.
 
 **Assistant post-processing** in the tray menu switches the _Microphone
 dictation_ profile on and off without opening the settings window — cleanup
