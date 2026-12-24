@@ -480,6 +480,24 @@ def pin_width(button, *labels: str) -> None:
     button.setMinimumWidth(width_for(button, *labels))
 
 
+def keep_bar_room(scroll) -> None:
+    """Keep the page in `scroll` as wide without its scroll bar as with it.
+
+    A bar that comes and goes takes its width off the page, so opening a
+    section moved the very button that had been clicked. The bar keeps its
+    place instead, inside the page's right margin; with nothing to scroll it is
+    disabled, and the theme draws no handle for it."""
+    bar = scroll.verticalScrollBar()
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    bar.setEnabled(bar.maximum() > bar.minimum())
+    bar.rangeChanged.connect(lambda low, high: bar.setEnabled(high > low))
+    layout = scroll.widget().layout()
+    margins = layout.contentsMargins()
+    bar.ensurePolished()
+    margins.setRight(max(0, margins.right() - bar.sizeHint().width()))
+    layout.setContentsMargins(margins)
+
+
 def match_widths(*fields) -> None:
     """Give number fields that stand below one another the width of the widest:
     each asks for the room its own limits need, which leaves a ragged edge."""

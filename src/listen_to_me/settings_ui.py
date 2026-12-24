@@ -164,6 +164,7 @@ from .qtutil import (
     elastic_label,
     flash_button,
     guard_wheel,
+    keep_bar_room,
     keep_return_in_field,
     level_form_labels,
     let_shrink,
@@ -1318,6 +1319,7 @@ class SettingsWindow(QDialog):
         layout.setContentsMargins(20, 14, 20, 16)
         layout.setSpacing(12)
         scroll.setWidget(inner)
+        keep_bar_room(scroll)
         return page, layout
 
     @staticmethod
@@ -3569,7 +3571,8 @@ class SettingsWindow(QDialog):
         self._history_scroll.setObjectName("historyList")
         self._history_scroll.setWidgetResizable(True)
         self._history_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._history_scroll.setMinimumHeight(200)
+        # Two rows: more would squeeze the open settings above in the smallest window.
+        self._history_scroll.setMinimumHeight(120)
         # A Tab stop of its own, like the page around it (see _page).
         self._history_scroll.setAccessibleName("Transcripts")
         self._history_inner = QWidget()

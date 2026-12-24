@@ -57,6 +57,7 @@ from .qtutil import (
     COPY_OUTCOMES,
     copy_with_feedback,
     elastic_label,
+    keep_bar_room,
     quiet_button,
     tab_after,
     width_for,
@@ -292,6 +293,7 @@ class HomePage(QWidget):
         layout.setContentsMargins(20, 14, 20, 12)  # as SettingsWindow._page
         layout.setSpacing(_SECTION_GAP)
         scroll.setWidget(inner)
+        keep_bar_room(scroll)
 
         # Contextual alert bar: hidden until an actionable condition holds. --
         self._alert_bar = QFrame()

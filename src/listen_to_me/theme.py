@@ -900,6 +900,8 @@ def _qss(t: dict) -> str:
     /* The History rows reach the edge of their list: the bar keeps off them. */
     QScrollArea#historyList QScrollBar:vertical {{ width: 13px; margin-left: 2px; }}
     QScrollBar::handle:vertical:hover {{ background: {t["muted"]}; }}
+    /* qtutil.keep_bar_room: a bar with nothing to scroll only keeps its place. */
+    QScrollBar::handle:vertical:disabled {{ background: transparent; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
     /* Match the horizontal bars (Help browser, changelog) to the vertical ones

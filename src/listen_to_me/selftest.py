@@ -26762,19 +26762,26 @@ def _gui_construction():
         # effects stay suppressed: the Engine hardware probe would race the
         # stale-generation asserts below, the Updates check would hit the
         # network.
-        from PySide6.QtWidgets import QScrollArea, QWidget
+        from PySide6.QtWidgets import QAbstractSpinBox, QScrollArea, QWidget
 
         window._status_probed = True
         window._updates_auto_checked = True
         window.show()
         app.processEvents()
 
-        def pages_fit(state: str) -> None:
+        def pages_fit(state: str) -> dict[str, int]:
+            """The width of each page's content, once it is found to fit."""
+            widths = {}
             for title in window._page_index:
                 window._show_page(title)
                 for _ in range(3):  # a layout inside a layout settles late
                     app.processEvents()
                 page = window.stack.widget(window._page_index[title])
+                for spin in page.findChildren(QAbstractSpinBox):
+                    # A page that wants more height than it gets cuts them first.
+                    assert not spin.isVisible() or spin.height() >= spin.minimumSizeHint().height(), (
+                        f"{title} page ({state}): {spin.text()!r} is {spin.height()} px high"
+                    )
                 for scroll in page.findChildren(QScrollArea):
                     inner_w = scroll.widget().width()
                     viewport_w = scroll.viewport().width()
@@ -26782,13 +26789,15 @@ def _gui_construction():
                         f"{title} page clipped ({state}): "
                         f"content {inner_w}px > viewport {viewport_w}px"
                     )
+                    widths[title] = inner_w
+            return widths
 
         from listen_to_me.collapsible import Expandable
 
         pages_fit("default size")
         default_size = window.size()
         window.resize(window.minimumSize())
-        pages_fit("smallest window")
+        folded = pages_fit("smallest window")
         sections = [
             section for section in window.findChildren(QWidget)
             if isinstance(section, Expandable) and not section.is_expanded()
@@ -26802,7 +26811,9 @@ def _gui_construction():
         for cancel in cancels:  # there only while a test runs
             cancel.show()
         window.fallback_card.enabled_box.setChecked(True)
-        pages_fit("smallest window, all open")
+        opened = pages_fit("smallest window, all open")
+        # A scroll bar that appears must not take its width off the page.
+        assert opened == folded, (folded, opened)
         window.fallback_card.enabled_box.setChecked(fallback_on)
         for cancel in cancels:
             cancel.hide()
