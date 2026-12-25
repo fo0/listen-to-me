@@ -54,6 +54,12 @@ def _version(text) -> tuple[int, ...]:
     return parse_version(str(text or ""))
 
 
+def _backoff(first: float, cap: float, failures: int) -> float:
+    """The wait after `failures` failures in a row: `first`, doubled by every
+    further one, `cap` at most."""
+    return min(cap, first * 2 ** min(failures - 1, 16))
+
+
 def next_check_at(last_attempt: float, failures: int, now: float) -> float:
     """Wall-clock time of the next background check.
 
@@ -67,7 +73,7 @@ def next_check_at(last_attempt: float, failures: int, now: float) -> float:
     if failures <= 0:
         delay = CHECK_INTERVAL_S
     else:
-        delay = min(CHECK_INTERVAL_S, FAILURE_BACKOFF_S * 2 ** min(failures - 1, 16))
+        delay = _backoff(FAILURE_BACKOFF_S, CHECK_INTERVAL_S, failures)
     due = last_attempt + delay
     return min(due, now + delay)
 
@@ -176,7 +182,7 @@ def download_retry_at(tag: str, attempt: dict | None, now: float) -> float:
     count, at = failed_downloads(tag, attempt)
     if count <= 0:
         return now
-    delay = min(DOWNLOAD_RETRY_MAX_S, CHECK_INTERVAL_S * 2 ** min(count - 1, 16))
+    delay = _backoff(CHECK_INTERVAL_S, DOWNLOAD_RETRY_MAX_S, count)
     return min(at + delay, now + delay)
 
 

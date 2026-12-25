@@ -345,7 +345,7 @@ DEFAULTS: dict = {
     # one "find => replace" per line (blank lines and "#" comments allowed).
     # Matching is case-insensitive and on whole words; the replacement is
     # inserted verbatim. Where initial_prompt only biases recognition, this
-    # fixes what the recognizer got wrong anyway — see app.apply_replacements.
+    # fixes what the recognizer got wrong anyway — see replacements.apply_replacements.
     # Not applied to live typing (that text is already at the cursor).
     "replacements": "",
     # Drop a transcript that is nothing but a phrase Whisper made up for

@@ -298,14 +298,7 @@ class ParakeetTranscriber:
                 providers[0],
                 exc,
             )
-            if notify is not None:
-                now, field = cpu_notice_words(self.cfg)
-                notify(
-                    f"GPU acceleration unavailable for Parakeet — {now} "
-                    "for this session. Check the NVIDIA driver/CUDA "
-                    f"libraries, or set {field} = CPU in Settings → Engine.",
-                    True,  # force: important even when notifications are off
-                )
+            self._notify_cpu(notify)
             providers = ["CPUExecutionProvider"]
             model = load(providers)
             # As after a failed inference, so that "for this session" holds
@@ -347,6 +340,17 @@ class ParakeetTranscriber:
                 raise RuntimeError("Parakeet model is not loaded")
             return str(model.recognize(audio, sample_rate=SAMPLE_RATE)).strip()
 
+    def _notify_cpu(self, notify) -> None:
+        """Say that the GPU failed and the CPU runs this session."""
+        if notify is not None:
+            now, field = cpu_notice_words(self.cfg)
+            notify(
+                f"GPU acceleration unavailable for Parakeet — {now} "
+                "for this session. Check the NVIDIA driver/CUDA "
+                f"libraries, or set {field} = CPU in Settings → Engine.",
+                True,  # force: important even when notifications are off
+            )
+
     def _recover_on_cpu(self, exc: Exception, notify) -> bool:
         """After an inference failure while a GPU provider was active, force
         the CPU for this session and reload. Returns True when the caller
@@ -364,14 +368,7 @@ class ParakeetTranscriber:
             self._cpu_fallback_for = self.cfg["device"]
             self._model = None
             self._key = None
-            if notify is not None:
-                now, field = cpu_notice_words(self.cfg)
-                notify(
-                    f"GPU acceleration unavailable for Parakeet — {now} "
-                    "for this session. Check the NVIDIA driver/CUDA "
-                    f"libraries, or set {field} = CPU in Settings → Engine.",
-                    True,  # force: important even when notifications are off
-                )
+            self._notify_cpu(notify)
             self._ensure_loaded_locked(None)
         return True
 

@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import webbrowser
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -2346,7 +2347,7 @@ class SettingsWindow(QDialog):
         describes, and this one is the only feedback there is about which of
         the typed rules actually took.
         """
-        from .app import describe_replacements
+        from .replacements import describe_replacements
 
         status = describe_replacements(self.replacements_edit.toPlainText())
         self.replacements_status.setText(status)
@@ -2384,7 +2385,7 @@ class SettingsWindow(QDialog):
         is one line. Same visibility and accessibility contract as that status
         line, so an empty field leaves no blank line behind.
         """
-        from .app import preview_replacements
+        from .replacements import preview_replacements
 
         result = preview_replacements(
             self.replacements_try_edit.text(), self.replacements_edit.toPlainText()
@@ -4438,8 +4439,6 @@ class SettingsWindow(QDialog):
         """Create the typed model folder; OSError when it cannot be used. A
         relative path is refused, not resolved: it would name another folder
         on every start from another directory, the login one included."""
-        from pathlib import Path
-
         path = Path(folder)
         if not path.is_absolute():
             raise OSError("It is not a full path.")
@@ -6691,6 +6690,21 @@ class SettingsWindow(QDialog):
             return
         self._launch_browser(target, "changelog link")
 
+    def _ask_about_unsaved(self, text: str, question: str) -> int:
+        """Ask what becomes of the unsaved changes: Save, Discard or Cancel."""
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(text)
+        box.setInformativeText(question)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.Save)
+        return box.exec()
+
     def _install_selected_update(self) -> None:
         if self._update_busy:
             # Disabled meanwhile (_sync_install_button). Past that, confirming a
@@ -6743,18 +6757,10 @@ class SettingsWindow(QDialog):
         # Installing restarts the app via force_close(), so ask about unsaved
         # settings changes now rather than silently dropping them on restart.
         if self._is_dirty():
-            box = QMessageBox(self)
-            box.setWindowTitle(APP_NAME)
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setText("You have unsaved settings changes.")
-            box.setInformativeText("Save them before updating, or discard them?")
-            box.setStandardButtons(
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel
+            choice = self._ask_about_unsaved(
+                "You have unsaved settings changes.",
+                "Save them before updating, or discard them?",
             )
-            box.setDefaultButton(QMessageBox.StandardButton.Save)
-            choice = box.exec()
             if choice == QMessageBox.StandardButton.Save:
                 if not self._apply_values():
                     return
@@ -6884,8 +6890,6 @@ class SettingsWindow(QDialog):
             log.debug("could not report download progress to the app", exc_info=True)
 
     def _on_update_downloaded(self, path: str) -> None:
-        from pathlib import Path
-
         self._ready_update = Path(path)
         if self._update_cancel_event is not None and self._update_cancel_event.is_set():
             # Cancel arrived between the worker's last check and this handler:
@@ -7652,7 +7656,7 @@ class SettingsWindow(QDialog):
         the spelling, opening the Engine page and typing the line by hand.
         Built separately from showing it so the self-test can read the entries.
         """
-        from .app import _MAX_RULE_SELECTION, replacement_rule_for
+        from .replacements import _MAX_RULE_SELECTION, replacement_rule_for
 
         # Owned by the window, not the row: a finished dictation rebuilds every
         # History row, and a menu parented to a deleted label would go with it
@@ -7862,8 +7866,6 @@ class SettingsWindow(QDialog):
         entries = list(self._history_export_entries)
         if not entries:
             return
-        from pathlib import Path
-
         from .history import export_start_path, format_entries
 
         suggested = time.strftime("listen-to-me-transcripts-%Y-%m-%d.txt")
@@ -7905,8 +7907,6 @@ class SettingsWindow(QDialog):
         """"Transcribe a file…": have App transcribe a file the user picks,
         like a recording (`audio_file`)."""
         global _last_audio_dir
-        from pathlib import Path
-
         from .audio_file import DIALOG_FILTER
 
         start = _last_audio_dir or QStandardPaths.writableLocation(
@@ -9263,18 +9263,10 @@ class SettingsWindow(QDialog):
         if not self._confirm_abort_update_download():
             return
         if not self._force_close and self._is_dirty():
-            box = QMessageBox(self)
-            box.setWindowTitle(APP_NAME)
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setText("You have unsaved changes.")
-            box.setInformativeText("Save them before closing, or discard them?")
-            box.setStandardButtons(
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel
+            choice = self._ask_about_unsaved(
+                "You have unsaved changes.",
+                "Save them before closing, or discard them?",
             )
-            box.setDefaultButton(QMessageBox.StandardButton.Save)
-            choice = box.exec()
             if choice == QMessageBox.StandardButton.Save:
                 self._save()  # on invalid input this warns and keeps the dialog open
                 return
