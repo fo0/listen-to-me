@@ -541,6 +541,7 @@ class SettingsWindow(QDialog):
         # yet). Drives the System audio hint, which is the only place a machine
         # with no loopback device at all learns why the feature cannot work.
         self._sys_candidates: int | None = None
+        self._sys_groups_text = ""  # that dropdown's two groups, for a screen reader
         # The dropdown row of a stored device that is not to be used (-1 = none) —
         # the one selectable device row no take would record from.
         self._sys_absent_row = -1
@@ -4394,6 +4395,10 @@ class SettingsWindow(QDialog):
                 parts.append("Then press “Refresh”.")
         set_status_feedback(self._sys_audio_warning, warning, warning=bool(warning))
         set_status_feedback(self._sys_audio_hint, " ".join(parts))
+        # Both lines are labels below the card, out of a screen reader's reach:
+        # that a recording would be refused is said on the dropdown as well.
+        said = (self._sys_groups_text, warning.removeprefix("⚠ "), *parts)
+        self.sys_device_combo.setAccessibleDescription(" ".join(filter(None, said)))
 
     def _refresh_hotkey_error(self) -> None:
         """Show or clear the inline reason under the hotkey field. The modal in
@@ -4715,7 +4720,7 @@ class SettingsWindow(QDialog):
         # The grouping without the visual: a screen reader gets the two counts
         # in one sentence instead of having to walk the whole list to find out
         # whether the first group has anything in it.
-        combo.setAccessibleDescription(
+        self._sys_groups_text = (
             f"{len(candidates)} loopback device(s) that record what the computer "
             f"plays, then {len(rest)} other input device(s)."
         )
@@ -5959,7 +5964,7 @@ class SettingsWindow(QDialog):
             self._model_swapped_from = None
             # The backend switch just before may have worded a swap ("your
             # previous choice comes back") that the line above cancelled.
-            self._speech_hint.setText(self._speech_hint_text(self._selected_backend(), None))
+            self._show_speech_hint(None)
             return True
         plain = {
             "device": self.device_combo,
@@ -8355,7 +8360,7 @@ class SettingsWindow(QDialog):
         self.language_combo.setEnabled(not parakeet)
         self.initial_prompt_edit.setEnabled(not parakeet)
         self.initial_prompt_window_hint.setEnabled(not parakeet)
-        self._speech_hint.setText(self._speech_hint_text(backend, swapped_out))
+        self._show_speech_hint(swapped_out)
         self._refresh_advanced_summary()
         self._show_hw_verdicts()
         # Live typing (General page) needs faster-whisper's segment timestamps,
@@ -8394,6 +8399,15 @@ class SettingsWindow(QDialog):
             # model instead of storing the sentinel text as a model id.
             return self.cfg["model"]
         return model_from_label(label)
+
+    def _show_speech_hint(self, swapped_out: str | None) -> None:
+        """Word the hint for the selected backend, and say it on both dropdowns
+        it explains: a screen reader stays on the one just used and would never
+        learn from the label below that the model was switched along."""
+        text = self._speech_hint_text(self._selected_backend(), swapped_out)
+        self._speech_hint.setText(text)
+        for combo in (self.backend_combo, self.model_combo):
+            combo.setAccessibleDescription(f"{text} {combo.toolTip()}")
 
     @staticmethod
     def _speech_hint_text(backend: str, swapped_out: str | None) -> str:
@@ -8578,7 +8592,7 @@ class SettingsWindow(QDialog):
             self._model_swapped_from = None
             # The hint may still word a swap ("your previous choice comes
             # back") that the line above just cancelled.
-            self._speech_hint.setText(self._speech_hint_text(self._selected_backend(), None))
+            self._show_speech_hint(None)
             return
         previous = model_from_label(self.model_combo.itemText(self._model_index))
         is_preset = any(previous == model for model, _ in MODEL_CHOICES)
@@ -8608,7 +8622,7 @@ class SettingsWindow(QDialog):
             self.model_combo.setCurrentIndex(self._model_index)
             return
         self._model_swapped_from = None
-        self._speech_hint.setText(self._speech_hint_text(self._selected_backend(), None))
+        self._show_speech_hint(None)
         row = self.model_combo.findText(model_label(model))
         if row < 0:
             # Keep a single custom entry, directly above the sentinel.
@@ -9078,6 +9092,7 @@ class SettingsWindow(QDialog):
         # (or swapped the transcriber), so the "Running on" line changes too.
         self._refresh_runtime_status()
         self._set_autoconfig_status("")  # its "press Apply or Save" is answered
+        self.fallback_card.clear_note()  # as is this one
         self._refresh_autostart_status()  # apply_settings just (re)wrote the entry
         # The floating icon was just created or destroyed by apply_settings, so
         # whether there is a position to reset has changed with it.

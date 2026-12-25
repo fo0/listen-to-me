@@ -67,7 +67,7 @@ from .transcriber import _GPU_ONLY_COMPUTE
 # From the tray, like the floating icon does: the take clock is rendered on
 # three surfaces now and they must never disagree about the same second.
 # (tray.py imports nothing from this module — no cycle.)
-from .tray import format_duration, transcribing_label
+from .tray import format_duration, never_inserted, transcribing_label
 from .whats_new_dialog import WhatsNewDialog, _format_tag, _is_dev_version
 
 log = logging.getLogger(__name__)
@@ -1177,12 +1177,19 @@ class HomePage(QWidget):
             self.cancel_button.setVisible(True)
         elif state == "processing":
             self.state_label.setText(transcribing_label())
-            self.hint_label.setText(
-                "The text is inserted into the window in front in a moment, unless that is "
-                "this one."
-                if inserts
-                else "The text is copied to the clipboard in a moment."
-            )
+            # A file or a kept recording transcribed again; with the history off
+            # the latter's text goes to the clipboard.
+            stays = never_inserted(self._app)
+            if stays and self.cfg["history_enabled"]:
+                hint = "The transcript goes to the history — nothing is inserted at the cursor."
+            elif inserts and not stays:
+                hint = (
+                    "The text is inserted into the window in front in a moment, unless that is "
+                    "this one."
+                )
+            else:
+                hint = "The text is copied to the clipboard in a moment."
+            self.hint_label.setText(hint)
             self.record_button.setText("Transcribing…")
             self.record_button.setToolTip(_START_TOOLTIP)
             self.record_button.setEnabled(False)
@@ -1190,7 +1197,7 @@ class HomePage(QWidget):
             self.cancel_button.setToolTip(
                 "Keep this transcript out of the cursor and save it to History only"
             )
-            self.cancel_button.setVisible(True)
+            self.cancel_button.setVisible(not stays)
         else:
             self.state_label.setText("Ready to dictate")
             # getattr for the reason _source gives: the self-test's App stub

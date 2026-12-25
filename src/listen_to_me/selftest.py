@@ -10137,11 +10137,21 @@ def _mute_apps_are_one_line_each():
         assert said(obs) == ("No keybind yet", "warning")
         obs.hotkey_edit.setText("Ctrl + F9")
         assert said(obs) == ("Ctrl + F9 · push-to-mute", "hint")
-        obs.hotkey_edit.setText("nonsense")
+        # What the app's own settings need is said on the field, not only below
+        # it; a refused keybind goes first, an app without a note has none.
+        field = obs.hotkey_edit
+        noted = f"{obs._preset_note.text()} {field.toolTip()}"
+        assert obs._preset_note.text() and field.accessibleDescription() == noted
+        field.setText("nonsense")
         assert said(obs) == ("Invalid keybind", "error")
+        assert field.accessibleDescription() == obs._hotkey_error.text() != ""
         obs.chk_enabled.click()
-        assert said(obs)[1] == "hint"
-        obs.hotkey_edit.setText("")
+        assert said(obs)[1] == "hint" and field.accessibleDescription() == noted
+        obs.name_edit.setText("My own app")
+        assert not field.accessibleDescription(), field.accessibleDescription()
+        obs.name_edit.setText("OBS Studio")
+        assert field.accessibleDescription() == noted
+        field.setText("")
 
         # Edit opens the row and turns into Done on the same spot.
         edit = discord.edit_button
@@ -17616,6 +17626,9 @@ def _take_end_cue_says_whether_text_arrived():
     The other ways to an empty cursor are asserted where their paths are
     driven: no speech, a recognition error, a failed transcription and a
     failed insertion."""
+    from listen_to_me.audio_file import FileTake
+    from listen_to_me.tray import never_inserted
+
     with tempfile.TemporaryDirectory() as tmp:
         tap = _ending_take(tmp, 0.1)
         tap._finish_recording()
@@ -17626,6 +17639,15 @@ def _take_end_cue_says_whether_text_arrived():
         assert take.ended.wait(10)
         assert take.log == ["stopped", "stop", "processed 2 s", "done"], take.log
         assert not take.messages, take.messages
+
+        # After a file, whose text never reaches the cursor, a dictation is
+        # shown as one that is inserted from its first moment on.
+        after = _ending_take(tmp, 2.0)
+        after._withhold, stays = FileTake("call.mp3"), []
+        after._set_state = lambda state: stays.append((state, never_inserted(after)))
+        after._finish_recording()
+        assert after.ended.wait(10)
+        assert stays == [("processing", False)], stays
 
 
 def _ending_a_take_does_not_wait_for_the_microphone():
@@ -19196,6 +19218,7 @@ def _menus_give_every_entry_its_own_key():
     from PySide6.QtCore import QPoint
 
     from listen_to_me import tray as tray_module
+    from listen_to_me.audio_file import FileTake
     from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
     from listen_to_me.menu_keys import MENU_KEYS, menu_text
     from listen_to_me.overlay import Overlay
@@ -19271,6 +19294,20 @@ def _menus_give_every_entry_its_own_key():
                         assert entry.isEnabled() == (idle or stops), (state, source, entry.text())
                     assert surface._act_pause.isEnabled() == idle
                     assert surface._act_cancel.isVisible() != idle
+
+            # A file, or a kept recording transcribed again, never reaches the
+            # cursor: "Don't insert this transcript" has nothing to hold back.
+            stub.state = "processing"
+            for name, value in (("_withhold", FileTake("call.mp3")), ("retrying_take", "1")):
+                setattr(stub, name, value)
+                for surface in (tray, overlay):
+                    surface.set_state("processing")
+                opened()
+                assert not tray._act_cancel.isVisible() and not overlay._act_cancel.isVisible(), name
+                setattr(stub, name, None)
+            stub.state = "idle"
+            for surface in (tray, overlay):
+                surface.set_state("idle")
 
             stub.hotkey_paused = True
             opened()
@@ -23605,7 +23642,11 @@ def _settings_engine_auto_configures_for_this_pc():
             window.autoconfig_focus_combo.setCurrentIndex(
                 window.autoconfig_focus_combo.findData("quality")
             )
+            window.fallback_card.enabled_box.setChecked(True)
+            window.fallback_card.recommend()
+            assert not window.fallback_card.note.isHidden()
             assert window._apply_values() and stub.cfg["autoconfig_focus"] == "quality"
+            assert window.fallback_card.note.isHidden(), "the engine is saved, the line stays"
         finally:
             window.force_close()
         for stored, shown in ((" Speed", "speed"), ("fast", "balanced")):
@@ -25668,6 +25709,13 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             assert warning.property("role") == "warning"
             assert refused not in label.text() and "Then press “Refresh”" in label.text()
             assert label.property("role") == "hint"
+            # A screen reader hears both lines on the dropdown they are about,
+            # after what its two groups hold.
+            said = window.sys_device_combo.accessibleDescription()
+            assert said == (
+                "0 loopback device(s) that record what the computer plays, then "
+                f"1 other input device(s). {refused} {label.text()}"
+            ), said
 
             # --- shape 2: every output twinned (#194) — nothing to complain --
             help_text = _load_faked_system_devices(
@@ -25683,6 +25731,8 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             assert window._sys_candidates == 2
             assert label.isHidden() and not label.text(), label.text()
             assert warning.isHidden() and not warning.text(), warning.text()
+            said = window.sys_device_combo.accessibleDescription()
+            assert said.endswith("then 1 other input device(s)."), said
             window.sys_hotkey_edit.setText("")
             assert label.isHidden() and warning.isHidden()
 
@@ -26900,8 +26950,14 @@ def _gui_construction():
         # restore, so the hint must stop promising it.
         window.backend_combo.setCurrentIndex(1)  # OpenVINO again: swapped
         assert "comes back" in window._speech_hint.text(), window._speech_hint.text()
+        # The switch is made on the backend dropdown, where the focus stays: it
+        # says what happened to the model, for a screen reader.
+        for combo in (window.backend_combo, window.model_combo):
+            said = combo.accessibleDescription()
+            assert said == f"{window._speech_hint.text()} {combo.toolTip()}", said
         window._on_model_activated(window.model_combo.currentIndex())
         assert "comes back" not in window._speech_hint.text(), window._speech_hint.text()
+        assert "comes back" not in window.backend_combo.accessibleDescription()
         window.backend_combo.setCurrentIndex(0)
         assert window._selected_model() == "large-v3-turbo"
         window._fill_model_combo("faster-whisper", saved_model)
@@ -27629,6 +27685,7 @@ def _gui_construction():
         assert not engine._engine_form.isRowVisible(engine.model_combo)
         engine.backend_combo.setCurrentIndex(0)  # back to faster-whisper
         assert not engine._engine_note.text()
+        assert not engine.backend_combo.accessibleDescription()
         assert not engine._engine_form.isRowVisible(engine.pk_model_combo)
 
         # The OpenVINO backend has no conversion for a few presets. Picking one
@@ -27639,6 +27696,9 @@ def _gui_construction():
         engine.backend_combo.setCurrentIndex(1)  # OpenVINO
         assert model_from_label(engine.model_combo.currentText()) == "large-v3-turbo"
         assert GERMAN_TURBO_CT2 in engine._engine_note.text()
+        for combo in (engine.backend_combo, engine.model_combo):
+            said = combo.accessibleDescription()
+            assert said == f"{engine._engine_note.text()} {combo.toolTip()}", said
         assert engine.model_combo.findText(model_label(GERMAN_TURBO_CT2)) < 0  # filtered out
         engine.backend_combo.setCurrentIndex(0)  # back to faster-whisper
         assert model_from_label(engine.model_combo.currentText()) == GERMAN_TURBO_CT2
@@ -31284,6 +31344,7 @@ def _home_whats_new_and_persistent_update_state():
     from PySide6.QtWidgets import QLabel
 
     from listen_to_me import theme, tray as tray_module, updater
+    from listen_to_me.audio_file import FileTake
     from listen_to_me.app import App
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.whats_new_dialog import WhatsNewDialog
@@ -31343,6 +31404,19 @@ def _home_whats_new_and_persistent_update_state():
             home.set_state("processing")
             assert not home.cancel_button.isHidden(), "cancel_button hidden during processing"
             assert home.cancel_button.text() == "Don't insert", home.cancel_button.text()
+            assert "inserted into the window" in home.hint_label.text(), home.hint_label.text()
+            # No insertion is announced, nor one to call off, for a file or a
+            # kept recording transcribed again.
+            for name, value in (("_withhold", FileTake("call.mp3")), ("retrying_take", "1")):
+                setattr(stub, name, value)
+                for history, goes in ((True, "to the history"), (False, "to the clipboard")):
+                    stub.cfg["history_enabled"] = history
+                    home.set_state("processing")
+                    said = home.hint_label.text()
+                    assert goes in said and "window in front" not in said, (name, said)
+                    assert home.cancel_button.isHidden(), name
+                stub.cfg["history_enabled"] = True
+                setattr(stub, name, None)
             home.set_state("idle")
             assert home.cancel_button.isHidden(), "cancel_button should hide when idle"
 
@@ -32272,6 +32346,16 @@ def _engine_fallback_card():
         assert values["backend"] == "openvino" and values["openvino_device"] == "npu", values
         assert card.device_combo.currentText() == "npu"
         assert "Apply or Save" in card.note.text()
+        assert card.recommend_button.accessibleDescription() == card.note.text()
+
+        # An edit by hand retires the line, whichever dropdown it is made on:
+        # it names an engine that is no longer the one shown.
+        for combo in (card.device_combo, card.model_combo, card.backend_combo):
+            card.recommend()
+            assert not card.note.isHidden() and "Filled in" in card.note.text()
+            combo.setCurrentIndex((combo.currentIndex() + 1) % combo.count())
+            assert card.note.isHidden() and not card.note.text(), card.note.text()
+            assert not card.recommend_button.accessibleDescription()
 
         # A hand-edited model id stays what it is.
         cfg["vram_fallback"].update(backend="faster-whisper", model="someone/custom-ct2")

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, REPO_URL, device_picks, foreground
 from .assistant import profile as assistant_profile
+from .audio_file import FileTake
 from .choices import (
     LANGUAGES,
     SOURCE_MIC,
@@ -101,9 +102,19 @@ def cancel_entry(state: str) -> tuple[str, str] | None:
     return None
 
 
-def _apply_cancel_entry(action, state: str) -> None:
+def never_inserted(app) -> bool:
+    """Whether what is being transcribed stays away from the cursor anyway: a
+    kept recording transcribed again or a file (`audio_file`). There is no
+    insertion to announce or to hold back then. Only asked while something is
+    transcribed. getattr keeps the self-test's App stubs working."""
+    return bool(getattr(app, "retrying_take", None)) or isinstance(
+        getattr(app, "_withhold", None), FileTake
+    )
+
+
+def _apply_cancel_entry(action, state: str, app) -> None:
     """Show, name and describe a menu's cancel entry for `state`."""
-    entry = cancel_entry(state)
+    entry = None if state == "processing" and never_inserted(app) else cancel_entry(state)
     action.setVisible(entry is not None)
     if entry is not None:
         action.setText(menu_text("cancel", entry[0]))
@@ -317,7 +328,7 @@ def sync_shared_entries(surface, state: str, *, opening: bool) -> None:
     surface._act_system.setToolTip(tip if stops else refused or _SYSTEM_TOOLTIP)
     surface._act_system.setEnabled(stops or refused is None)
 
-    _apply_cancel_entry(surface._act_cancel, state)
+    _apply_cancel_entry(surface._act_cancel, state, app)
     surface._act_original.setVisible(current_assistant_original(app) is not None)
     if opening or surface._menu.isVisible():
         _sync_copy_entry(surface._act_copy, app)

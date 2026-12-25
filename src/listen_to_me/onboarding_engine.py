@@ -606,6 +606,10 @@ class EnginePage(QWizardPage):
 
     def _set_engine_note(self, text: str) -> None:
         self._engine_note.setText(text)
+        # On the dropdowns it explains as well: a screen reader stays on the
+        # one just used and never reads the label below.
+        for combo in (self.backend_combo, self.model_combo):
+            combo.setAccessibleDescription(f"{text} {combo.toolTip()}" if text else "")
         self._engine_form.setRowVisible(self._engine_note, bool(text))
 
     @staticmethod
