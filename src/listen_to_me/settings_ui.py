@@ -5964,7 +5964,7 @@ class SettingsWindow(QDialog):
             self._model_swapped_from = None
             # The backend switch just before may have worded a swap ("your
             # previous choice comes back") that the line above cancelled.
-            self._speech_hint.setText(self._speech_hint_text(self._selected_backend(), None))
+            self._show_speech_hint(None)
             return True
         plain = {
             "device": self.device_combo,
@@ -8360,7 +8360,7 @@ class SettingsWindow(QDialog):
         self.language_combo.setEnabled(not parakeet)
         self.initial_prompt_edit.setEnabled(not parakeet)
         self.initial_prompt_window_hint.setEnabled(not parakeet)
-        self._speech_hint.setText(self._speech_hint_text(backend, swapped_out))
+        self._show_speech_hint(swapped_out)
         self._refresh_advanced_summary()
         self._show_hw_verdicts()
         # Live typing (General page) needs faster-whisper's segment timestamps,
@@ -8399,6 +8399,15 @@ class SettingsWindow(QDialog):
             # model instead of storing the sentinel text as a model id.
             return self.cfg["model"]
         return model_from_label(label)
+
+    def _show_speech_hint(self, swapped_out: str | None) -> None:
+        """Word the hint for the selected backend, and say it on both dropdowns
+        it explains: a screen reader stays on the one just used and would never
+        learn from the label below that the model was switched along."""
+        text = self._speech_hint_text(self._selected_backend(), swapped_out)
+        self._speech_hint.setText(text)
+        for combo in (self.backend_combo, self.model_combo):
+            combo.setAccessibleDescription(f"{text} {combo.toolTip()}")
 
     @staticmethod
     def _speech_hint_text(backend: str, swapped_out: str | None) -> str:
@@ -8583,7 +8592,7 @@ class SettingsWindow(QDialog):
             self._model_swapped_from = None
             # The hint may still word a swap ("your previous choice comes
             # back") that the line above just cancelled.
-            self._speech_hint.setText(self._speech_hint_text(self._selected_backend(), None))
+            self._show_speech_hint(None)
             return
         previous = model_from_label(self.model_combo.itemText(self._model_index))
         is_preset = any(previous == model for model, _ in MODEL_CHOICES)
@@ -8613,7 +8622,7 @@ class SettingsWindow(QDialog):
             self.model_combo.setCurrentIndex(self._model_index)
             return
         self._model_swapped_from = None
-        self._speech_hint.setText(self._speech_hint_text(self._selected_backend(), None))
+        self._show_speech_hint(None)
         row = self.model_combo.findText(model_label(model))
         if row < 0:
             # Keep a single custom entry, directly above the sentinel.

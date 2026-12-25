@@ -26919,8 +26919,14 @@ def _gui_construction():
         # restore, so the hint must stop promising it.
         window.backend_combo.setCurrentIndex(1)  # OpenVINO again: swapped
         assert "comes back" in window._speech_hint.text(), window._speech_hint.text()
+        # The switch is made on the backend dropdown, where the focus stays: it
+        # says what happened to the model, for a screen reader.
+        for combo in (window.backend_combo, window.model_combo):
+            said = combo.accessibleDescription()
+            assert said == f"{window._speech_hint.text()} {combo.toolTip()}", said
         window._on_model_activated(window.model_combo.currentIndex())
         assert "comes back" not in window._speech_hint.text(), window._speech_hint.text()
+        assert "comes back" not in window.backend_combo.accessibleDescription()
         window.backend_combo.setCurrentIndex(0)
         assert window._selected_model() == "large-v3-turbo"
         window._fill_model_combo("faster-whisper", saved_model)
@@ -27648,6 +27654,7 @@ def _gui_construction():
         assert not engine._engine_form.isRowVisible(engine.model_combo)
         engine.backend_combo.setCurrentIndex(0)  # back to faster-whisper
         assert not engine._engine_note.text()
+        assert not engine.backend_combo.accessibleDescription()
         assert not engine._engine_form.isRowVisible(engine.pk_model_combo)
 
         # The OpenVINO backend has no conversion for a few presets. Picking one
@@ -27658,6 +27665,9 @@ def _gui_construction():
         engine.backend_combo.setCurrentIndex(1)  # OpenVINO
         assert model_from_label(engine.model_combo.currentText()) == "large-v3-turbo"
         assert GERMAN_TURBO_CT2 in engine._engine_note.text()
+        for combo in (engine.backend_combo, engine.model_combo):
+            said = combo.accessibleDescription()
+            assert said == f"{engine._engine_note.text()} {combo.toolTip()}", said
         assert engine.model_combo.findText(model_label(GERMAN_TURBO_CT2)) < 0  # filtered out
         engine.backend_combo.setCurrentIndex(0)  # back to faster-whisper
         assert model_from_label(engine.model_combo.currentText()) == GERMAN_TURBO_CT2
