@@ -247,7 +247,6 @@ class EngineFallbackCard:
         # (a model this backend cannot run): what is on screen is what counts.
         self._on_model_changed()
         self._on_device_changed()
-        self._set_note("")
 
     def _on_model_changed(self, *_args) -> None:
         label = self.model_combo.currentText()
@@ -255,9 +254,11 @@ class EngineFallbackCard:
             self._values["parakeet_model"] = choice_value(PARAKEET_MODELS, label)
         else:
             self._values["model"] = model_from_label(label)
+        self.clear_note()
 
     def _on_device_changed(self, *_args) -> None:
         self._values[self._device_key()] = self.device_combo.currentText()
+        self.clear_note()
 
     def _sync_enabled(self) -> None:
         """Show the settings only while the option is on: switched off, the
@@ -275,6 +276,11 @@ class EngineFallbackCard:
             self._form.setRowVisible(widget, on)
         self._form.setRowVisible(self.note, on and bool(self.note.text()))
         self.refresh_status()
+
+    def clear_note(self) -> None:
+        """Retire "Filled in: … Press Apply or Save": the engine was changed by
+        hand since, or it is saved now (`SettingsWindow` after an Apply)."""
+        self._set_note("")
 
     def _set_note(self, text: str) -> None:
         self.note.setText(text)

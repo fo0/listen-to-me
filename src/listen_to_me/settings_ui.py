@@ -9092,6 +9092,7 @@ class SettingsWindow(QDialog):
         # (or swapped the transcriber), so the "Running on" line changes too.
         self._refresh_runtime_status()
         self._set_autoconfig_status("")  # its "press Apply or Save" is answered
+        self.fallback_card.clear_note()  # as is this one
         self._refresh_autostart_status()  # apply_settings just (re)wrote the entry
         # The floating icon was just created or destroyed by apply_settings, so
         # whether there is a position to reset has changed with it.

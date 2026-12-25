@@ -23615,7 +23615,11 @@ def _settings_engine_auto_configures_for_this_pc():
             window.autoconfig_focus_combo.setCurrentIndex(
                 window.autoconfig_focus_combo.findData("quality")
             )
+            window.fallback_card.enabled_box.setChecked(True)
+            window.fallback_card.recommend()
+            assert not window.fallback_card.note.isHidden()
             assert window._apply_values() and stub.cfg["autoconfig_focus"] == "quality"
+            assert window.fallback_card.note.isHidden(), "the engine is saved, the line stays"
         finally:
             window.force_close()
         for stored, shown in ((" Speed", "speed"), ("fast", "balanced")):
@@ -32301,6 +32305,16 @@ def _engine_fallback_card():
         assert values["backend"] == "openvino" and values["openvino_device"] == "npu", values
         assert card.device_combo.currentText() == "npu"
         assert "Apply or Save" in card.note.text()
+        assert card.recommend_button.accessibleDescription() == card.note.text()
+
+        # An edit by hand retires the line, whichever dropdown it is made on:
+        # it names an engine that is no longer the one shown.
+        for combo in (card.device_combo, card.model_combo, card.backend_combo):
+            card.recommend()
+            assert not card.note.isHidden() and "Filled in" in card.note.text()
+            combo.setCurrentIndex((combo.currentIndex() + 1) % combo.count())
+            assert card.note.isHidden() and not card.note.text(), card.note.text()
+            assert not card.recommend_button.accessibleDescription()
 
         # A hand-edited model id stays what it is.
         cfg["vram_fallback"].update(backend="faster-whisper", model="someone/custom-ct2")
