@@ -192,12 +192,8 @@ class Player:
     def stop(self) -> None:
         """Stop the playback (a no-op when none runs) and call its `on_done`."""
         with self._lock:
-            stream, self._stream = self._stream, None
-            feed, self._feed = self._feed, None
-            on_done, self._on_done = self._on_done, None
-            self._current = None
-        _close(stream, feed)
-        self._done(on_done)
+            ended = self._detach()
+        self._end(*ended)
 
     def finished(self, token) -> None:
         """The playback `token` ended by itself (`EVENT`, on the main thread).
@@ -205,10 +201,17 @@ class Player:
         with self._lock:
             if token is None or token != self._current:
                 return
-            stream, self._stream = self._stream, None
-            feed, self._feed = self._feed, None
-            on_done, self._on_done = self._on_done, None
-            self._current = None
+            ended = self._detach()
+        self._end(*ended)
+
+    def _detach(self) -> tuple:
+        """Take the current playback out of the player, for `_end`, which the
+        caller runs once it has let go of `self._lock`."""
+        ended = self._stream, self._feed, self._on_done
+        self._stream = self._feed = self._on_done = self._current = None
+        return ended
+
+    def _end(self, stream, feed: _Feed | None, on_done) -> None:
         _close(stream, feed)
         self._done(on_done)
 
