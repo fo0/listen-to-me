@@ -13181,6 +13181,112 @@ def _transcriber_cpu_fallback():
         assert t2._maybe_force_cpu("cpu", RuntimeError("cublas missing"), None) is False
 
 
+def _slow_steps_are_timed():
+    """The log says how long a take took to start, counted from the hotkey
+    press, not from when the busy app got to it — also through a re-scan, whose
+    second attempt goes on counting. A click counts from its own handling, and
+    a press that started nothing leaves no time behind for it."""
+    import collections
+    import logging
+    import time
+    from types import SimpleNamespace
+
+    from listen_to_me import app as app_module
+    from listen_to_me import timing
+    from listen_to_me.choices import SOURCE_MIC
+    from listen_to_me.config import Config
+
+    laps = timing.Laps(since=time.monotonic() - 2)
+    laps.lap("wait")
+    laps.skip()
+    laps.lap("work")
+    laps.lap("wait")
+    # Lower bounds only: a busy CI runner makes any of these longer.
+    parts = re.fullmatch(r"(\d+) ms \(wait (\d+) ms, work \d+ ms\)", str(laps))
+    assert parts and int(parts[1]) >= int(parts[2]) >= 2000, str(laps)
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    class _App:
+        _handle, _start = app_module.App._handle, app_module.App._start_recording
+        _hotkey_pressed = app_module.App._hotkey_pressed
+
+        def __init__(self, tmp):
+            self.cfg = Config(path=tmp / "config.json")
+            self.cfg["hotkey_mode"] = "toggle"
+            self.state, self._source, self._recording_id = "idle", SOURCE_MIC, 0
+            self._device_fallback_notified: dict = {}
+            self._press_times = collections.deque()
+            self.recorder = SimpleNamespace(start=self._open)
+            self.fail, self.queue = False, []
+            self.overlay = None
+
+        def _open(self, **_kwargs):
+            if self.fail:
+                self.fail = False
+                raise OSError("unplugged")
+
+        def _start_recording(self, source=SOURCE_MIC, *, rescanned=False):
+            self._start(source, rescanned=rescanned)
+
+        def _rescan_devices(self):
+            return True
+
+        def _finish_recording(self):
+            self.state = "idle"
+
+        def _set_state(self, state):
+            self.state = state
+
+        def post(self, kind, payload=None):
+            self.queue.append((kind, payload))
+
+        def notify(self, *_args, **_kwargs):
+            pass
+
+        _beep = _warm_up_model = notify
+
+    lines: list[str] = []
+    capture = _Capture()
+    level = app_module.log.level
+    app_module.log.addHandler(capture)
+    app_module.log.setLevel(logging.INFO)
+    real = app_module.resolve_input_device, app_module._devices_outdated
+    app_module.resolve_input_device = lambda *_args, **_kwargs: (None, None)
+    app_module._devices_outdated = lambda *_args: False
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _App(Path(tmp))
+
+            def started(event, *, waited: bool) -> int:
+                lines.clear()
+                app._handle(*event)
+                timed = [line for line in lines if line.startswith("take started in ")]
+                assert len(timed) == 1 and app.state == "recording", lines
+                assert ("waiting for the app" in timed[0]) is waited, timed
+                assert "device check" in timed[0] and "opening the device" in timed[0], timed
+                return int(re.match(r"take started in (\d+) ms", timed[0])[1])
+
+            def pressed(ago: float = 0.0):
+                app._hotkey_pressed(SOURCE_MIC)
+                app._press_times[-1] -= ago
+                return app.queue.pop()
+
+            assert started(pressed(3), waited=True) >= 3000
+            app._handle(*pressed(3))  # ends the take, starts none
+            assert app.state == "idle" and not app._press_times
+            started(("toggle", None), waited=False)
+            app._finish_recording()
+            app.fail = True
+            assert started(pressed(3), waited=True) >= 3000
+    finally:
+        app_module.resolve_input_device, app_module._devices_outdated = real
+        app_module.log.removeHandler(capture)
+        app_module.log.setLevel(level)
+
+
 def _model_unload() -> None:
     """unload() drops the model on every backend, never waits on a busy one,
     and leaves the transcriber reporting itself as not loaded."""
@@ -32619,6 +32725,7 @@ _LIGHT_CHECKS = [
     ("CUDA error detection", _cuda_error_detection),
     ("transcriber CPU fallback", _transcriber_cpu_fallback),
     ("compute type resolution", _compute_type_resolution),
+    ("slow steps are timed", _slow_steps_are_timed),
     ("model unload frees and reports", _model_unload),
     ("model unload covers the settings diagnostics", _model_unload_covers_settings_diagnostics),
     ("VRAM reading through NVML", _vram_reading_through_nvml),

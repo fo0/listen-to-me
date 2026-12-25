@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 from . import netutil
 from .audio import SAMPLE_RATE
@@ -230,6 +231,7 @@ class ParakeetTranscriber:
         key = self._current_key()
         if self._model is not None and key == self._key:
             return
+        began = time.monotonic()
         device, quant_cfg, model_dir, model_id = key
         spec = MODELS[model_id]
         quantization = _quantization(quant_cfg)
@@ -309,12 +311,13 @@ class ParakeetTranscriber:
         self._key = key
         self._providers = providers
         log.info(
-            "parakeet model %s: %s / %s / providers=%s (dir=%s)",
+            "parakeet model %s: %s / %s / providers=%s (dir=%s) in %.1f s",
             "loaded from cache" if cached else "downloaded",
             spec.id,
             quantization or "fp32",
             providers,
             model_dir,
+            time.monotonic() - began,
         )
 
     # ----------------------------------------------------------- decoding

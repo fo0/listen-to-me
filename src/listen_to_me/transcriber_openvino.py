@@ -19,6 +19,7 @@ import logging
 import math
 import os
 import threading
+import time
 
 from . import netutil
 from .audio import SAMPLE_RATE
@@ -166,6 +167,7 @@ class OpenVinoTranscriber:
         key = self._current_key()
         if self._pipe is not None and key == self._key:
             return
+        began = time.monotonic()
         model_name, precision, device_cfg, model_dir = key
         repo = openvino_model_repo(model_name, precision)  # ValueError is actionable
         try:
@@ -273,11 +275,12 @@ class OpenVinoTranscriber:
         self._device = device
         self._key = key
         log.info(
-            "openvino whisper model %s: %s on %s (dir=%s)",
+            "openvino whisper model %s: %s on %s (dir=%s) in %.1f s",
             "loaded from cache" if cached else "downloaded",
             repo,
             device,
             model_dir,
+            time.monotonic() - began,
         )
 
     def _maybe_force_cpu(self, device: str, exc: Exception, notify) -> bool:

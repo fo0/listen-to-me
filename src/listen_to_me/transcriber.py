@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import threading
+import time
 
 from . import netutil
 from .audio import SAMPLE_RATE
@@ -377,6 +378,7 @@ class Transcriber:
         key = self._current_key()
         if self._model is not None and key == self._key:
             return
+        began = time.monotonic()
         model_name, device, compute_type, model_dir, cpu_threads = key
         # Resolved once per load, right here, so the log line below and the
         # `runtime` property describe the pair the model really runs with.
@@ -436,7 +438,7 @@ class Transcriber:
         self._key = key
         self._runtime = (run_device, run_compute)
         log.info(
-            "whisper model %s: %s / %s / %s (dir=%s) — running on %s as %s%s",
+            "whisper model %s: %s / %s / %s (dir=%s) — running on %s as %s%s in %.1f s",
             "loaded from cache" if cached else "downloaded",
             model_name,
             device,
@@ -449,6 +451,7 @@ class Transcriber:
                 if threads is None
                 else f" with {threads} CPU thread(s) (cpu_threads={cpu_threads!r})"
             ),
+            time.monotonic() - began,
         )
 
     def _maybe_force_cpu(self, device: str, exc: Exception, notify) -> bool:

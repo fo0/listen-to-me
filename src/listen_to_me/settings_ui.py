@@ -190,6 +190,7 @@ from .system_audio import (
 )
 from .engine_fallback import FallbackConfig, describe_transcriber, running_config
 from .engine_fallback_card import EngineFallbackCard
+from .timing import Laps
 from .update_switches import AutoUpdateSwitches
 from .widgets import HotkeyCaptureDialog, InfoButton, make_label_with_info, with_beta_badge
 
@@ -9047,6 +9048,7 @@ class SettingsWindow(QDialog):
     def _apply_values(self) -> bool:
         """Validate, write the dialog values to the config and apply them.
         Returns False (dialog stays open, nothing saved) on invalid input."""
+        laps = Laps()
         values = self._collect()
         if not self._validate(values):
             return False
@@ -9073,7 +9075,10 @@ class SettingsWindow(QDialog):
         # With what the values cannot say: whether the device is missing.
         device_picks.store(self.cfg, SOURCE_MIC, self._selected_microphone())
         device_picks.store(self.cfg, SOURCE_SYSTEM, self._selected_system_pick())
-        if not self.cfg.save():
+        laps.lap("reading the fields")
+        saved = self.cfg.save()
+        laps.lap("config file")
+        if not saved:
             # Disk full / read-only config dir: the values still apply to this
             # session (they are in cfg.data), but silence here would let the
             # user believe they survive a restart.
@@ -9084,7 +9089,9 @@ class SettingsWindow(QDialog):
                 "this session but will be lost on quit. See the log file for "
                 "the reason.",
             )
+            laps.skip()
         self.app.apply_settings()
+        laps.lap("applying them")
         self._show_stored_prompts()
         previous, self._saved_snapshot = self._saved_snapshot, self._collect()
         self._on_edited()
@@ -9106,6 +9113,8 @@ class SettingsWindow(QDialog):
                 self._refresh_history()
             else:
                 self._history_rendered = False
+        laps.lap("refreshing the window")
+        log.info("settings saved in %s", laps)
         # Last: the question below is modal, and everything above it is the
         # refresh that makes the window agree with what was just saved.
         self._offered_download = self._offer_model_download(previous)
@@ -9193,7 +9202,9 @@ class SettingsWindow(QDialog):
             return
         if not self._confirm_abort_update_download():
             return
+        began = time.monotonic()
         self.accept()
+        log.info("settings window closed in %.0f ms", (time.monotonic() - began) * 1000)
 
     def _is_dirty(self) -> bool:
         """Whether any setting in the window differs from the saved snapshot."""
