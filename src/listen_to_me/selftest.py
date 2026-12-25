@@ -19206,6 +19206,7 @@ def _menus_give_every_entry_its_own_key():
     from PySide6.QtCore import QPoint
 
     from listen_to_me import tray as tray_module
+    from listen_to_me.audio_file import FileTake
     from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM
     from listen_to_me.menu_keys import MENU_KEYS, menu_text
     from listen_to_me.overlay import Overlay
@@ -19281,6 +19282,20 @@ def _menus_give_every_entry_its_own_key():
                         assert entry.isEnabled() == (idle or stops), (state, source, entry.text())
                     assert surface._act_pause.isEnabled() == idle
                     assert surface._act_cancel.isVisible() != idle
+
+            # A file, or a kept recording transcribed again, never reaches the
+            # cursor: "Don't insert this transcript" has nothing to hold back.
+            stub.state = "processing"
+            for name, value in (("_withhold", FileTake("call.mp3")), ("retrying_take", "1")):
+                setattr(stub, name, value)
+                for surface in (tray, overlay):
+                    surface.set_state("processing")
+                opened()
+                assert not tray._act_cancel.isVisible() and not overlay._act_cancel.isVisible(), name
+                setattr(stub, name, None)
+            stub.state = "idle"
+            for surface in (tray, overlay):
+                surface.set_state("idle")
 
             stub.hotkey_paused = True
             opened()
@@ -31317,6 +31332,7 @@ def _home_whats_new_and_persistent_update_state():
     from PySide6.QtWidgets import QLabel
 
     from listen_to_me import theme, tray as tray_module, updater
+    from listen_to_me.audio_file import FileTake
     from listen_to_me.app import App
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.whats_new_dialog import WhatsNewDialog
@@ -31376,6 +31392,19 @@ def _home_whats_new_and_persistent_update_state():
             home.set_state("processing")
             assert not home.cancel_button.isHidden(), "cancel_button hidden during processing"
             assert home.cancel_button.text() == "Don't insert", home.cancel_button.text()
+            assert "inserted into the window" in home.hint_label.text(), home.hint_label.text()
+            # No insertion is announced, nor one to call off, for a file or a
+            # kept recording transcribed again.
+            for name, value in (("_withhold", FileTake("call.mp3")), ("retrying_take", "1")):
+                setattr(stub, name, value)
+                for history, goes in ((True, "to the history"), (False, "to the clipboard")):
+                    stub.cfg["history_enabled"] = history
+                    home.set_state("processing")
+                    said = home.hint_label.text()
+                    assert goes in said and "window in front" not in said, (name, said)
+                    assert home.cancel_button.isHidden(), name
+                stub.cfg["history_enabled"] = True
+                setattr(stub, name, None)
             home.set_state("idle")
             assert home.cancel_button.isHidden(), "cancel_button should hide when idle"
 
