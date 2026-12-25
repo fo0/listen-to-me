@@ -14,6 +14,17 @@ changes at a glance.
 
 ### Added
 
+- **Esc cancels a dictation.** Settings → General → **Esc cancels the
+  recording** (off by default) discards the running microphone recording from
+  any app, like "Cancel recording" in the tray menu. The app in front gets the
+  key as well; Esc with a modifier or in a window or menu of this app does not
+  cancel, and a system audio recording is never cancelled this way. Saved as
+  `esc_cancels`.
+- **Transcribe an audio or video file.** Settings → History → **Transcribe a
+  file…** turns a voice memo, a recorded call or a video of up to an hour into
+  a transcript in the history, on this computer and with the engine in use.
+  Nothing is inserted at the cursor. With the assistant on for system audio,
+  its prompt applies to files as well.
 - **Rarely used options are folded away.** The settings pages start with what
   most people change and fold the rest into one line that names its current
   values: **Advanced** on the Engine page and on the assistant's _Connection_

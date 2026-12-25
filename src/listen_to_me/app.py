@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 from . import APP_NAME, REPO_URL, __version__
 from . import (
     assistant,
+    audio_file,
     autostart,
     device_picks,
     device_scan,
@@ -44,8 +45,10 @@ from .autoupdate import EVENT as AUTO_UPDATE_EVENT
 from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
 from .engine_fallback import EVENT as ENGINE_FALLBACK_EVENT
 from .engine_fallback import EngineFallback
+from .esc_cancel import EscCancel
 from .choices import (
     LANGUAGES,
+    SOURCE_FILE,
     SOURCE_MIC,
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
@@ -491,6 +494,27 @@ def _stop_hotkeys(app) -> None:
     listener = getattr(app, "system_hotkeys", None)
     if listener is not None:
         listener.stop()
+    escape = getattr(app, "esc_cancel", None)
+    if escape is not None:
+        escape.disarm()
+
+
+def _sync_esc_cancel(app, state: str) -> None:
+    """Listen for the Esc that discards a take while a microphone take runs,
+    and only then (the `esc_cancels` setting). Not while the hotkey is paused:
+    another app wants the keyboard. getattr: stubs borrow `_set_state`."""
+    escape = getattr(app, "esc_cancel", None)
+    if escape is None:
+        return
+    escape.disarm()
+    if state != STATE_RECORDING or _take_source(app) != SOURCE_MIC:
+        return
+    if not app.cfg["esc_cancels"] or app.hotkey_paused:
+        return
+    try:
+        escape.arm(app._recording_id, app.cfg["hotkey"], app.cfg["hotkey_mode"] == "hold")
+    except Exception:
+        log.exception("could not listen for Esc — it does not cancel this recording")
 
 
 def _hotkey_held(app) -> bool:
@@ -1383,6 +1407,7 @@ class App:
             lambda: self.post("hotkey_release", SOURCE_SYSTEM),
             self.integrations.holds,
         )
+        self.esc_cancel = EscCancel(lambda take: self.post("escape", take), self.integrations.holds)
         # Imported here (not at module top) so `--version`/`--selftest` don't
         # pull in Qt just to import app.py.
         from .tray import Tray
@@ -1640,6 +1665,9 @@ class App:
             and not _hotkey_held(self)
         ):
             self._register_hotkey()
+        escape = getattr(self, "esc_cancel", None)
+        if escape is not None:
+            escape.tick()
         self._check_length_warning()
         self._check_silent_microphone()
         self._check_silence_auto_stop()
@@ -1934,6 +1962,10 @@ class App:
                 self._withhold_transcript()
             else:
                 self._cancel_recording()
+        elif kind == "escape":
+            # The setting again: it may have been switched off during the take.
+            if self._owns_take(payload) and self.cfg["esc_cancels"]:
+                self._cancel_recording()
         elif kind == "copy_last":
             self._copy_last_transcript()
         elif kind == "copy_original":
@@ -1968,6 +2000,8 @@ class App:
             refresh_history_page(self)
         elif kind == "retry_take":
             self._retry_take(payload)
+        elif kind == "transcribe_file":
+            self._transcribe_file(payload)
         elif kind == PLAYBACK_DONE:
             player = getattr(self, "player", None)  # stubs borrow _handle too
             if player is not None:
@@ -2464,6 +2498,31 @@ class App:
             daemon=True,
         ).start()
 
+    def _transcribe_file(self, path) -> None:
+        """Settings → History → "Transcribe a file…" (`audio_file`). Main thread
+        (an event handler), and only from idle, for the reasons `_retry_take`
+        gives. Only with the history on, where the transcript goes."""
+        if self.state != STATE_IDLE or not self.cfg["history_enabled"]:
+            busy = self.state != STATE_IDLE
+            self.notify(audio_file.BUSY if busy else audio_file.HISTORY_OFF, force=True)
+            return
+        self._withhold = take = audio_file.FileTake(path)
+        self._set_state(STATE_PROCESSING)
+        threading.Thread(
+            target=self._process_file, args=(take,), name="file", daemon=True
+        ).start()
+
+    def _process_file(self, take: audio_file.FileTake) -> None:
+        """Worker thread: decode the file and `_process` it like a finished take."""
+        try:
+            audio = audio_file.load(take.path)
+        except Exception as exc:
+            log.warning("could not read %s", take.path, exc_info=True)
+            self.notify(audio_file.load_error_message(take.path, exc), force=True)
+            self.post("done")
+            return
+        self._process(audio, None, SOURCE_FILE, take)
+
     def _process(
         self,
         audio,
@@ -2672,7 +2731,9 @@ class App:
                     )
                     self._beep("fail")
                     return
-            acfg = assistant.profile(self.cfg["assistant"], source)
+            # A file is a recording somebody made, like a meeting, and no dictation.
+            profile = SOURCE_SYSTEM if source == SOURCE_FILE else source
+            acfg = assistant.profile(self.cfg["assistant"], profile)
             # The transcript as recognized, while the assistant's rewrite is
             # the one inserted and stored — see `assistant_original`.
             original = None
@@ -2745,6 +2806,10 @@ class App:
                     held = withhold.is_set()
                     if not held and self._withhold is withhold:
                         self._withhold = None
+            if isinstance(withhold, audio_file.FileTake):
+                note = "" if kept else unwritten_note(self, take)
+                self.notify(audio_file.done_message(withhold, note), force=True)
+                return
             if held:
                 # Live typing's remainder is held back too — what was typed
                 # during the recording is final, append-only cannot take it back.
@@ -2845,6 +2910,9 @@ class App:
         """
         from .diagnostics import no_speech_message
 
+        if source == SOURCE_FILE:  # no device to check
+            self.notify("No speech was recognized in the file.", force=True)
+            return
         if verdict is None:
             verdict = _clip_verdict(audio)
         message = no_speech_message(verdict, source=source)
@@ -3385,6 +3453,7 @@ class App:
                 self.integrations.on_recording_stop()
         except Exception:
             log.exception("mute integration failed during state change")
+        _sync_esc_cancel(self, state)
         self.tray.set_state(state)
         if self.overlay is not None:
             try:

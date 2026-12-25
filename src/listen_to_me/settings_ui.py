@@ -323,6 +323,8 @@ _UNSAVED_NOTE = "Unsaved changes"
 # visit should still be where the next one starts. Not persisted: a new config
 # key for a dialog's starting folder is more than this is worth.
 _last_export_dir: str | None = None
+# The same for "Transcribe a file…": where recordings lie is another folder.
+_last_audio_dir: str | None = None
 
 # Assistant page: the connection-test button's idle and running labels. Pinned
 # to the wider of the two for the same reason as the update check button.
@@ -1525,6 +1527,17 @@ class SettingsWindow(QDialog):
         (self.rb_hold if self.cfg["hotkey_mode"] == "hold" else self.rb_toggle).setChecked(True)
         mv.addWidget(self.rb_toggle)
         mv.addWidget(self.rb_hold)
+        mv.addSpacing(8)  # how a take ends above, how it is discarded below
+        self.chk_esc_cancels = self._checkbox(
+            "Esc cancels the recording",
+            self.cfg["esc_cancels"],
+            "While you dictate, Esc discards the recording and nothing is inserted — like "
+            "“Cancel recording” in the tray menu, from any application. The application in "
+            "front gets the key as well, so it may close a dialog there. Esc in a window or "
+            "menu of this app, or together with Ctrl, Alt, Shift or Win, does not cancel, and "
+            "a system audio recording is never cancelled this way.",
+        )
+        mv.addWidget(self.chk_esc_cancels)
         form.addRow("Hotkey mode:", modes)
 
         insert = QWidget()
@@ -3650,6 +3663,9 @@ class SettingsWindow(QDialog):
         # the page builds before the list is rendered (it is lazy). Set after
         # both buttons exist, because it labels and enables them together.
         self._set_history_export([], "")
+        self.history_file_button = QPushButton("Transcribe a file…")
+        self.history_file_button.clicked.connect(self._transcribe_file)
+        bottom.addWidget(self.history_file_button)
         bottom.addStretch(1)
         # Enabled state is set by _refresh_history, which always runs before this
         # page can be reached (lazy first render): clicking it on an empty
@@ -7319,7 +7335,24 @@ class SettingsWindow(QDialog):
 
     def _sync_retry_buttons(self) -> None:
         """Relabel every rendered recording's Retry / Transcribe again and
-        Delete… for the app's state."""
+        Delete… for the app's state, and "Transcribe a file…" below them."""
+        idle = getattr(self.app, "state", "idle") == "idle"
+        ready = idle and bool(self.cfg["history_enabled"])
+        if not ready and self.focusWidget() is self.history_file_button:
+            # Qt would pass the focus of the disabled button on to Clear history….
+            self.history_filter_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.history_file_button.setEnabled(ready)
+        if not self.cfg["history_enabled"]:
+            tip = "The history is off, and a file's transcript goes nowhere else."
+        elif not idle:
+            tip = "Available once the current recording or transcription is finished."
+        else:
+            tip = (
+                "Pick an audio or video file of up to an hour, such as a voice memo or a "
+                "recorded call. It is transcribed on this computer, and the transcript "
+                "appears in this list."
+            )
+        self.history_file_button.setToolTip(tip)
         for retry_btn, delete_btn, take_id, name, retranscribe in list(self._retry_buttons):
             try:
                 self._label_retry_button(retry_btn, delete_btn, take_id, name, retranscribe)
@@ -7862,6 +7895,24 @@ class SettingsWindow(QDialog):
             f"Exported {len(entries)} transcript{plural} to {Path(path)}"
         )
         self.history_export_status.show()
+
+    def _transcribe_file(self) -> None:
+        """"Transcribe a file…": have App transcribe a file the user picks,
+        like a recording (`audio_file`)."""
+        global _last_audio_dir
+        from pathlib import Path
+
+        from .audio_file import DIALOG_FILTER
+
+        start = _last_audio_dir or QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation
+        )
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Transcribe a file", start, DIALOG_FILTER
+        )
+        if path:
+            _last_audio_dir = str(Path(path).parent)
+            self.app.post("transcribe_file", path)
 
     @staticmethod
     def _flash_button(button: QPushButton, message: str, label: str) -> None:
@@ -8633,6 +8684,7 @@ class SettingsWindow(QDialog):
         return {
             "hotkey": self.hotkey_edit.combo().strip(),
             "hotkey_mode": "hold" if self.rb_hold.isChecked() else "toggle",
+            "esc_cancels": self.chk_esc_cancels.isChecked(),
             "language": self._selected_language(),
             "model": self._selected_model(),
             "model_dir": self._model_folder(),

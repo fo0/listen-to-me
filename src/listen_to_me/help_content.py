@@ -41,6 +41,9 @@ stop and insert the text. Modifier-only chords (such as <code>Ctrl+Alt</code>)
 fire on release only if no other key was pressed while held.</li>
 <li><b>Hold (push-to-talk) mode:</b> keep the hotkey held while speaking and
 release to transcribe. A quick tap shorter than 0.3&nbsp;s is ignored.</li>
+<li><b>Esc cancels the recording</b> (<b>Settings → General</b>, off by default):
+press <code>Esc</code> in any application to discard a running dictation. That
+application gets the key as well.</li>
 <li><b>Stop after silence</b> (<b>Settings → Audio</b>, toggle mode only):
 automatically finishes a microphone dictation once you pause for the configured
 number of seconds.</li>
