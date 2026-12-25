@@ -456,6 +456,10 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Changed
 
+- **The log file says where the time goes.** Every recording logs how long it
+  took from the hotkey press until it ran, split into waiting for the app,
+  checking the devices, opening the microphone and showing it. Loading a model
+  logs its duration, and so do Save and Apply, step by step.
 - **Hotkeys read the way they are written on the keyboard.** Every hotkey field
   shows `Ctrl + Alt + Space` instead of `<ctrl>+<alt>+<space>` and takes it
   typed like that; the key picker says in one line what is missing and keeps

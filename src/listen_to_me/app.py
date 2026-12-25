@@ -21,6 +21,7 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from typing import TYPE_CHECKING, NoReturn
 from urllib.parse import urlsplit
 
@@ -111,6 +112,7 @@ from .livetype import LiveTyper
 from .playback import EVENT as PLAYBACK_DONE, Player
 from .replacements import _apply_rules, parse_replacements, replacements_left_nothing
 from .system_audio import resolve_loopback_device, system_audio_help, unlisted_default_output
+from .timing import Laps
 from .transcriber import _PREVIEW_WINDOW_SECONDS, create_transcriber
 
 log = logging.getLogger(__name__)
@@ -1066,12 +1068,16 @@ class App:
         # Plays a kept recording from Settings → History (#506). Its end comes
         # back as a PLAYBACK_DONE event; a recording starting stops it.
         self.player = Player(self.post, lambda message: self.notify(message, force=True))
+        # When each hotkey press still in the queue was made, and the one being
+        # handled: "take started in …" counts from there (_start_recording).
+        self._press_times: deque[float] = deque()
+        self._pressed_at: float | None = None
         # Both listeners name their source in the payload — the handler could
         # default a missing one to the microphone, but an event that says which
         # source it belongs to is what keeps a system-audio press from ever
         # being read as a dictation.
         self.hotkeys = Hotkeys(
-            lambda: self.post("hotkey_press", SOURCE_MIC),
+            lambda: self._hotkey_pressed(SOURCE_MIC),
             lambda: self.post("hotkey_release", SOURCE_MIC),
             self.integrations.holds,
             mutes=True,
@@ -1081,7 +1087,7 @@ class App:
         # registered while a combo is configured (see _register_system_hotkey),
         # so the feature costs nothing while it is off.
         self.system_hotkeys = Hotkeys(
-            lambda: self.post("hotkey_press", SOURCE_SYSTEM),
+            lambda: self._hotkey_pressed(SOURCE_SYSTEM),
             lambda: self.post("hotkey_release", SOURCE_SYSTEM),
             self.integrations.holds,
         )
@@ -1199,6 +1205,11 @@ class App:
     def post(self, kind: str, payload=None) -> None:
         """Thread-safe: queue an event for the main loop."""
         self.events.put((kind, payload))
+
+    def _hotkey_pressed(self, source: str) -> None:
+        """A hotkey went down — on its listener's thread."""
+        self._press_times.append(time.monotonic())
+        self.post("hotkey_press", source)
 
     def notify(self, message: str, force: bool = False) -> None:
         """Thread-safe desktop notification: routed through the event queue so
@@ -1579,21 +1590,26 @@ class App:
                 self.notify(_still_busy_message(self))
         elif kind == "hotkey_press":
             source = event_source(payload)
-            # That source's own mode: the two hotkeys are configured
-            # separately, and reading the microphone's mode for a system-audio
-            # press would leave a hold-mode take running with no release.
-            if hotkey_mode(self.cfg, source) == "hold":
-                # push-to-talk: start on press, stop on release
-                if self.state == STATE_IDLE:
-                    self._start_recording(source)
-                elif self.state == STATE_RECORDING and _take_source(self) != source:
-                    _notify_source_busy(self, source)
-                elif self.state == STATE_PROCESSING:
-                    # Same feedback as the toggle branch: the user is already
-                    # speaking into a dead mic — silence here loses dictation.
-                    self.notify(_still_busy_message(self))
-            else:
-                self._handle("toggle", source)
+            times = getattr(self, "_press_times", None)  # stubs borrow _handle
+            self._pressed_at = times.popleft() if times else None
+            try:
+                # That source's own mode: the two hotkeys are configured
+                # separately, and reading the microphone's mode for a system-audio
+                # press would leave a hold-mode take running with no release.
+                if hotkey_mode(self.cfg, source) == "hold":
+                    # push-to-talk: start on press, stop on release
+                    if self.state == STATE_IDLE:
+                        self._start_recording(source)
+                    elif self.state == STATE_RECORDING and _take_source(self) != source:
+                        _notify_source_busy(self, source)
+                    elif self.state == STATE_PROCESSING:
+                        # Same feedback as the toggle branch: the user is already
+                        # speaking into a dead mic — silence here loses dictation.
+                        self.notify(_still_busy_message(self))
+                else:
+                    self._handle("toggle", source)
+            finally:
+                self._pressed_at = None  # a press that started no take
         elif kind == "hotkey_release":
             source = event_source(payload)
             if (
@@ -1792,6 +1808,13 @@ class App:
         # Reserved before start(): the callbacks are handed to the recorder
         # here, and a stream that dies during start() already fires them.
         take = self._recording_id + 1
+        if not rescanned:
+            pressed = getattr(self, "_pressed_at", None)  # None: started by a click
+            self._pressed_at = None
+            self._start_laps = Laps(pressed)
+            if pressed is not None:
+                self._start_laps.lap("waiting for the app")
+        laps = self._start_laps
         system = source == SOURCE_SYSTEM
         pick = device_picks.stored(self.cfg, source)
         if system:
@@ -1849,6 +1872,7 @@ class App:
             cap = clamp_setting("system_audio.max_seconds", scfg["max_seconds"], 10, 3600)
         else:
             cap = clamp_setting("max_seconds", self.cfg["max_seconds"], 10, 3600)
+        laps.lap("device check")
         try:
             self.recorder.start(
                 device=device,
@@ -1865,6 +1889,7 @@ class App:
                 os_convert=system,
             )
         except Exception as exc:
+            laps.lap("opening the device")
             # A device unplugged since PortAudio listed it only shows here: it
             # is still in the list. Once, with everything resolved anew.
             if not rescanned:
@@ -1875,7 +1900,7 @@ class App:
                     self._recording_id = take
                     self._start_recording(source, rescanned=True)
                     return
-            log.exception("could not start recording")
+            log.exception("could not start recording, given up after %s", laps)
             if "querying device -1" in str(exc):  # PortAudio's "no default input"
                 reason = (
                     "no microphone was found. Connect one, or pick it in Settings → Audio."
@@ -1884,6 +1909,7 @@ class App:
                 reason = str(exc)
             self.notify(f"Could not start recording: {reason}", force=True)
             return
+        laps.lap("opening the device")
         if device_note is not None:
             if not system:
                 log.warning(
@@ -1994,6 +2020,8 @@ class App:
                 # model for this take, so nothing else would — and the load
                 # would land after the last word instead of during the take.
                 self._warm_up_model()
+        laps.lap("showing it")
+        log.info("take started in %s", laps)
 
     def _live_typing_gate(self) -> str | None:
         """Why live typing must stay off for this take (None = it can run).
@@ -3288,15 +3316,19 @@ class App:
         fallback likewise clears itself once the device/compute type changes, so
         an explicit device change (e.g. back to CUDA) is retried automatically.
         """
+        laps = Laps()
         netutil.apply_insecure_ssl(bool(self.cfg["insecure_ssl"]))
         self._register_hotkey()
+        laps.lap("hotkeys")
         # A backend switch needs a fresh transcriber, and the VRAM fallback
         # (#524) its second engine and its check thread: all of it is the
         # fallback's own to bring in line.
         self.engine_fallback.sync()
+        laps.lap("engine")
         # repair_block: saving the settings is the explicit user action that
         # may switch a Windows-disabled entry back on (see autostart.sync).
         self._sync_autostart(repair_block=True)
+        laps.lap("autostart")
         self.history.max_entries = clamp_setting("history_max", self.cfg["history_max"], 10, 5000)
         self.history.max_age_days = clamp_setting(
             "history_days", self.cfg["history_days"], 0, 3650
@@ -3309,6 +3341,7 @@ class App:
         # retention must not wait for the hourly purge to delete audio.
         self.failed_takes.set_retention_days(_retention_days(self.cfg))
         start_purge(self.failed_takes)
+        laps.lap("history")
         self.tray.set_state(self.state)
         if self.overlay is not None:
             # Order matters: the always-on-top flag rebuilds the native window
@@ -3317,6 +3350,8 @@ class App:
             self.overlay.apply_size()
             self.overlay.apply_fade()
             self.overlay.set_visible(bool(self.cfg["overlay"]["enabled"]))
+        laps.lap("icons")
+        log.info("settings applied in %s", laps)
 
     def _factory_reset(self) -> None:
         """Settings → General → "Reset to factory settings": every setting back
