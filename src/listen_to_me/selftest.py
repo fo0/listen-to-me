@@ -10137,11 +10137,21 @@ def _mute_apps_are_one_line_each():
         assert said(obs) == ("No keybind yet", "warning")
         obs.hotkey_edit.setText("Ctrl + F9")
         assert said(obs) == ("Ctrl + F9 · push-to-mute", "hint")
-        obs.hotkey_edit.setText("nonsense")
+        # What the app's own settings need is said on the field, not only below
+        # it; a refused keybind goes first, an app without a note has none.
+        field = obs.hotkey_edit
+        noted = f"{obs._preset_note.text()} {field.toolTip()}"
+        assert obs._preset_note.text() and field.accessibleDescription() == noted
+        field.setText("nonsense")
         assert said(obs) == ("Invalid keybind", "error")
+        assert field.accessibleDescription() == obs._hotkey_error.text() != ""
         obs.chk_enabled.click()
-        assert said(obs)[1] == "hint"
-        obs.hotkey_edit.setText("")
+        assert said(obs)[1] == "hint" and field.accessibleDescription() == noted
+        obs.name_edit.setText("My own app")
+        assert not field.accessibleDescription(), field.accessibleDescription()
+        obs.name_edit.setText("OBS Studio")
+        assert field.accessibleDescription() == noted
+        field.setText("")
 
         # Edit opens the row and turns into Done on the same spot.
         edit = discord.edit_button

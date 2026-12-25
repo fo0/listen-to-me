@@ -410,6 +410,17 @@ class MuteTargetRow(QFrame, Expandable):
         note = mute_preset_note(self.name_edit.text())
         self._preset_note.setText(note)
         self._preset_note.setVisible(bool(note))
+        self._sync_keybind_description()
+
+    def _sync_keybind_description(self) -> None:
+        """What a screen reader says on the keybind field: why it is refused,
+        else the app's note below it — that Teams, say, reacts only while its
+        own window has focus is what decides whether the keybind does anything.
+        The tooltip stays part of it: Qt reads it only without a description."""
+        reason, note = self._hotkey_error.text(), self._preset_note.text()
+        self.hotkey_edit.setAccessibleDescription(
+            reason or (f"{note} {self.hotkey_edit.toolTip()}" if note else "")
+        )
 
     def _sync_accessible_names(self, *_args) -> None:
         """Name this row and its repeated controls after the app they act on.
@@ -456,7 +467,7 @@ class MuteTargetRow(QFrame, Expandable):
                     "click “Change…” and press the keys."
                 )
         self._hotkey_error.setText(reason)
-        self.hotkey_edit.setAccessibleDescription(reason)
+        self._sync_keybind_description()
         self._form.setRowVisible(self._hotkey_error, bool(reason))
 
         if reason:
