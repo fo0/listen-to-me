@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import webbrowser
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -4438,8 +4439,6 @@ class SettingsWindow(QDialog):
         """Create the typed model folder; OSError when it cannot be used. A
         relative path is refused, not resolved: it would name another folder
         on every start from another directory, the login one included."""
-        from pathlib import Path
-
         path = Path(folder)
         if not path.is_absolute():
             raise OSError("It is not a full path.")
@@ -6884,8 +6883,6 @@ class SettingsWindow(QDialog):
             log.debug("could not report download progress to the app", exc_info=True)
 
     def _on_update_downloaded(self, path: str) -> None:
-        from pathlib import Path
-
         self._ready_update = Path(path)
         if self._update_cancel_event is not None and self._update_cancel_event.is_set():
             # Cancel arrived between the worker's last check and this handler:
@@ -7862,8 +7859,6 @@ class SettingsWindow(QDialog):
         entries = list(self._history_export_entries)
         if not entries:
             return
-        from pathlib import Path
-
         from .history import export_start_path, format_entries
 
         suggested = time.strftime("listen-to-me-transcripts-%Y-%m-%d.txt")
@@ -7905,8 +7900,6 @@ class SettingsWindow(QDialog):
         """"Transcribe a file…": have App transcribe a file the user picks,
         like a recording (`audio_file`)."""
         global _last_audio_dir
-        from pathlib import Path
-
         from .audio_file import DIALOG_FILTER
 
         start = _last_audio_dir or QStandardPaths.writableLocation(
