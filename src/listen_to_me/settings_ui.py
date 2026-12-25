@@ -541,6 +541,7 @@ class SettingsWindow(QDialog):
         # yet). Drives the System audio hint, which is the only place a machine
         # with no loopback device at all learns why the feature cannot work.
         self._sys_candidates: int | None = None
+        self._sys_groups_text = ""  # that dropdown's two groups, for a screen reader
         # The dropdown row of a stored device that is not to be used (-1 = none) —
         # the one selectable device row no take would record from.
         self._sys_absent_row = -1
@@ -4394,6 +4395,10 @@ class SettingsWindow(QDialog):
                 parts.append("Then press “Refresh”.")
         set_status_feedback(self._sys_audio_warning, warning, warning=bool(warning))
         set_status_feedback(self._sys_audio_hint, " ".join(parts))
+        # Both lines are labels below the card, out of a screen reader's reach:
+        # that a recording would be refused is said on the dropdown as well.
+        said = (self._sys_groups_text, warning.removeprefix("⚠ "), *parts)
+        self.sys_device_combo.setAccessibleDescription(" ".join(filter(None, said)))
 
     def _refresh_hotkey_error(self) -> None:
         """Show or clear the inline reason under the hotkey field. The modal in
@@ -4715,7 +4720,7 @@ class SettingsWindow(QDialog):
         # The grouping without the visual: a screen reader gets the two counts
         # in one sentence instead of having to walk the whole list to find out
         # whether the first group has anything in it.
-        combo.setAccessibleDescription(
+        self._sys_groups_text = (
             f"{len(candidates)} loopback device(s) that record what the computer "
             f"plays, then {len(rest)} other input device(s)."
         )

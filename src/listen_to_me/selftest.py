@@ -25678,6 +25678,13 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             assert warning.property("role") == "warning"
             assert refused not in label.text() and "Then press “Refresh”" in label.text()
             assert label.property("role") == "hint"
+            # A screen reader hears both lines on the dropdown they are about,
+            # after what its two groups hold.
+            said = window.sys_device_combo.accessibleDescription()
+            assert said == (
+                "0 loopback device(s) that record what the computer plays, then "
+                f"1 other input device(s). {refused} {label.text()}"
+            ), said
 
             # --- shape 2: every output twinned (#194) — nothing to complain --
             help_text = _load_faked_system_devices(
@@ -25693,6 +25700,8 @@ def _system_audio_hint_names_the_outputs_it_cannot_record():
             assert window._sys_candidates == 2
             assert label.isHidden() and not label.text(), label.text()
             assert warning.isHidden() and not warning.text(), warning.text()
+            said = window.sys_device_combo.accessibleDescription()
+            assert said.endswith("then 1 other input device(s)."), said
             window.sys_hotkey_edit.setText("")
             assert label.isHidden() and warning.isHidden()
 
