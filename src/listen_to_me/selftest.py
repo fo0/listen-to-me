@@ -17626,6 +17626,9 @@ def _take_end_cue_says_whether_text_arrived():
     The other ways to an empty cursor are asserted where their paths are
     driven: no speech, a recognition error, a failed transcription and a
     failed insertion."""
+    from listen_to_me.audio_file import FileTake
+    from listen_to_me.tray import never_inserted
+
     with tempfile.TemporaryDirectory() as tmp:
         tap = _ending_take(tmp, 0.1)
         tap._finish_recording()
@@ -17636,6 +17639,15 @@ def _take_end_cue_says_whether_text_arrived():
         assert take.ended.wait(10)
         assert take.log == ["stopped", "stop", "processed 2 s", "done"], take.log
         assert not take.messages, take.messages
+
+        # After a file, whose text never reaches the cursor, a dictation is
+        # shown as one that is inserted from its first moment on.
+        after = _ending_take(tmp, 2.0)
+        after._withhold, stays = FileTake("call.mp3"), []
+        after._set_state = lambda state: stays.append((state, never_inserted(after)))
+        after._finish_recording()
+        assert after.ended.wait(10)
+        assert stays == [("processing", False)], stays
 
 
 def _ending_a_take_does_not_wait_for_the_microphone():

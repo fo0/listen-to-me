@@ -2380,9 +2380,10 @@ class App:
                 self._set_state(STATE_IDLE)
                 self.notify(too_short_message(self.cfg, _take_source(self)))
                 return
+        # Before the state is announced: what shows it asks whether this take is
+        # inserted (`tray.never_inserted`), and a file's flag stays until now.
+        self._withhold = withhold = threading.Event()
         self._set_state(STATE_PROCESSING)
-        withhold = threading.Event()
-        self._withhold = withhold
         # The source travels with the take, not read from self in the worker:
         # the next take may start while this one is still being transcribed,
         # and the assistant profile belongs to the audio being processed.
