@@ -193,6 +193,8 @@ Everything Listen To Me does, in detail. The short version is in the
   transcribed — lets the transcription finish but keeps its text away from
   the cursor: it goes to **Settings → History** instead of being pasted into
   whatever you are typing in by then.
+  The entry is missing while a file or a kept recording is transcribed: their
+  text never goes to the cursor.
   **Record system audio** sits next to
   **Start recording**, so the second source is one click away with or without
   a hotkey of its own, and it names the source it stops

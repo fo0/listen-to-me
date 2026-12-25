@@ -696,6 +696,16 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **No insertion is announced for a file or a kept recording.** While one is
+  transcribed, the Home page said the text goes into the window in front, and
+  it and both icon menus offered "Don't insert". It now says where the
+  transcript goes, and the entry is gone, as there is nothing to hold back.
+- **"Filled in: …" under the fallback engine goes away** once it is applied or
+  another backend, model or device is picked, as the line of "Auto-configure
+  for this PC" does.
+- **Screen readers hear three notes that only stood next to a field:** what an
+  app needs for its mute keybind to work, that a system audio recording would
+  be refused, and what a change of the backend did to the model.
 - **The app no longer hangs when a recording ends, before the text is
   inserted.** An open History page measured every transcript again, half a
   second with 300 of them. Once Settings had been open, every kept recording's
