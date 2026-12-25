@@ -1525,6 +1525,17 @@ class SettingsWindow(QDialog):
         (self.rb_hold if self.cfg["hotkey_mode"] == "hold" else self.rb_toggle).setChecked(True)
         mv.addWidget(self.rb_toggle)
         mv.addWidget(self.rb_hold)
+        mv.addSpacing(8)  # how a take ends above, how it is discarded below
+        self.chk_esc_cancels = self._checkbox(
+            "Esc cancels the recording",
+            self.cfg["esc_cancels"],
+            "While you dictate, Esc discards the recording and nothing is inserted — like "
+            "“Cancel recording” in the tray menu, from any application. The application in "
+            "front gets the key as well, so it may close a dialog there. Esc in a window or "
+            "menu of this app, or together with Ctrl, Alt, Shift or Win, does not cancel, and "
+            "a system audio recording is never cancelled this way.",
+        )
+        mv.addWidget(self.chk_esc_cancels)
         form.addRow("Hotkey mode:", modes)
 
         insert = QWidget()
@@ -8633,6 +8644,7 @@ class SettingsWindow(QDialog):
         return {
             "hotkey": self.hotkey_edit.combo().strip(),
             "hotkey_mode": "hold" if self.rb_hold.isChecked() else "toggle",
+            "esc_cancels": self.chk_esc_cancels.isChecked(),
             "language": self._selected_language(),
             "model": self._selected_model(),
             "model_dir": self._model_folder(),

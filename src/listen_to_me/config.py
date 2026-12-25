@@ -86,6 +86,10 @@ DEFAULTS: dict = {
     # key went down meanwhile (hotkeys.Hotkeys._tap_release).
     # "hold": true push-to-talk — record only while the keys are held down.
     "hotkey_mode": "toggle",
+    # Esc discards the running microphone take, like "Cancel recording" in the
+    # tray menu (esc_cancel.EscCancel). Never a system-audio one: a meeting is
+    # recorded while the user works in other windows, where Esc has its uses.
+    "esc_cancels": False,
     # Whisper language code ("auto" = detect automatically).
     "language": "auto",
     # Whisper model: preset name (tiny/base/small/…) or any CTranslate2

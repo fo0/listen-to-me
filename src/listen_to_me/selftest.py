@@ -10894,6 +10894,7 @@ def _fake_pynput():
         alt, alt_l, alt_r = _KeyCode(0x12), _KeyCode(0xA4), _KeyCode(0xA5)
         shift, shift_r = _KeyCode(0xA0), _KeyCode(0xA1)
         space, f8, f9 = _KeyCode(0x20), _KeyCode(0x77), _KeyCode(0x78)
+        esc = _KeyCode(0x1B)
 
     def parse(combo):
         # Like pynput: a plain modifier stays a Key, every other named key is
@@ -29725,6 +29726,113 @@ def _home_fits_its_transcripts():
             _delete_now(app, window)
 
 
+def _esc_cancels_a_dictation():
+    """Settings → General → "Esc cancels the recording": a listener of its own
+    while a microphone take runs and at no other time. An Esc with a modifier
+    is another program's shortcut, except for the modifiers a hold hotkey or a
+    push-to-mute keybind keeps down for the whole take, and one in a menu or a
+    window of the app closes that."""
+    import queue
+    import types
+
+    from listen_to_me import app as app_module
+    from listen_to_me.app import SOURCE_MIC, SOURCE_SYSTEM, App
+    from listen_to_me.config import DEFAULTS
+    from listen_to_me.esc_cancel import EscCancel
+    from listen_to_me.settings_ui import SettingsWindow
+
+    assert DEFAULTS["esc_cancels"] is False, "a key that discards a take is opted into"
+
+    class _App:
+        _handle, _owns_take = App._handle, App._owns_take
+
+        def __init__(self, on=True, mode="toggle", hotkey="<ctrl>+<alt>+<space>"):
+            self.cfg = {"esc_cancels": on, "hotkey": hotkey, "hotkey_mode": mode}
+            self.state, self._source, self._recording_id = "idle", SOURCE_MIC, 7
+            self.hotkey_paused, self.own_ui, self.app_keys = False, False, set()
+            self.events, self.cancelled = queue.Queue(), 0
+            self.esc_cancel = EscCancel(
+                lambda take: self.events.put(("escape", take)),
+                lambda keys: keys <= self.app_keys,
+                lambda: self.own_ui,
+            )
+
+        def go(self, state, source=SOURCE_MIC):
+            self.state, self._source = state, source
+            app_module._sync_esc_cancel(self, state)
+
+        def _cancel_recording(self):
+            self.cancelled += 1
+            self.go("idle")
+
+        def drain(self):
+            while not self.events.empty():
+                self._handle(*self.events.get())
+            return self.cancelled
+
+    with _fake_pynput() as send:
+        from pynput.keyboard import Key
+
+        app = _App()
+        send("+esc", "-esc")
+        app.go("recording")
+        assert len(send.started) == 1
+        send("+esc", "+esc", "-esc")  # a held key repeats
+        assert app.drain() == 1 and not send.started, "the listener outlived the take"
+
+        for setup in ({"on": False}, {"hotkey": "<ctrl>+<esc>"}):
+            app = _App(**setup)
+            app.go("recording")
+            assert not send.started, setup
+        app = _App()
+        app.go("recording", SOURCE_SYSTEM)
+        assert not send.started, "Esc in another window would discard a meeting"
+        app.hotkey_paused = True
+        app.go("recording")
+        assert not send.started, "another app wants the keyboard"
+
+        app = _App()
+        app.go("recording")
+        send("+ctrl_l", "+shift", "+esc", "-esc", "-shift", "-ctrl_l")
+        assert app.drain() == 0, "Ctrl+Shift+Esc opens the Task Manager"
+        app.app_keys = {Key.ctrl}
+        send("+ctrl_l", "+esc", "-esc")
+        assert app.drain() == 1, "a push-to-mute keybind is held for the whole take"
+
+        app = _App(mode="hold")
+        app.go("recording")
+        send("+ctrl_l", "+alt_l", "+space", "+shift", "+esc", "-esc")
+        assert app.drain() == 0
+        send("-shift", "+esc", "-esc")
+        assert app.drain() == 1, "the hold hotkey is down as long as the take runs"
+
+        app = _App()
+        app.go("recording")
+        app.own_ui = True
+        app.esc_cancel.tick()
+        send("+esc", "-esc")
+        app.own_ui = False  # the menu it closed is gone when the event is read
+        assert app.drain() == 0, "closing a menu discarded the dictation"
+        app.esc_cancel.tick()
+        send("+esc", "-esc")
+        app._recording_id += 1  # ended and started again before the event is read
+        assert app.drain() == 0, "an old Esc cancelled the next take"
+        app._recording_id -= 1
+        send("+esc", "-esc")
+        app.cfg["esc_cancels"] = False
+        assert app.drain() == 0, "switched off during the take"
+        app.hotkeys = types.SimpleNamespace(stop=lambda: None)
+        app_module._stop_hotkeys(app)
+        assert not send.started, "quitting left the listener running"
+
+    _ensure_qapp()
+    with tempfile.TemporaryDirectory() as tmp:
+        window = SettingsWindow(_StubApp(Path(tmp)))
+        assert not window.chk_esc_cancels.isChecked()
+        window.chk_esc_cancels.setChecked(True)
+        assert window._collect()["esc_cancels"] is True
+
+
 def _hero_and_icon_contrast():
     """Hero hint text and light-mode microphone icons meet WCAG contrast, and
     the system-audio badge alters the rendered icon (#471)."""
@@ -32137,6 +32245,7 @@ _LIGHT_CHECKS = [
     ("injector clipboard policy", _injector_clipboard_policy),
     ("append space spaces consecutive takes", _append_space_spaces_consecutive_takes),
     ("drop final period reaches only the cursor", _drop_final_period_reaches_only_the_cursor),
+    ("Esc cancels a dictation", _esc_cancels_a_dictation),
     ("history word becomes a replacement rule", _history_word_becomes_replacement_rule),
     ("clipboard copy is announced", _clipboard_copy_is_announced),
     ("failed insertion names where the text is", _failed_insertion_names_where_the_text_is),

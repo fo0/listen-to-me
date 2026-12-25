@@ -44,6 +44,7 @@ from .autoupdate import EVENT as AUTO_UPDATE_EVENT
 from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
 from .engine_fallback import EVENT as ENGINE_FALLBACK_EVENT
 from .engine_fallback import EngineFallback
+from .esc_cancel import EscCancel
 from .choices import (
     LANGUAGES,
     SOURCE_MIC,
@@ -491,6 +492,27 @@ def _stop_hotkeys(app) -> None:
     listener = getattr(app, "system_hotkeys", None)
     if listener is not None:
         listener.stop()
+    escape = getattr(app, "esc_cancel", None)
+    if escape is not None:
+        escape.disarm()
+
+
+def _sync_esc_cancel(app, state: str) -> None:
+    """Listen for the Esc that discards a take while a microphone take runs,
+    and only then (the `esc_cancels` setting). Not while the hotkey is paused:
+    another app wants the keyboard. getattr: stubs borrow `_set_state`."""
+    escape = getattr(app, "esc_cancel", None)
+    if escape is None:
+        return
+    escape.disarm()
+    if state != STATE_RECORDING or _take_source(app) != SOURCE_MIC:
+        return
+    if not app.cfg["esc_cancels"] or app.hotkey_paused:
+        return
+    try:
+        escape.arm(app._recording_id, app.cfg["hotkey"], app.cfg["hotkey_mode"] == "hold")
+    except Exception:
+        log.exception("could not listen for Esc — it does not cancel this recording")
 
 
 def _hotkey_held(app) -> bool:
@@ -1383,6 +1405,7 @@ class App:
             lambda: self.post("hotkey_release", SOURCE_SYSTEM),
             self.integrations.holds,
         )
+        self.esc_cancel = EscCancel(lambda take: self.post("escape", take), self.integrations.holds)
         # Imported here (not at module top) so `--version`/`--selftest` don't
         # pull in Qt just to import app.py.
         from .tray import Tray
@@ -1640,6 +1663,9 @@ class App:
             and not _hotkey_held(self)
         ):
             self._register_hotkey()
+        escape = getattr(self, "esc_cancel", None)
+        if escape is not None:
+            escape.tick()
         self._check_length_warning()
         self._check_silent_microphone()
         self._check_silence_auto_stop()
@@ -1933,6 +1959,10 @@ class App:
             if self.state == STATE_PROCESSING:
                 self._withhold_transcript()
             else:
+                self._cancel_recording()
+        elif kind == "escape":
+            # The setting again: it may have been switched off during the take.
+            if self._owns_take(payload) and self.cfg["esc_cancels"]:
                 self._cancel_recording()
         elif kind == "copy_last":
             self._copy_last_transcript()
@@ -3385,6 +3415,7 @@ class App:
                 self.integrations.on_recording_stop()
         except Exception:
             log.exception("mute integration failed during state change")
+        _sync_esc_cancel(self, state)
         self.tray.set_state(state)
         if self.overlay is not None:
             try:

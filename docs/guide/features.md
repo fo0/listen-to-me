@@ -14,7 +14,12 @@ Everything Listen To Me does, in detail. The short version is in the
   dictation can also **stop by itself after a pause** (Settings → Audio →
   _Stop after silence_, off by default): once you have spoken and the
   microphone stays quiet for that many seconds, the take ends and the text is
-  inserted as if you had pressed the hotkey again.
+  inserted as if you had pressed the hotkey again. And with _Esc cancels the
+  recording_ (Settings → General, off by default) **`Esc` discards a running
+  dictation** from any app, without the way to the tray menu. The app in front
+  gets the key too, since a hotkey listener cannot hold it back; `Esc` with a
+  modifier, in a window or menu of this app, or while the hotkey is paused
+  cancels nothing, and neither does it end a system-audio recording.
 - **A second hotkey records what the computer plays** — a call, a meeting, a
   video: the playback is transcribed by the same local model and inserted at
   the cursor just like a dictation — or, with _Insert the transcript at the
