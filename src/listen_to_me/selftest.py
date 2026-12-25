@@ -2649,8 +2649,8 @@ def _text_replacements():
     one rule catches the word wherever it lands, the replacement verbatim so it
     always produces the spelling that was typed, and never an exception out of
     the worker thread for a hand-edited rule list."""
-    from listen_to_me.app import apply_replacements, parse_replacements
     from listen_to_me.config import DEFAULTS
+    from listen_to_me.replacements import apply_replacements, parse_replacements
 
     assert DEFAULTS["replacements"] == ""  # off until the user writes a rule
 
@@ -2705,13 +2705,8 @@ def _rules_that_delete_everything_say_so():
     a rule that only restyles punctuation writes nothing. And the rules are
     parsed once: the parser logs a warning per malformed line."""
     from listen_to_me import app as app_module
-    from listen_to_me.app import (
-        apply_replacements,
-        notification_target,
-        parse_replacements,
-        preview_replacements,
-        replacements_left_nothing,
-    )
+    from listen_to_me import replacements
+    from listen_to_me.app import notification_target
     from listen_to_me.failed_takes_text import (
         EMPTY_REPLACED,
         REPLACED_NOTE,
@@ -2720,6 +2715,12 @@ def _rules_that_delete_everything_say_so():
         TRANSCRIPT_STAYS_NOTE,
         row_status,
         with_note,
+    )
+    from listen_to_me.replacements import (
+        apply_replacements,
+        parse_replacements,
+        preview_replacements,
+        replacements_left_nothing,
     )
 
     for text, rules, nothing in (
@@ -2750,7 +2751,8 @@ def _rules_that_delete_everything_say_so():
             parses.append(spec)
             return parse_replacements(spec, *args)
 
-        app_module.parse_replacements = _count
+        # App has the name it imported, the preview its own module's.
+        app_module.parse_replacements = replacements.parse_replacements = _count
         try:
             preview_replacements("Thank you.", app.cfg["replacements"])
             assert len(parses) == 1, "the preview parsed the rules twice"
@@ -2761,6 +2763,7 @@ def _rules_that_delete_everything_say_so():
                 assert len(parses) == 1, says
         finally:
             app_module.parse_replacements = parse_replacements
+            replacements.parse_replacements = parse_replacements
         assert notification_target(REPLACED_NOTE) == ("page", "Engine")
         assert app.inserted == [] and app.no_speech == 0
         assert app.rows() == ([], [("empty", EMPTY_REPLACED)] * 2), app.rows()
@@ -2786,7 +2789,7 @@ def _replacement_rules_report_what_was_skipped():
     looked exactly like one whose rules all work. The status names how many
     rules are in force and which lines were thrown away — and collecting them
     must not change what parse_replacements returns."""
-    from listen_to_me.app import (
+    from listen_to_me.replacements import (
         _MAX_REPLACEMENT_RULES,
         _MAX_REPORTED_ISSUES,
         describe_replacements,
@@ -2835,7 +2838,7 @@ def _replacement_rules_can_be_tried():
     run over a sample sentence through the very function a dictation uses —
     so what it shows is what a transcript would get, including the cases the
     rule syntax makes non-obvious (whole words only, any case)."""
-    from listen_to_me.app import apply_replacements, preview_replacements
+    from listen_to_me.replacements import apply_replacements, preview_replacements
 
     rules = "posgres => PostgreSQL\nscala => Scala\num =>"
     # Nothing typed: no verdict, the placeholder speaks.
@@ -8773,7 +8776,7 @@ def _history_word_becomes_replacement_rule():
     from PySide6.QtGui import QKeySequence
     from PySide6.QtWidgets import QLabel
 
-    from listen_to_me.app import replacement_rule_for
+    from listen_to_me.replacements import replacement_rule_for
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
 
@@ -28223,19 +28226,19 @@ def _the_parsers_bound_the_lines_they_walk():
     loaded CI runner for reasons that have nothing to do with this rule. And
     the status line has to name the truncation, because a prefix reported as
     the whole list is the same silent shortening in a different place."""
-    from listen_to_me.app import _MAX_COLLECTED_ISSUES as _MAX_RULE_ISSUES
-    from listen_to_me.app import (
-        _MAX_REPLACEMENT_LINES,
-        _MAX_REPLACEMENT_RULES,
-        describe_replacements,
-        parse_replacements,
-    )
     from listen_to_me.fillers import _MAX_COLLECTED_ISSUES as _MAX_PHRASE_ISSUES
     from listen_to_me.fillers import (
         _MAX_FILLER_LINES,
         _MAX_FILLER_PHRASES,
         describe_filler_phrases,
         parse_filler_phrases,
+    )
+    from listen_to_me.replacements import _MAX_COLLECTED_ISSUES as _MAX_RULE_ISSUES
+    from listen_to_me.replacements import (
+        _MAX_REPLACEMENT_LINES,
+        _MAX_REPLACEMENT_RULES,
+        describe_replacements,
+        parse_replacements,
     )
 
     # Four lines per entry, so a fully commented, blank-line-separated list of

@@ -53,12 +53,12 @@ EMPTY_TRANSCRIPT = "(empty transcript)"
 # _is_trimmable and normalize for why they are content.
 _TRIMMED_CATEGORIES = frozenset({"Po", "Pd", "Pc", "Pi", "Pf", "Sm", "Sc", "Sk", "So"})
 
-# Hard cap on the phrase list, mirroring _MAX_REPLACEMENT_RULES in app.py: a
-# hand-edited config is untrusted input, and the list is walked after every
-# single dictation.
+# Hard cap on the phrase list, mirroring _MAX_REPLACEMENT_RULES in
+# replacements.py: a hand-edited config is untrusted input, and the list is
+# walked after every single dictation.
 _MAX_FILLER_PHRASES = 500
 
-# Hard cap on the *lines* the parser reads, the same ceiling app.py puts on
+# Hard cap on the *lines* the parser reads, the ceiling replacements.py puts on
 # parse_replacements. This is the limit that bounds the work, and the phrase cap
 # above cannot do it: it stops at 500 *accepted* phrases, while a blank line, a
 # `#` comment, a duplicate and a punctuation-only line are each skipped before
@@ -317,7 +317,7 @@ def describe_filler_phrases(spec: str) -> str:
     """The one-line status for the filler phrase field: how many phrases are in
     force, and which lines were thrown away.
 
-    The same job as `describe_replacements` in `app.py`, for the same reason: a
+    The same job as `replacements.describe_replacements`, for the same reason: a
     bad line is skipped with a warning that goes to the log file, which is not
     where anyone editing the list is looking, and the field then looks exactly
     like one whose phrases all work. This is the line shown under it while it

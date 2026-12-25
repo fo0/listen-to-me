@@ -2347,7 +2347,7 @@ class SettingsWindow(QDialog):
         describes, and this one is the only feedback there is about which of
         the typed rules actually took.
         """
-        from .app import describe_replacements
+        from .replacements import describe_replacements
 
         status = describe_replacements(self.replacements_edit.toPlainText())
         self.replacements_status.setText(status)
@@ -2385,7 +2385,7 @@ class SettingsWindow(QDialog):
         is one line. Same visibility and accessibility contract as that status
         line, so an empty field leaves no blank line behind.
         """
-        from .app import preview_replacements
+        from .replacements import preview_replacements
 
         result = preview_replacements(
             self.replacements_try_edit.text(), self.replacements_edit.toPlainText()
@@ -7656,7 +7656,7 @@ class SettingsWindow(QDialog):
         the spelling, opening the Engine page and typing the line by hand.
         Built separately from showing it so the self-test can read the entries.
         """
-        from .app import _MAX_RULE_SELECTION, replacement_rule_for
+        from .replacements import _MAX_RULE_SELECTION, replacement_rule_for
 
         # Owned by the window, not the row: a finished dictation rebuilds every
         # History row, and a menu parented to a deleted label would go with it
