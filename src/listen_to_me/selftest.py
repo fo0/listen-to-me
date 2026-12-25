@@ -10636,14 +10636,16 @@ def _activation_handshake_has_a_deadline():
     from listen_to_me import singleinstance
 
     holder = singleinstance.SingleInstance(0)
+    shipped_timeout = singleinstance._PING_TIMEOUT
+    singleinstance._PING_TIMEOUT = timeout = 0.4  # the check waits for it to pass
     try:
         fired = threading.Event()
         port = holder.start_server(fired.set)
         assert port, "activation server must bind an OS-assigned port"
 
         token = singleinstance._ACTIVATE_TOKEN
-        timeout = singleinstance._PING_TIMEOUT
-        dribble = 16  # fewer bytes than the token, sent over ~4s
+        dribble = 16  # fewer bytes than the token
+        pause = timeout / 2  # between two of them
         slow = socket.create_connection(("127.0.0.1", port), timeout=timeout)
         try:
             # Dribble a byte at a time, faster than the per-recv timeout and
@@ -10664,7 +10666,7 @@ def _activation_handshake_has_a_deadline():
                 except OSError:
                     held = time.monotonic() - started
                     break
-                time.sleep(timeout / 8)
+                time.sleep(pause)
             if held is None:
                 slow.settimeout(timeout * 4)
                 try:
@@ -10672,20 +10674,22 @@ def _activation_handshake_has_a_deadline():
                 except OSError:
                     pass  # reset or timed out — either way the wait is over
                 held = time.monotonic() - started
-            # Halfway between the two outcomes, ~2s of slack either way: with
+            # Halfway between the two outcomes, 1.6s of slack either way: with
             # the deadline the drop lands near `timeout`, without it near
-            # `dribble * timeout / 8 + timeout` — about 6s for these numbers.
-            assert held < timeout * 2, (
+            # `dribble * pause + timeout` — 3.6s for these numbers.
+            assert held < timeout + dribble * pause / 2, (
                 f"the dribbling peer held the activation channel for {held:.1f}s; "
                 f"the whole handshake must end within {timeout:.1f}s"
             )
         finally:
             slow.close()
 
+        singleinstance._PING_TIMEOUT = shipped_timeout
         assert not fired.is_set(), "a partial token must never count as a ping"
         assert singleinstance.notify_running_instance(port), "the honest ping was not served"
         assert fired.wait(5.0), "the activation callback never ran"
     finally:
+        singleinstance._PING_TIMEOUT = shipped_timeout
         holder.release()
 
 
@@ -14632,6 +14636,7 @@ def _injector_waits_for_quiet_modifiers():
     sys.modules.update({"pynput": pynput, "pynput.keyboard": keyboard, "pyperclip": clip})
     original_down = injector.modifiers_down
     original_timeout = injector._INSERT_SETTLE_TIMEOUT_S
+    original_window = injector._PASTE_READ_WINDOW_S
     cfg = {
         "injection_mode": "paste",
         "restore_clipboard": True,
@@ -14648,6 +14653,7 @@ def _injector_waits_for_quiet_modifiers():
         return False
 
     try:
+        injector._PASTE_READ_WINDOW_S = 0.0  # nobody reads the fake clipboard
         injector._INSERT_SETTLE_TIMEOUT_S = 0.05
         injector.modifiers_down = lambda: True
         # Held past the timeout: no chord, no typing fallback (it would run into
@@ -14680,6 +14686,7 @@ def _injector_waits_for_quiet_modifiers():
     finally:
         injector.modifiers_down = original_down
         injector._INSERT_SETTLE_TIMEOUT_S = original_timeout
+        injector._PASTE_READ_WINDOW_S = original_window
         for name, module in saved.items():
             if module is None:
                 sys.modules.pop(name, None)
@@ -29548,26 +29555,33 @@ def _home_stat_cards_are_buttons():
     # --- lifetime: build, press, destroy with the interface cached -----------
     opened: list[int] = []
     cards = []
-    for index in range(24):
-        card = _StatCard("Language", lambda index=index: opened.append(index))
-        card.value.setText("Auto-detect")
-        card.sync_accessible_description()
-        cards.append(weakref.ref(card))
-        iface, actions = _button_interface(card)
-        actions.doAction(actions.pressAction())
-        if index % 2:
-            # Wait for the press; otherwise the card dies with it pending.
-            assert _until(lambda: opened and opened[-1] == index), index
-        del iface, actions
-        gc.collect()
-        # Python dropped its reference; Qt's cached interface is still there.
-        again = QAccessible.queryAccessibleInterface(card)
-        assert again.role() == QAccessible.Role.Button
-        del again
-        _delete_now(app, card)
-        del card
-        gc.collect()
-    QTest.qWait(150)  # any press still pending would land on a dead card now
+    # What exists by now has nothing to do with the cards; frozen, it is not
+    # walked by each of the collections below.
+    gc.collect()
+    gc.freeze()
+    try:
+        for index in range(24):
+            card = _StatCard("Language", lambda index=index: opened.append(index))
+            card.value.setText("Auto-detect")
+            card.sync_accessible_description()
+            cards.append(weakref.ref(card))
+            iface, actions = _button_interface(card)
+            actions.doAction(actions.pressAction())
+            if index % 2:
+                # Wait for the press; otherwise the card dies with it pending.
+                assert _until(lambda: opened and opened[-1] == index), index
+            del iface, actions
+            gc.collect()
+            # Python dropped its reference; Qt's cached interface is still there.
+            again = QAccessible.queryAccessibleInterface(card)
+            assert again.role() == QAccessible.Role.Button
+            del again
+            _delete_now(app, card)
+            del card
+            gc.collect()
+        QTest.qWait(150)  # any press still pending would land on a dead card now
+    finally:
+        gc.unfreeze()
     gc.collect()
     alive = sum(1 for ref in cards if ref() is not None)
     assert not alive, f"{alive} of {len(cards)} destroyed cards are still referenced"
