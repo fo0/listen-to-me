@@ -4504,7 +4504,7 @@ def _implausible_take_inserts_nothing():
     cursor nor the assistant, but stays in the history (#293).
 
     OpenVINO turned four takes of 0.5 to 2.7 s into 1547 characters of
-    "contract-manager, " each — its own prompt in a loop — and pasted them all.
+    "resource-monitor, " each — its own prompt in a loop — and pasted them all.
     `App._process` is borrowed onto a stub the way
     `_filler_take_inserts_nothing` does it, so the wiring is under test, not
     only `implausible_reason`: one forced notification that names the
@@ -4661,8 +4661,8 @@ def _implausible_take_inserts_nothing():
         app._process(_Samples([0.0] * int(seconds * SAMPLE_RATE)), None, SOURCE_MIC)
         return app, pipe.prompts
 
-    prompt = "mergen, ci-radar, contract-manager,"
-    loop = ("contract-manager, " * 90)[:1547]
+    prompt = "deploy, ci-build, resource-monitor,"
+    loop = ("resource-monitor, " * 90)[:1547]
     refined: list[str] = []
 
     def _refine(text, acfg):
@@ -4739,11 +4739,11 @@ def _implausible_take_inserts_nothing():
             refined.clear()
 
             # --- a refused transcript is stored with the user's rules -------
-            cfg["replacements"] = "contract-manager => Contract Manager"
+            cfg["replacements"] = "resource-monitor => Resource Monitor"
             replaced = _take(cfg, loop, 0.5)
             stored = replaced.history.stored
-            assert stored and stored[0].startswith("Contract Manager, Contract Manager"), stored
-            assert "contract-manager" not in stored[0], stored[0][:60]
+            assert stored and stored[0].startswith("Resource Monitor, Resource Monitor"), stored
+            assert "resource-monitor" not in stored[0], stored[0][:60]
             cfg["replacements"] = ""
 
             # --- a take that already live-typed is not guarded --------------
@@ -13729,9 +13729,9 @@ def _whisper_prompt_window():
             assert "800 tokens" in cuts[0].getMessage(), cuts[0].getMessage()
 
             # A prompt that fits goes through whole; an empty one as None.
-            cfg["initial_prompt"] = "  mergen, ci-radar, contract-manager, "
+            cfg["initial_prompt"] = "  deploy, ci-build, resource-monitor, "
             t.transcribe(audio)
-            assert model.calls[-1]["initial_prompt"] == "mergen, ci-radar, contract-manager,"
+            assert model.calls[-1]["initial_prompt"] == "deploy, ci-build, resource-monitor,"
             cfg["initial_prompt"] = ""
             t.transcribe(audio)
             assert model.calls[-1]["initial_prompt"] is None
@@ -13777,7 +13777,7 @@ _PLAIN_GERMAN_DICTATION = (
 
 def _hallucination_implausible_reason():
     """The transcript-level plausibility check (#293): OpenVINO turned 0.5 s
-    of audio into 1547 characters of "contract-manager, " — its own prompt in
+    of audio into 1547 characters of "resource-monitor, " — its own prompt in
     a loop — and pasted it. A loop, a verbatim echo of the prompt and more
     characters than anyone speaks in the audio are each named, loop first so
     the echo that is also too long is named for its cause.
@@ -13790,8 +13790,8 @@ def _hallucination_implausible_reason():
     dictation away."""
     from listen_to_me.hallucination import implausible_reason
 
-    prompt = "mergen, ci-radar, contract-manager,"
-    loop = ("contract-manager, " * 90)[:1547]
+    prompt = "deploy, ci-build, resource-monitor,"
+    loop = ("resource-monitor, " * 90)[:1547]
     assert len(loop) == 1547
     for words in (prompt, ""):
         reason = implausible_reason(loop, 0.5, words)
@@ -13799,15 +13799,15 @@ def _hallucination_implausible_reason():
     assert implausible_reason("x y z " * 40, 10.0) == "the same words repeat 40 times"
 
     assert implausible_reason(prompt, 1.4, prompt) == "it repeats the initial prompt"
-    assert implausible_reason("Mergen. CI-Radar, Contract-Manager", 1.4, prompt) == (
+    assert implausible_reason("Deploy. CI-Build, Resource-Monitor", 1.4, prompt) == (
         "it repeats the initial prompt"
     )
     # An echo is most of the prompt (4 of 5 words is) or a long run of it.
-    longer = "mergen, ci-radar, contract-manager, Kubernetes, Helm"
-    assert implausible_reason("ci-radar, contract-manager, Kubernetes, Helm", 1.4, longer) == (
+    longer = "deploy, ci-build, resource-monitor, Kubernetes, Helm"
+    assert implausible_reason("ci-build, resource-monitor, Kubernetes, Helm", 1.4, longer) == (
         "it repeats the initial prompt"
     )
-    assert implausible_reason("ci-radar, mergen", 1.4, longer) is None  # too few words to tell
+    assert implausible_reason("ci-build, deploy", 1.4, longer) is None  # too few words to tell
     # A few of its terms in its order are what a term list exists for: 3 of 4
     # words, or 3 of 600, is a dictation and must pass.
     said = "Kubernetes, Docker, Helm."
@@ -13852,11 +13852,11 @@ def _hallucination_prompt_tail():
         prompt_tail,
     )
 
-    assert prompt_tail("  mergen, ci-radar \n") == "mergen, ci-radar"
+    assert prompt_tail("  deploy, ci-build \n") == "deploy, ci-build"
     assert prompt_tail("") == "" and prompt_tail(None) == ""
     terms = [f"term{i:03d}" for i in range(400)]
     prompt = ", ".join(terms) + ","
-    assert prompt_exceeds_window(prompt) and not prompt_exceeds_window("mergen, ci-radar")
+    assert prompt_exceeds_window(prompt) and not prompt_exceeds_window("deploy, ci-build")
     assert estimate_prompt_tokens("") == 0 and estimate_prompt_tokens(" abcd ") == 2
     assert estimate_prompt_tokens("a" * 578) == 232  # the measured 223 errs high
     assert not prompt_exceeds_window("a" * 557) and prompt_exceeds_window("a" * 558)
@@ -13899,8 +13899,8 @@ def _hallucination_prompt_tail():
     assert prompt_tail(prompt, budget=9, encode=encode, decode=decode) == (
         "term396, term397, term398, term399,"
     )
-    assert prompt_tail("mergen, ci-radar", budget=9, encode=encode, decode=decode) == (
-        "mergen, ci-radar"  # fits by the tokenizer's own count
+    assert prompt_tail("deploy, ci-build", budget=9, encode=encode, decode=decode) == (
+        "deploy, ci-build"  # fits by the tokenizer's own count
     )
 
     def broken(_text):
@@ -14948,7 +14948,7 @@ def _openvino_backend_logic():
 
 def _openvino_decode_guards():
     """The OpenVINO decode carries the #293 guards. GenAI echoed the prompt
-    "mergen, ci-radar, contract-manager," into exactly 1547 characters on four
+    "deploy, ci-build, resource-monitor," into exactly 1547 characters on four
     takes of 0.5–2.7 s, all pasted. So the output budget scales with the audio
     (16 tokens a second, at least 32, set only below GenAI's own per-window
     bound: max_length minus what goes in front of the output), a take under
@@ -15078,7 +15078,7 @@ def _openvino_decode_guards():
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Config(path=Path(tmp) / "config.json")
             cfg["language"] = "de"
-            prompt = "mergen, ci-radar, contract-manager,"
+            prompt = "deploy, ci-build, resource-monitor,"
             cfg["initial_prompt"] = prompt
 
             def loaded(tokenizer):

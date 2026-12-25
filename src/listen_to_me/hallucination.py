@@ -6,8 +6,8 @@ the quality gates was re-decoded at ever higher sampling temperatures (0.0 …
 1.0 by default), where Whisper emits random multilingual tokens, the best
 failed attempt was accepted anyway, and `condition_on_previous_text` carried
 it into the next window. And OpenVINO GenAI turned takes of 0.5 to 2.7 s into
-exactly 1547 characters of "contract-manager, " — its prompt
-"mergen, ci-radar, contract-manager," echoed until the token limit.
+exactly 1547 characters of one repeated term, taken from a short prompt such
+as "deploy, ci-build, resource-monitor," and echoed until the token limit.
 
 The decoder settings make both rarer; this module judges what still comes
 out, deliberately narrowly, since every false positive deletes words somebody
@@ -203,7 +203,7 @@ def _compression_ratio(text) -> float:
 
 def _words(text) -> list[str]:
     """Lowercased whitespace tokens without their outer punctuation, so
-    "contract-manager," and "Contract-Manager." are one word (inner hyphens
+    "resource-monitor," and "Resource-Monitor." are one word (inner hyphens
     stay). Symbols are kept: a "♪ ♪ ♪ …" loop still counts as words."""
     words = []
     for token in str(text or "").lower().split():
