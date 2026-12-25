@@ -1,6 +1,6 @@
 # Deletes merged branches on request. Dispatched by the repo-housekeeping
-# routine (fo0/coding-mds), which cannot delete branches itself: the cloud
-# session's GitHub proxy rejects every branch delete. Identical in every repo.
+# routine, which cannot delete branches itself: the cloud session's GitHub
+# proxy rejects every branch delete. Identical in every repo.
 name: Branch cleanup
 
 on:
