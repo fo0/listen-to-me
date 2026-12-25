@@ -53,7 +53,7 @@ from pathlib import Path
 
 from . import failed_takes_wav as wav
 from .audio import SAMPLE_RATE
-from .choices import SOURCE_MIC, known_source
+from .choices import SOURCE_MIC, TAKE_SOURCES, known_source
 from .config import atomic_write_json, sweep_stale_tmp
 from .failed_takes_fields import _clock, _error_text, _own_dir, _seconds, valid_id
 from .failed_takes_text import (
@@ -154,7 +154,7 @@ class FailedTakes:
             entry = {
                 "id": take_id,
                 "time": _clock(timestamp, now, now),
-                "source": known_source(source) or SOURCE_MIC,
+                "source": known_source(source, TAKE_SOURCES) or SOURCE_MIC,
                 "seconds": round(len(pcm) / 2 / SAMPLE_RATE, 2),
                 "error": _error_text(error),
                 "status": known_status(status),
@@ -464,7 +464,7 @@ class FailedTakes:
         return {
             "id": take_id,  # the file name's, never the json's own "id"
             "time": _clock(data.get("time"), mtime, now),
-            "source": known_source(data.get("source")) or SOURCE_MIC,
+            "source": known_source(data.get("source"), TAKE_SOURCES) or SOURCE_MIC,
             "seconds": _seconds(data.get("seconds")),
             "error": _error_text(data.get("error")),
             "status": known_status(data.get("status")),

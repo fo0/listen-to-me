@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 from . import APP_NAME, REPO_URL, __version__
 from . import (
     assistant,
+    audio_file,
     autostart,
     device_picks,
     device_scan,
@@ -47,6 +48,7 @@ from .engine_fallback import EngineFallback
 from .esc_cancel import EscCancel
 from .choices import (
     LANGUAGES,
+    SOURCE_FILE,
     SOURCE_MIC,
     SOURCE_SYSTEM,
     SYSTEM_DEFAULT_DEVICE,
@@ -1998,6 +2000,8 @@ class App:
             refresh_history_page(self)
         elif kind == "retry_take":
             self._retry_take(payload)
+        elif kind == "transcribe_file":
+            self._transcribe_file(payload)
         elif kind == PLAYBACK_DONE:
             player = getattr(self, "player", None)  # stubs borrow _handle too
             if player is not None:
@@ -2494,6 +2498,31 @@ class App:
             daemon=True,
         ).start()
 
+    def _transcribe_file(self, path) -> None:
+        """Settings → History → "Transcribe a file…" (`audio_file`). Main thread
+        (an event handler), and only from idle, for the reasons `_retry_take`
+        gives. Only with the history on, where the transcript goes."""
+        if self.state != STATE_IDLE or not self.cfg["history_enabled"]:
+            busy = self.state != STATE_IDLE
+            self.notify(audio_file.BUSY if busy else audio_file.HISTORY_OFF, force=True)
+            return
+        self._withhold = take = audio_file.FileTake(path)
+        self._set_state(STATE_PROCESSING)
+        threading.Thread(
+            target=self._process_file, args=(take,), name="file", daemon=True
+        ).start()
+
+    def _process_file(self, take: audio_file.FileTake) -> None:
+        """Worker thread: decode the file and `_process` it like a finished take."""
+        try:
+            audio = audio_file.load(take.path)
+        except Exception as exc:
+            log.warning("could not read %s", take.path, exc_info=True)
+            self.notify(audio_file.load_error_message(take.path, exc), force=True)
+            self.post("done")
+            return
+        self._process(audio, None, SOURCE_FILE, take)
+
     def _process(
         self,
         audio,
@@ -2702,7 +2731,9 @@ class App:
                     )
                     self._beep("fail")
                     return
-            acfg = assistant.profile(self.cfg["assistant"], source)
+            # A file is a recording somebody made, like a meeting, and no dictation.
+            profile = SOURCE_SYSTEM if source == SOURCE_FILE else source
+            acfg = assistant.profile(self.cfg["assistant"], profile)
             # The transcript as recognized, while the assistant's rewrite is
             # the one inserted and stored — see `assistant_original`.
             original = None
@@ -2775,6 +2806,10 @@ class App:
                     held = withhold.is_set()
                     if not held and self._withhold is withhold:
                         self._withhold = None
+            if isinstance(withhold, audio_file.FileTake):
+                note = "" if kept else unwritten_note(self, take)
+                self.notify(audio_file.done_message(withhold, note), force=True)
+                return
             if held:
                 # Live typing's remainder is held back too — what was typed
                 # during the recording is final, append-only cannot take it back.
@@ -2875,6 +2910,9 @@ class App:
         """
         from .diagnostics import no_speech_message
 
+        if source == SOURCE_FILE:  # no device to check
+            self.notify("No speech was recognized in the file.", force=True)
+            return
         if verdict is None:
             verdict = _clip_verdict(audio)
         message = no_speech_message(verdict, source=source)

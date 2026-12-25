@@ -256,6 +256,9 @@ def microphone_in_use(cfg) -> str | None:
 # assistant profiles all pass these around.
 SOURCE_MIC = "mic"
 SOURCE_SYSTEM = "system"
+# Where a take can come from without being recorded: a file the user picked
+# (audio_file). It has no device and no hotkey, so nothing routes by it.
+SOURCE_FILE = "file"
 
 # How a message names each source. Load-bearing wording: a system-audio take
 # reporting "the microphone stream ended unexpectedly" sends the user to a
@@ -267,13 +270,17 @@ SOURCE_SYSTEM = "system"
 # hero. Four of them used to spell "system audio" as their own literal, and the
 # fifth had to import app.py — the heaviest module in the package — from inside
 # a method just to read a string.
-_SOURCE_LABELS = {SOURCE_MIC: "microphone", SOURCE_SYSTEM: "system audio"}
+_SOURCE_LABELS = {
+    SOURCE_MIC: "microphone", SOURCE_SYSTEM: "system audio", SOURCE_FILE: "audio file",
+}
 
 # Every source a take can record from — the registry the routing goes through
 # (see `known_source`). Derived from the labels rather than typed a second
 # time: a registered source with no label of its own would be named after the
 # microphone, which is the silent wrong answer the registry exists to stop.
-SOURCES = tuple(_SOURCE_LABELS)
+SOURCES = tuple(source for source in _SOURCE_LABELS if source != SOURCE_FILE)
+# …and every source a kept recording can name (`failed_takes`).
+TAKE_SOURCES = tuple(_SOURCE_LABELS)
 
 # The unregistered source values the log has already named, so one of them is
 # reported once instead of on every notification about the take. Keyed by
@@ -281,8 +288,9 @@ SOURCES = tuple(_SOURCE_LABELS)
 _UNKNOWN_SOURCES_LOGGED: set[str] = set()
 
 
-def known_source(source) -> str | None:
+def known_source(source, among: tuple[str, ...] = SOURCES) -> str | None:
     """`source` when it is one of the registered recording sources, else None.
+    `among` is `TAKE_SOURCES` where a take is only named, not routed.
 
     Membership is what routes a take: `app.event_source` picks the source an
     event belongs to, `app.hotkey_mode` reads that source's own config section,
@@ -304,7 +312,7 @@ def known_source(source) -> str | None:
     Compared by == over the registry rather than by dict lookup, so an
     unhashable payload cannot raise inside a notification path.
     """
-    for known in SOURCES:
+    for known in among:
         if source == known:
             return known
     if source is not None:
@@ -323,7 +331,7 @@ def source_label(source) -> str:
     to be described somehow rather than named after a payload nobody sent. What
     is *not* registered is logged there — see `known_source`.
     """
-    return _SOURCE_LABELS[known_source(source) or SOURCE_MIC]
+    return _SOURCE_LABELS[known_source(source, TAKE_SOURCES) or SOURCE_MIC]
 
 
 # ------------------------------------------------------- value -> label

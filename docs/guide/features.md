@@ -237,7 +237,14 @@ Everything Listen To Me does, in detail. The short version is in the
   button goes to the clipboard instead, which the notification says. A retry
   keeps the recording until it expires, history on or off; the row's
   **Delete…** and **Clear history** delete it; one that fails again keeps the
-  row with the new error. Nothing is kept while the history is off, and the audio stays on this computer — out of roaming profiles and backups (the folder for each platform is named in [settings.md](settings.md)). Searchable (`Ctrl+F` puts the caret straight into the
+  row with the new error. Nothing is kept while the history is off, and the audio stays on this computer — out of roaming profiles and backups (the folder for each platform is named in [settings.md](settings.md)).
+  **Transcribe a file…** below the list takes a recording made elsewhere: pick
+  an audio or video file of up to an hour (a voice memo, a recorded call), and
+  its transcript appears in the history, never at the cursor. It is treated
+  like a system-audio recording, with the same assistant profile, and its audio
+  is kept as long as any other. The history has to be on, and no recording or
+  transcription running.
+  The list is searchable (`Ctrl+F` puts the caret straight into the
   search field, `Esc` clears it again without closing the window) by word
   **or by date** — a term made of digits, `-` and `:`
   such as `2026-09-05` or `14:` also matches the date and time of each row, and

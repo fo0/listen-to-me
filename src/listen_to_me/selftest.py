@@ -29833,6 +29833,212 @@ def _esc_cancels_a_dictation():
         assert window._collect()["esc_cancels"] is True
 
 
+def _a_file_is_transcribed_like_a_take():
+    """Settings → History → "Transcribe a file…": the file goes through
+    `App._process` as a take with a source of its own — kept, stored in the
+    history, named in the notification — and nothing of it reaches the cursor."""
+    import threading
+    import types
+
+    from PySide6.QtWidgets import QFileDialog
+
+    from listen_to_me import app as app_module
+    from listen_to_me import assistant, audio_file, settings_ui
+    from listen_to_me.app import App
+    from listen_to_me.choices import SOURCE_FILE, SOURCES, source_label
+    from listen_to_me.failed_takes import FailedTakes
+    from listen_to_me.failed_takes_text import STATUS_EMPTY, STATUS_OK, describe
+    from listen_to_me.history import TranscriptHistory
+
+    assert SOURCE_FILE not in SOURCES and source_label(SOURCE_FILE) == "audio file"
+
+    class _App:
+        """What a file's way through App touches; an insertion has no stub."""
+
+        _handle, _transcribe_file = App._handle, App._transcribe_file
+        _process_file, _process = App._process_file, App._process
+        _notify_no_speech = App._notify_no_speech
+
+        def __init__(self, tmp, heard):
+            self.cfg = _StubApp(tmp).cfg
+            self.state, self._withhold, self._withhold_lock = "idle", None, threading.Lock()
+            self.failed_takes = FailedTakes(tmp / "takes")
+            self.history = TranscriptHistory(tmp / "history.json")
+            self.transcriber = types.SimpleNamespace(
+                ensure_loaded=lambda **_kwargs: None, transcribe=lambda *_args, **_kwargs: heard,
+            )
+            self.said, self.states, self.posted = [], [], []
+            self.progress = None
+
+        def notify(self, message, force=False):
+            self.said.append(message)
+
+        def post(self, kind, payload=None):
+            self.posted.append(kind)
+
+        def _set_state(self, state):
+            self.state = state
+            self.states.append(state)
+
+        def _beep(self, cue):
+            pass
+
+    class _Now:
+        """A thread that has run when start() returns."""
+
+        def __init__(self, target, args=(), **_kwargs):
+            self.start = lambda: target(*args)
+
+    real = (
+        app_module.threading, audio_file.load, app_module._clip_verdict, assistant.profile,
+        QFileDialog.getOpenFileName,
+    )
+    profiles = []
+    with tempfile.TemporaryDirectory() as root:
+        try:
+            app_module.threading = types.SimpleNamespace(Thread=_Now, Event=threading.Event)
+            audio_file.load = lambda path: [0.25] * 16000
+            app_module._clip_verdict = lambda audio: "ok"
+            assistant.profile = lambda cfg, source: profiles.append(source) or {"enabled": False}
+            for number, (heard, status) in enumerate(
+                (("Minutes of the call.", STATUS_OK), ("", STATUS_EMPTY))
+            ):
+                app = _App(Path(root) / str(number), heard)
+                app._handle("transcribe_file", "/recordings/call.mp3")
+                assert app.states == ["processing"] and app.posted[-1] == "done", app.posted
+                (take,) = app.failed_takes.entries()
+                assert (take["source"], take["status"]) == (SOURCE_FILE, status), take
+                assert describe(take).startswith("Audio file · 0:01"), describe(take)
+                stored = [e["text"] for e in app.history.entries() if e["time"] == take["time"]]
+                assert stored == ([heard] if heard else []), stored
+                (said,) = app.said
+                if heard:
+                    assert "“call.mp3”" in said and "Settings → History" in said, said
+                else:
+                    assert "file" in said and "microphone" not in said, said
+            assert profiles == ["system"], "a recorded call got the dictation prompt"
+
+            # A file nothing can be made of ends the take and says why.
+            def unreadable(path):
+                raise audio_file.Unusable("it has no audio track")
+
+            audio_file.load = unreadable
+            app = _App(Path(root) / "bad", "")
+            app._handle("transcribe_file", "/recordings/slides.mp4")
+            assert app.posted == ["done"] and not app.failed_takes.entries(), app.posted
+            assert app.said == ["“slides.mp4” was not transcribed — it has no audio track."]
+            # Refused while a take runs, and with nowhere to put the text.
+            app = _App(Path(root) / "busy", "")
+            app.state = "recording"
+            app._handle("transcribe_file", "/recordings/call.mp3")
+            app.state, app.cfg["history_enabled"] = "idle", False
+            app._handle("transcribe_file", "/recordings/call.mp3")
+            assert app.said == [audio_file.BUSY, audio_file.HISTORY_OFF] and not app.states
+        finally:
+            (
+                app_module.threading, audio_file.load, app_module._clip_verdict,
+                assistant.profile, QFileDialog.getOpenFileName,
+            ) = real
+
+        _ensure_qapp()
+        stub = _StubApp(Path(root))
+        stub.state, posted = "idle", []
+        stub.post = lambda kind, payload=None: posted.append((kind, payload))
+        window = settings_ui.SettingsWindow(stub)
+        window.show()
+        window._show_page("History")
+        button = window.history_file_button
+        starts = []
+
+        def pick(_parent, _title, start, _filter):
+            starts.append(start)
+            return answer, ""
+
+        try:
+            QFileDialog.getOpenFileName = pick
+            answer = ""
+            button.click()
+            assert button.isEnabled() and not posted, "a cancelled dialog picked a file"
+            answer = str(Path(root) / "memo.m4a")
+            button.click()
+            button.click()
+            assert posted == [("transcribe_file", answer)] * 2, posted
+            assert starts[2] == str(Path(root)), "the next file is looked for elsewhere"
+        finally:
+            QFileDialog.getOpenFileName = real[4]
+            settings_ui._last_audio_dir = None
+        button.setFocus()
+        stub.state = "processing"
+        window.set_app_state("processing")
+        assert not button.isEnabled() and "finished" in button.toolTip(), button.toolTip()
+        assert window.focusWidget() is window.history_filter_edit, window.focusWidget()
+        stub.state = "idle"
+        window.set_app_state("idle")
+        assert button.isEnabled()
+        window.cfg["history_enabled"] = False
+        window._refresh_history()
+        assert not button.isEnabled() and "history is off" in button.toolTip()
+
+
+def _audio_files_are_decoded():
+    """`audio_file.load` hands over what a recorder would, whatever the file
+    holds, and names what it cannot use. Needs PyAV, so full self-test only."""
+    try:
+        import av
+        import numpy as np
+    except ImportError:
+        return "SKIPPED: PyAV is not installed"
+    from listen_to_me import audio_file
+
+    def write(path, codec, rate, seconds, layout="stereo"):
+        tone = (np.sin(np.arange(int(rate * seconds)) * 2 * np.pi * 440 / rate) * 16000)
+        channels = 2 if layout == "stereo" else 1
+        with av.open(str(path), "w") as container:
+            stream = container.add_stream(codec, rate=rate, layout=layout)
+            data = np.repeat(tone.astype(np.int16), channels).reshape(1, -1)
+            for start in range(0, data.shape[1], 1024 * channels):
+                part = np.ascontiguousarray(data[:, start : start + 1024 * channels])
+                frame = av.AudioFrame.from_ndarray(part, format="s16", layout=layout)
+                frame.sample_rate = rate
+                container.mux(stream.encode(frame))
+            container.mux(stream.encode(None))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, codec, rate in (
+            ("a.wav", "pcm_s16le", 44100), ("a.flac", "flac", 48000), ("a.m4a", "aac", 44100),
+        ):
+            path = Path(tmp) / name
+            write(path, codec, rate, 2.0)
+            samples = audio_file.load(path)
+            assert samples.dtype == np.float32 and samples.ndim == 1, (name, samples.shape)
+            assert abs(len(samples) / 16000 - 2.0) < 0.1, (name, len(samples))
+            middle = samples[8000:24000]
+            assert 0.4 < float(np.abs(middle).max()) < 0.6, (name, np.abs(middle).max())
+            peak = int(np.abs(np.fft.rfft(middle)).argmax())
+            assert abs(peak - 440) <= 1, (name, "the pitch changed", peak)
+        real = audio_file.MAX_RECORDING_SECONDS
+        audio_file.MAX_RECORDING_SECONDS = 1
+        try:
+            audio_file.load(path)
+        except audio_file.Unusable as exc:
+            assert "longer than 1 s" in audio_file.load_error_message(path, exc), exc
+        else:
+            raise AssertionError("a file over the limit was read")
+        finally:
+            audio_file.MAX_RECORDING_SECONDS = real
+        text = Path(tmp) / "notes.mp3"
+        text.write_text("no audio at all " * 50, encoding="utf-8")
+        for bad, why in ((text, "could not be read"), (Path(tmp) / "gone.wav", "not be opened")):
+            try:
+                audio_file.load(bad)
+            except Exception as exc:
+                message = audio_file.load_error_message(bad, exc)
+                assert why in message and "Errno" not in message, message
+            else:
+                raise AssertionError(f"{bad.name} was read")
+    return None
+
+
 def _hero_and_icon_contrast():
     """Hero hint text and light-mode microphone icons meet WCAG contrast, and
     the system-audio badge alters the rendered icon (#471)."""
@@ -32246,6 +32452,7 @@ _LIGHT_CHECKS = [
     ("append space spaces consecutive takes", _append_space_spaces_consecutive_takes),
     ("drop final period reaches only the cursor", _drop_final_period_reaches_only_the_cursor),
     ("Esc cancels a dictation", _esc_cancels_a_dictation),
+    ("a file is transcribed like a take", _a_file_is_transcribed_like_a_take),
     ("history word becomes a replacement rule", _history_word_becomes_replacement_rule),
     ("clipboard copy is announced", _clipboard_copy_is_announced),
     ("failed insertion names where the text is", _failed_insertion_names_where_the_text_is),
@@ -32646,6 +32853,7 @@ _FULL_EXTRA = [
     ("recorder falls back to the native format", _recorder_falls_back_to_the_native_format),
     ("clip stats verdicts", _clip_stats_verdicts),
     ("silence trim keeps its pad", _hallucination_trim_silence),
+    ("audio files are decoded", _audio_files_are_decoded),
     ("insecure hub client builds", _insecure_hub_client_builds),
     ("PortAudio supports WASAPI loopback", _portaudio_supports_wasapi_loopback),
     ("Windows reports its recording devices", _windows_reports_its_recording_devices),
