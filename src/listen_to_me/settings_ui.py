@@ -6690,6 +6690,21 @@ class SettingsWindow(QDialog):
             return
         self._launch_browser(target, "changelog link")
 
+    def _ask_about_unsaved(self, text: str, question: str) -> int:
+        """Ask what becomes of the unsaved changes: Save, Discard or Cancel."""
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(text)
+        box.setInformativeText(question)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.Save)
+        return box.exec()
+
     def _install_selected_update(self) -> None:
         if self._update_busy:
             # Disabled meanwhile (_sync_install_button). Past that, confirming a
@@ -6742,18 +6757,10 @@ class SettingsWindow(QDialog):
         # Installing restarts the app via force_close(), so ask about unsaved
         # settings changes now rather than silently dropping them on restart.
         if self._is_dirty():
-            box = QMessageBox(self)
-            box.setWindowTitle(APP_NAME)
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setText("You have unsaved settings changes.")
-            box.setInformativeText("Save them before updating, or discard them?")
-            box.setStandardButtons(
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel
+            choice = self._ask_about_unsaved(
+                "You have unsaved settings changes.",
+                "Save them before updating, or discard them?",
             )
-            box.setDefaultButton(QMessageBox.StandardButton.Save)
-            choice = box.exec()
             if choice == QMessageBox.StandardButton.Save:
                 if not self._apply_values():
                     return
@@ -9256,18 +9263,10 @@ class SettingsWindow(QDialog):
         if not self._confirm_abort_update_download():
             return
         if not self._force_close and self._is_dirty():
-            box = QMessageBox(self)
-            box.setWindowTitle(APP_NAME)
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setText("You have unsaved changes.")
-            box.setInformativeText("Save them before closing, or discard them?")
-            box.setStandardButtons(
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel
+            choice = self._ask_about_unsaved(
+                "You have unsaved changes.",
+                "Save them before closing, or discard them?",
             )
-            box.setDefaultButton(QMessageBox.StandardButton.Save)
-            choice = box.exec()
             if choice == QMessageBox.StandardButton.Save:
                 self._save()  # on invalid input this warns and keeps the dialog open
                 return
