@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING
 
 from . import device_scan, portaudio
 from .resample import Resampler, downmix_to_mono
+from .timing import Laps
 
 if TYPE_CHECKING:
     import numpy as np
@@ -57,6 +58,28 @@ _LEVEL_REF_RMS = 0.12
 # Opened instead when a device refuses 16 kHz mono and reports no usable rate
 # of its own — every loopback input seen in the wild runs at the output's rate.
 _FALLBACK_SAMPLE_RATE = 48000
+
+# How long stop() waits for the audio driver before it goes on with what was
+# recorded. A device that works closes in about a tenth of a second and
+# delivers its last buffer meanwhile, so the end of a take is lost only where
+# nothing arrives any more.
+_CLOSE_PATIENCE_S = 1.0
+
+# The threads streams are closing on (`Recorder._close`), whichever recorder
+# they belong to: a microphone test has its own.
+_closing: list[threading.Thread] = []
+
+STILL_CLOSING = (
+    "the audio device is still busy closing the last recording. Try again in a "
+    "moment, or restart the app if this stays."
+)
+
+
+def still_closing() -> bool:
+    """Whether a stream that was not waited for is still closing. Opening one
+    meanwhile would wait for the same driver, on the main thread for a take."""
+    _closing[:] = [thread for thread in _closing if thread.is_alive()]
+    return bool(_closing)
 
 
 def band_levels(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> tuple[float, float, float]:
@@ -163,6 +186,9 @@ class Recorder:
         self._resampler: Resampler | None = None
         self._stream_format: tuple[int, int] | None = None
         self._thread_bound = False
+        # The take is over and no callback stores anything any more, not even
+        # one of a stream that is still closing. Guarded by the lock.
+        self._ended = False
 
     @property
     def active(self) -> bool:
@@ -243,9 +269,12 @@ class Recorder:
 
         if self._stream is not None:
             raise RuntimeError("recording already active")
+        if still_closing():
+            raise RuntimeError(STILL_CLOSING)
 
         self._chunks = []
         self._frames = 0
+        self._ended = False
         seconds = max(1, int(max_seconds))
         if seconds > MAX_RECORDING_SECONDS:
             log.warning(
@@ -296,6 +325,8 @@ class Recorder:
                 if frames == 0:
                     return  # nothing came out of this block: nothing to count
             with self._lock:
+                if self._ended:
+                    return  # stop() did not wait for this one
                 self._chunks.append(block)
                 self._frames += frames
                 if self._frames >= self._max_frames:
@@ -459,27 +490,18 @@ class Recorder:
 
     def stop(self) -> np.ndarray:
         """Stop recording and return the audio as a 1-D float32 numpy array.
-        Waits for the audio driver, see also `thread_bound`."""
+        Waits for the audio driver: `_CLOSE_PATIENCE_S` at most, or until it is
+        done when the stream is `thread_bound`."""
         import numpy as np
 
         began = time.monotonic()
         stream, self._stream = self._stream, None
         self._on_limit = None
         self._on_ended = None
-        if stream is not None:
-            try:
-                try:
-                    stream.stop()
-                finally:
-                    # A failed stop() must still close: the stream object and
-                    # its device session would otherwise leak for the process
-                    # lifetime.
-                    stream.close()
-            except Exception:
-                log.exception("error closing audio stream")
+        closed = stream is None or self._close(stream)
         waited = time.monotonic() - began
         resampler = self._resampler
-        if resampler is not None:
+        if resampler is not None and closed:
             # The stream is closed, so no callback can be in flight: the last
             # few milliseconds still inside the filter and the interpolator
             # can be appended here. Without this they are simply cut off the
@@ -494,17 +516,54 @@ class Recorder:
                     self._chunks.append(tail)
                     self._frames += len(tail)
         with self._lock:
+            self._ended = True
             chunks, self._chunks = self._chunks, []
         if not chunks:
             return np.zeros(0, dtype="float32")
         audio = np.concatenate(chunks).flatten()
         log.info(
-            "recording stopped: %.1fs%s, the device closed in %.0f ms",
+            "recording stopped: %.1fs%s, the device %s %.0f ms",
             len(audio) / SAMPLE_RATE,
             f" ({self._dropped} audio buffers dropped)" if self._dropped else "",
+            "closed in" if closed else "is still closing after",
             waited * 1000,
         )
         return audio
+
+    def _close(self, stream) -> bool:
+        """Close `stream`; False when it is not closed yet after
+        `_CLOSE_PATIENCE_S` and goes on closing in the background.
+
+        Windows can take seconds to let go of a microphone (6.9 s in #556),
+        with the whole take recorded and its transcript waiting. A
+        `thread_bound` stream cannot be left to another thread, so that one is
+        waited for."""
+
+        def close() -> None:
+            laps = Laps()
+            try:
+                try:
+                    stream.stop()
+                finally:
+                    # A failed stop() must still close: the stream object and
+                    # its device session would otherwise leak for the process
+                    # lifetime.
+                    laps.lap("stopping")
+                    stream.close()
+                    laps.lap("closing")
+            except Exception:
+                log.exception("error closing audio stream")
+            if laps.seconds > _CLOSE_PATIENCE_S:
+                log.warning("the audio device was slow to close: %s", laps)
+
+        if self._thread_bound:
+            close()
+            return True
+        closing = threading.Thread(target=close, name="close-stream", daemon=True)
+        closing.start()
+        _closing.append(closing)
+        closing.join(_CLOSE_PATIENCE_S)
+        return not closing.is_alive()
 
 
 @device_scan.in_use()

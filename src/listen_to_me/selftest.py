@@ -17860,6 +17860,97 @@ def _ending_a_take_does_not_wait_for_the_microphone():
             assert not recording_through("MME").thread_bound
 
 
+@contextlib.contextmanager
+def _slow_to_close(recorder):
+    """The running stream of `recorder` does not close before this is left,
+    and nobody waits long for it."""
+    import threading
+
+    from listen_to_me import audio
+
+    released, patience = threading.Event(), audio._CLOSE_PATIENCE_S
+    already = list(audio._closing)
+    close = recorder._stream.close
+    recorder._stream.close = lambda: (released.wait(10), close())
+    audio._CLOSE_PATIENCE_S = 0.5
+    try:
+        with _quiet("audio", "app"):
+            yield
+            released.set()
+            for thread in set(audio._closing) - set(already):
+                thread.join(10)
+    finally:
+        released.set()
+        audio._CLOSE_PATIENCE_S = patience
+
+
+def _a_slow_device_closes_in_the_background():
+    """Windows took 6.9 s to close a microphone, with the whole take recorded
+    and its text waiting (#556). It is not waited for any more — and the next
+    take does not open a device while it goes on, nor is the device list read
+    again. A stream only its own thread may close is still waited for."""
+    import threading
+
+    from listen_to_me import device_scan
+    from listen_to_me.audio import Recorder, still_closing
+
+    with tempfile.TemporaryDirectory() as tmp, _pluggable_devices("Mic") as fake:
+        app = _take_app(Path(tmp))
+        recorder = Recorder()  # of a microphone test, not the app's own
+        recorder.start(max_seconds=60)
+        with _slow_to_close(recorder):
+            stream, recorder._stream = recorder._stream, None
+            assert recorder._close(stream) is False and not stream.closed
+            try:
+                recorder.start(max_seconds=60)
+            except RuntimeError as exc:
+                assert "still busy" in str(exc), exc
+            else:
+                raise AssertionError("opened while the last one was closing")
+            opened, notes = app.take()
+            assert opened is None and "still busy" in notes[0], notes
+            assert len(fake.streams) == 1 and not recorder.active
+            assert device_scan.rescan() is None
+        assert stream.closed and not still_closing()
+        assert app.take()[0] == (None, "Mic")
+        recorder.start(max_seconds=60)
+        assert recorder.active and len(fake.streams) == 3
+        assert recorder._close(recorder._stream) is True
+
+        recorder = Recorder()
+        recorder.start(max_seconds=60)
+        recorder._thread_bound, closed_by = True, []
+        recorder._stream.close = lambda: closed_by.append(threading.get_ident())
+        assert recorder._close(recorder._stream) is True
+        assert closed_by == [threading.get_ident()], closed_by
+        fake.streams[-1].closed = True
+
+
+def _a_take_ends_before_its_device_closed():
+    """What `Recorder.stop` returns then: all that was recorded, and nothing
+    that still arrives gets into this take or the next (#556). Needs numpy, so
+    the full run only."""
+    import numpy as np
+
+    from listen_to_me.audio import Recorder
+
+    block = np.full((1600, 1), 0.5, dtype="float32")
+    with _pluggable_devices("Mic") as fake:
+        recorder = Recorder()
+        recorder.start(max_seconds=60)
+        deliver = fake.streams[-1].callback
+        deliver(block, len(block), None, None)
+        # The last buffer comes while the stream stops, and belongs to it.
+        fake.streams[-1].stop = lambda: deliver(block, len(block), None, None)
+        with _slow_to_close(recorder):
+            assert len(recorder.stop()) == 3200
+            deliver(block, len(block), None, None)
+            assert recorder.seconds == 0.2 and not recorder._chunks, recorder.seconds
+        recorder.start(max_seconds=60)
+        fake.streams[-1].callback(block, len(block), None, None)
+        assert len(recorder.stop()) == 1600
+
+
 def _overlay_preview_anchor_places_the_bubble():
     """Where the transcript bubble is drawn — the pure half of #196.
 
@@ -32852,6 +32943,7 @@ _LIGHT_CHECKS = [
     ("take end cue says whether text arrived", _take_end_cue_says_whether_text_arrived),
     ("ending a take does not wait for the microphone",
      _ending_a_take_does_not_wait_for_the_microphone),
+    ("a slow device closes in the background", _a_slow_device_closes_in_the_background),
     ("overlay preview anchor places the bubble", _overlay_preview_anchor_places_the_bubble),
     ("overlay preview follows the pointer", _overlay_preview_follows_the_pointer),
     ("overlay bubble caps a long transcript", _overlay_bubble_caps_a_long_transcript),
@@ -33130,6 +33222,7 @@ _FULL_EXTRA = [
     ("audio band levels", _band_levels),
     ("resampler converts without aliasing", _resampler_converts_without_aliasing),
     ("recorder falls back to the native format", _recorder_falls_back_to_the_native_format),
+    ("a take ends before its device closed", _a_take_ends_before_its_device_closed),
     ("clip stats verdicts", _clip_stats_verdicts),
     ("silence trim keeps its pad", _hallucination_trim_silence),
     ("audio files are decoded", _audio_files_are_decoded),

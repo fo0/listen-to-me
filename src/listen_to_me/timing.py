@@ -32,6 +32,11 @@ class Laps:
         and the user took it, not the app."""
         self._mark = time.monotonic()
 
+    @property
+    def seconds(self) -> float:
+        """All steps together."""
+        return sum(self._steps.values())
+
     def __str__(self) -> str:
         steps = ", ".join(f"{step} {took * 1000:.0f} ms" for step, took in self._steps.items())
-        return f"{sum(self._steps.values()) * 1000:.0f} ms ({steps})"
+        return f"{self.seconds * 1000:.0f} ms ({steps})"
