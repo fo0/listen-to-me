@@ -58,6 +58,7 @@ from .choices import (
     SOURCE_FILE,
     SOURCE_MIC,
     SOURCE_SYSTEM,
+    STOP_CUE_TEXT,
     SYSTEM_DEFAULT_DEVICE,
     input_device_choices,
     input_device_name_from_label,
@@ -65,6 +66,7 @@ from .choices import (
     language_label,
     resolve_input_device,
     source_label,
+    stop_cue_time,
 )
 from .config import (
     Config,
@@ -79,9 +81,9 @@ from .failed_takes import FailedTakes, start_purge
 from .failed_takes_flow import (
     MIN_TAKE_SECONDS,
     PURGE_INTERVAL_S,
+    QUIT_PATIENCE_S,
     KeptTake,
     TakeEngine,
-    add_to_history,
     emptied_by_rules,
     end_retry,
     finish_retry,
@@ -92,8 +94,11 @@ from .failed_takes_flow import (
     refresh_history_page,
     report_failure,
     retry_failed,
+    still_writing,
+    store_transcript,
     transcribe,
     unwritten_note,
+    writer,
 )
 from .failed_takes_text import (
     EMPTY_FILLER,
@@ -824,8 +829,8 @@ def quit_question(state: str, retrying: bool = False, kept: bool = False) -> str
     the history. "Quit" sits at the bottom of both menus, right under the
     entries used during a take, so one slip used to cost the dictation.
 
-    `kept`: the take's recording was written to disk before its
-    transcription started (failed_takes_flow.KeptTake, #506) — a
+    `kept`: the take's recording is on disk already
+    (failed_takes_flow.KeptTake, #506) — a
     quit costs the insertion, not the words: the next start lists the take
     in Settings → History as a failed row to retry. Still asked, since the
     text will not reach the cursor.
@@ -861,7 +866,7 @@ def _take_kept(app) -> bool:
     refused directory) or a take too short to keep has no recording, and a
     quit then costs the words. getattr: `_request_quit` is borrowed by stubs."""
     take = getattr(app, "running_take", None)
-    return getattr(take, "entry", None) is not None
+    return take is not None and take.on_disk()
 
 
 def _stop_playback(app) -> None:
@@ -1183,6 +1188,8 @@ class App:
         # on one recorded since, stores a newest transcript after all and ends
         # the refusal (#534, `failed_takes_flow.note_stored`).
         self.unstored_since = 0.0
+        self.newest_take: KeptTake | None = None  # the one that transcript is from
+        self._last_cue: str | None = None  # the cue played last, see `_end_take`
         self._live_typer = None  # per-take live-typing worker (livetype.py)
         # True while one of the app's own windows has the focus, on something
         # that takes no text: an insertion would go nowhere, or press the
@@ -2114,10 +2121,20 @@ class App:
     def _end_take(self, audio, live, source: str, withhold: threading.Event) -> None:
         """Worker thread: stop the recorder and `_process` what it recorded —
         `audio`, when `_finish_recording` has stopped it already. Stopping waits
-        for the audio driver, and on the main thread the app hung with it (#543)."""
+        for the audio driver, and on the main thread the app hung with it (#543).
+
+        The stop cue plays as soon as the recording is over, also when the
+        device is slow to close (#558) — but never into what the computer
+        plays while that is still being recorded. Or it plays when the text is
+        ready, if the user wants that; a take without one has the fail cue."""
+        with_text = stop_cue_time(self.cfg["beep_stop_at"]) == STOP_CUE_TEXT
+        early = not with_text and source != SOURCE_SYSTEM
+        stopped = (lambda: self._beep("stop")) if early else None
         try:
             if audio is None:
-                audio = self.recorder.stop()
+                audio = self.recorder.stop(stopped)
+            elif early:
+                stopped()
         except Exception as exc:
             log.exception("could not stop the recording")
             if live is not None:
@@ -2126,8 +2143,12 @@ class App:
             self.notify(f"The recording could not be read: {exc}", force=True)
             self.post("done")  # or the app would stay in "Transcribing…"
             return
-        self._beep("stop")
+        if not early and not with_text:
+            self._beep("stop")
+        self._last_cue = None
         self._process(audio, live, source, withhold)
+        if with_text and self._last_cue != "fail":
+            self._beep("stop")
 
     def _cancel_recording(self) -> None:
         if self.state != STATE_RECORDING:
@@ -2273,7 +2294,8 @@ class App:
         filter, implausibility check, the assistant profile of its source,
         replacement rules — but never to the cursor (`failed_takes_flow.finish_retry`).
 
-        A fresh take's audio is kept before anything else happens to it
+        A fresh take's audio goes to disk before anything else happens to it,
+        and nothing here waits for that drive for long
         (`failed_takes_flow.KeptTake`, #506), and every way out of here
         settles that recording: "ok", "empty" or "failed"."""
         # The whole take, kept before live typing slices the already committed
@@ -2288,10 +2310,6 @@ class App:
         take = KeptTake(self, captured, source) if retry is None else None
         if take is not None:
             self.running_take = take
-            if take.entry is not None:
-                # Its "Transcribing…" row: an open History page is otherwise
-                # not told before the transcription is over (#534).
-                self.post("take_kept")
         try:
             if retry is not None and audio is None:
                 audio = captured = self.failed_takes.load_audio(retry["id"])
@@ -2422,13 +2440,9 @@ class App:
                     if retry is not None:
                         implausible_retry(self, retry, reason, full_text)
                         return
-                    kept = False
-                    if self.cfg["history_enabled"]:
-                        try:
-                            add_to_history(self, full_text, take)
-                            kept = True
-                        except Exception:
-                            log.exception("could not add transcript to history")
+                    kept = self.cfg["history_enabled"] and store_transcript(
+                        self, full_text, take
+                    )
                     # A transcript exists, stored or not: the recording is no
                     # failed one (the History page lists it on its own when
                     # no transcript joins it).
@@ -2492,16 +2506,10 @@ class App:
                 return
             # Record before inserting so the transcript is kept even if the
             # insertion into the target window fails.
-            kept = False
-            if self.cfg["history_enabled"]:
-                try:
-                    # At the take's own time — the value its kept recording
-                    # carries, which is what joins the two on the History
-                    # page (without a recording the history stamps it).
-                    add_to_history(self, full_text, take)
-                    kept = True
-                except Exception:
-                    log.exception("could not add transcript to history")
+            # At the take's own time — the value its kept recording carries,
+            # which is what joins the two on the History page (without a
+            # recording the history stamps it).
+            kept = self.cfg["history_enabled"] and store_transcript(self, full_text, take)
             # Settled here, before anything is inserted: a failure from now
             # on (the target window, live typing) does not make this a failed
             # take — its transcript exists.
@@ -2602,7 +2610,10 @@ class App:
             else:
                 report_failure(self, exc, take, engine)
         finally:
-            self.post("done")
+            if take is not None:
+                take.finish()
+            else:
+                self.post("done")
 
     def _notify_no_speech(
         self, audio, source: str = SOURCE_MIC, verdict: str | None = None
@@ -2944,6 +2955,9 @@ class App:
         Reading the history is what belongs here; the clipboard itself is
         `_copy_transcript`, shared with the tray's recent-transcripts menu.
         """
+        if still_writing():  # `latest` may be an older one
+            self.notify("The last transcript is still being saved. Try again shortly.", force=True)
+            return
         try:
             text = self.history.latest()
         except Exception:
@@ -3199,6 +3213,7 @@ class App:
         screen otherwise hears the same stop cue for a take that worked and
         one that did not. Not after a take the user withheld or cancelled,
         nor a system-audio transcript sent to the clipboard on purpose."""
+        self._last_cue = cue  # `_end_take` asks how the take ended
         if not self.cfg["beep"]:
             return
         style, volume = beep_cue(self.cfg)
@@ -3945,6 +3960,8 @@ class App:
                 log.debug("error closing the setup wizard during shutdown", exc_info=True)
         _stop_hotkeys(self)
         self.engine_fallback.stop()
+        if not writer.idle(QUIT_PATIENCE_S):
+            log.warning("quitting while the last take is still being written")
         self.tray.stop()
         if self.overlay is not None:
             try:

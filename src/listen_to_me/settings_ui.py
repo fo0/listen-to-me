@@ -92,6 +92,7 @@ from .choices import (
     PARAKEET_QUANTIZATIONS,
     SOURCE_MIC,
     SOURCE_SYSTEM,
+    STOP_CUE_TIMES,
     SYSTEM_DEFAULT_DEVICE,
     backend_from_label,
     backend_label,
@@ -112,6 +113,7 @@ from .choices import (
     models_for_backend,
     openvino_alternative,
     openvino_supports_model,
+    stop_cue_time,
     testable_microphone,
 )
 from .collapsible import Collapsible, reveal
@@ -1666,6 +1668,7 @@ class SettingsWindow(QDialog):
         for chk in (self.chk_notifications, self.chk_beep):
             bv.addWidget(chk)
         bv.addWidget(self._build_beep_row())
+        bv.addWidget(self._build_stop_cue_row())
         if sys.platform != "win32":
             # sounds.play goes through winsound and returns early on every
             # other platform, so here the row would set a no-op. Grey it out
@@ -8287,6 +8290,28 @@ class SettingsWindow(QDialog):
         lay.addWidget(self.beep_volume_value)
         return row
 
+    def _build_stop_cue_row(self) -> QWidget:
+        """When the stop cue plays (`choices.STOP_CUE_TIMES`)."""
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        label = QLabel("Stop sound:")
+        self.beep_stop_combo = QComboBox()
+        for value, text in STOP_CUE_TIMES:
+            self.beep_stop_combo.addItem(text, value)
+        self.beep_stop_combo.setCurrentIndex(
+            self.beep_stop_combo.findData(stop_cue_time(self.cfg["beep_stop_at"]))
+        )
+        self.beep_stop_combo.setToolTip(
+            "Play the stop sound at once when a recording stops, or when it is transcribed."
+        )
+        label.setBuddy(self.beep_stop_combo)
+        lay.addWidget(label)
+        lay.addWidget(self.beep_stop_combo)
+        lay.addStretch(1)
+        return row
+
     def _sync_beep_controls(self) -> None:
         """The cue row follows its checkbox and, like it, greys out off
         Windows; the volume slider also greys out for the classic beep, which
@@ -8295,6 +8320,7 @@ class SettingsWindow(QDialog):
         classic = self.beep_sound_combo.currentData() == sounds.CLASSIC
         self.beep_sound_combo.setEnabled(on)
         self.beep_play_button.setEnabled(on)
+        self.beep_stop_combo.setEnabled(on)
         self.beep_volume_slider.setEnabled(on and not classic)
         self.beep_volume_value.setEnabled(on and not classic)
         self.beep_volume_slider.setToolTip(
@@ -8718,6 +8744,7 @@ class SettingsWindow(QDialog):
             "beep": self.chk_beep.isChecked(),
             "beep_sound": self.beep_sound_combo.currentData(),
             "beep_volume": int(self.beep_volume_slider.value()),
+            "beep_stop_at": self.beep_stop_combo.currentData(),
             "autostart": self.chk_autostart.isChecked(),
             "start_in_tray": self.chk_start_in_tray.isChecked(),
             "backend": self._selected_backend(),

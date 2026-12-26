@@ -1356,6 +1356,80 @@ def _unwritten_transcript_is_not_reported_as_stored():
         assert app.copied == ["Written again."], app.copied
 
 
+def _a_stalled_drive_does_not_hold_up_a_take():
+    """A write to a busy drive took 3 to 11 s, and the text waited for it
+    (#558). The writes come one after the other in the background: the text is
+    inserted meanwhile, and nothing is claimed about them that is not so."""
+    import threading
+
+    from listen_to_me import failed_takes_flow
+    from listen_to_me.app import LAST_TRANSCRIPT_UNWRITTEN_MESSAGE
+    from listen_to_me.failed_takes_text import KEPT_NOTE, UNWRITTEN_KEPT_NOTE
+
+    writer, patience = failed_takes_flow.writer, failed_takes_flow.WRITE_PATIENCE_S
+
+    @contextlib.contextmanager
+    def stalled():
+        released = threading.Event()
+        writer.submit(lambda: released.wait(30))
+        failed_takes_flow.WRITE_PATIENCE_S = 0.02
+        try:
+            yield
+        finally:
+            failed_takes_flow.WRITE_PATIENCE_S = patience
+            released.set()
+            assert writer.idle(10)
+
+    with tempfile.TemporaryDirectory() as tmp, _quiet("failed_takes_flow", "history"):
+        app, posts = _StoringApp(Path(tmp)), []
+        app.post = lambda kind, payload=None: posts.append(kind)
+        with stalled():
+            app.take("Said while the drive was busy.")
+            assert app.inserted == ["Said while the drive was busy."]
+            assert app.rows() == ([], []), app.rows()
+            # The main thread reads the stores once a take is over, and would
+            # hang on one that is being written.
+            assert "done" not in posts, posts
+            app._copy_last_transcript()
+            assert "still being saved" in app.messages.pop()[0] and not app.copied
+        assert app.rows() == (["Said while the drive was busy."], []), app.rows()
+        assert app.failed_takes.entries()[0]["status"] == "ok"
+        assert posts[-1] == "done" and posts.count("done") == 1, posts
+        app._copy_last_transcript()
+        assert app.copied == ["Said while the drive was busy."] and not app.messages
+
+        # The transcript cannot be written after all: said once it is known.
+        with _history_disk_full(), stalled():
+            app.take("Words the disk refused.")
+            assert not app.messages, app.messages
+        assert app.messages == [(f"The transcript {UNWRITTEN_KEPT_NOTE}", True)], app.messages
+        app._copy_last_transcript()
+        assert app.messages[-1] == (LAST_TRANSCRIPT_UNWRITTEN_MESSAGE, True)
+        assert len(app.copied) == 1
+
+        # Nor is a failed take's recording called lost, or kept, before that.
+        app.messages.clear()
+        app.cfg["transcription_auto_retry"] = False
+
+        def broken(audio, notify=None, progress=None):
+            raise RuntimeError("no model")
+
+        app.transcribe = broken
+        with stalled():
+            app.take("")
+            assert not app.messages, app.messages
+        assert app.messages == [(f"Transcription failed: no model. {KEPT_NOTE}", True)]
+        assert app.failed_takes.entries()[0]["status"] == "failed"
+
+    # A write that raises does not end the ones behind it.
+    order: list[int] = []
+    with _quiet("disk_writer"):
+        failed = writer.submit(lambda: 1 // 0)
+        writes = [writer.submit(lambda n=n: order.append(n) or n) for n in range(20)]
+        assert writer.idle(10) and failed.wait(0) and failed.result is None
+    assert order == list(range(20)) == [write.result for write in writes]
+
+
 def _transcribe_again_makes_the_last_transcript_copyable():
     """"Transcribe again" on the newest take, whose transcript the history
     did not take the first time, or on one recorded after it, ends "Copy last
@@ -3480,7 +3554,7 @@ def _withheld_transcript_is_not_inserted():
 
 
 def _failed_take_is_kept_and_retried():
-    """Every take keeps its audio, written before the transcription starts,
+    """Every take keeps its audio, written while the model runs,
     and Retry runs that audio through the pipeline again (#363, #506).
 
     `App._process`, `App._handle` and `App._retry_take` are borrowed onto a
@@ -3680,13 +3754,14 @@ def _failed_take_is_kept_and_retried():
         cfg["history_enabled"] = True
         app = _App(tmp, cfg)
 
-        # --- the recording is on disk before the model runs ----------------
+        # --- the recording goes to disk while the model runs ---------------
         # …and an open History page is told, or its "Transcribing…" row never
         # appears: nothing else tells it before the take is over (#534).
         during: list[dict] = []
         posted: list[tuple] = []
 
         def _mid_take():
+            assert flow_module.writer.idle(10)
             during.extend(app.failed_takes.entries())
             posted.extend(app.posts)
 
@@ -6960,15 +7035,15 @@ def _quit_asks_while_a_take_would_be_lost():
     assert retry.quits == 1 and not retry.asked
 
     # "Stays in History" only for a take whose recording is on disk — not
-    # merely because the history is on (a failed write keeps no entry).
+    # merely because the history is on (its write may have failed).
     import types
 
     on_disk = _App(STATE_PROCESSING, answer=False)
-    on_disk.running_take = types.SimpleNamespace(entry={"id": "0123abcd"})
+    on_disk.running_take = types.SimpleNamespace(on_disk=lambda: True)
     on_disk._request_quit()
     assert on_disk.asked == [quit_question(STATE_PROCESSING, kept=True)], on_disk.asked
     unwritten = _App(STATE_PROCESSING, answer=False)
-    unwritten.running_take = types.SimpleNamespace(entry=None)
+    unwritten.running_take = types.SimpleNamespace(on_disk=lambda: False)
     unwritten._request_quit()
     assert unwritten.asked == [quit_question(STATE_PROCESSING)], unwritten.asked
 
@@ -17724,10 +17799,12 @@ def _ending_take(tmp, seconds: float, *, so_far: float | None = None, bound=Fals
             self.log, self.seconds = log, seconds if so_far is None else so_far
             self.thread_bound = bound
 
-        def stop(self):
+        def stop(self, ended=None):
             if stop is not None:
                 stop()
             self.log.append("stopped")
+            if ended is not None:
+                ended()
             self.stopped_by = threading.get_ident()
             return [0.0] * int(seconds * SAMPLE_RATE)
 
@@ -17744,8 +17821,10 @@ def _ending_take(tmp, seconds: float, *, so_far: float | None = None, bound=Fals
             self.state = "recording"
             self.messages: list[str] = []
             self.ended = threading.Event()
+            self.fails = False
 
         def _beep(self, cue):
+            self._last_cue = cue
             self.log.append(cue)
 
         def _set_state(self, state):
@@ -17756,6 +17835,8 @@ def _ending_take(tmp, seconds: float, *, so_far: float | None = None, bound=Fals
 
         def _process(self, audio, *_args):
             self.log.append(f"processed {len(audio) / SAMPLE_RATE:g} s")
+            if self.fails:
+                self._beep("fail")
             self.post("done")
 
         def post(self, kind, payload=None):
@@ -17796,10 +17877,58 @@ def _take_end_cue_says_whether_text_arrived():
         assert stays == [("processing", False)], stays
 
 
+def _stop_cue_plays_when_it_is_set_to():
+    """When the recording stops — also on a device that is slow to close,
+    but not while a loopback device still records what the computer plays — or
+    when the text is ready, which a take without one never is (#558)."""
+    import threading
+
+    from listen_to_me.audio import Recorder, still_closing
+    from listen_to_me.choices import SOURCE_MIC, SOURCE_SYSTEM, STOP_CUE_TIMES, stop_cue_time
+    from listen_to_me.config import DEFAULTS
+
+    assert [value for value, _ in STOP_CUE_TIMES] == ["stop", "text"]
+    assert stop_cue_time(DEFAULTS["beep_stop_at"]) == "stop" == stop_cue_time("nope")
+
+    def cues(when, source=SOURCE_MIC, audio=None, fails=False):
+        app = _ending_take(tmp, 1.0)
+        app.cfg["beep_stop_at"], app.fails = when, fails
+        stop, asked = app.recorder.stop, []
+        app.recorder.stop = lambda ended=None: (asked.append(ended), stop(ended))[1]
+        app._end_take(audio, None, source, threading.Event())
+        assert audio is not None or (asked[0] is None) is (
+            when == "text" or source == SOURCE_SYSTEM
+        ), (when, source)
+        return [entry for entry in app.log if entry != "done"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for source in (SOURCE_MIC, SOURCE_SYSTEM):
+            assert cues("stop", source) == ["stopped", "stop", "processed 1 s"], source
+            assert cues("text", source) == ["stopped", "processed 1 s", "stop"], source
+        assert cues("stop", audio=[0.0] * 16000) == ["stop", "processed 1 s"]
+        assert cues("text", audio=[0.0] * 16000) == ["processed 1 s", "stop"]
+        assert cues("text", fails=True) == ["stopped", "processed 1 s", "fail"]
+
+    with _pluggable_devices("Mic"):
+        recorder, told = Recorder(), []
+        recorder.start(max_seconds=60)
+        with _slow_to_close(recorder):
+            stream, recorder._stream = recorder._stream, None
+            assert recorder._close(stream, lambda: told.append(still_closing())) is False
+        assert told == [True], "told only once the device had closed"
+        for bound in (True, False):
+            recorder.start(max_seconds=60)
+            stream, recorder._stream = recorder._stream, None
+            recorder._thread_bound = bound
+            assert recorder._close(stream, lambda s=stream: told.append(s.closed)) is True
+        assert told == [True] * 3, told
+
+
 def _ending_a_take_does_not_wait_for_the_microphone():
     """Stopping the recorder waits for the audio driver, and the app hung for
     as long as that took (#543). So the worker does it, before anything else:
-    the stop cue must not end up in the recording. A take that looks too short
+    the stop cue must not end up in the recording — a device that takes longer
+    than `audio._STOP_CUE_AFTER_S` may still record it (#558). A take that looks too short
     is stopped at once, and is kept when the rest of it turns out long enough.
     So is one no other thread may stop: on Windows everything but MME, its
     default. A recorder that fails ends the take as well — nobody else would."""
@@ -24881,6 +25010,7 @@ def _quit_ends_an_open_setup_wizard():
     The wizard after a factory reset must also not run inside the poll timer's
     slot: Qt does not fire that timer again before the slot returns, so the
     Quit would sit in the queue until the wizard was closed."""
+    import time
     import types
 
     from PySide6.QtCore import QTimer
@@ -24888,6 +25018,7 @@ def _quit_ends_an_open_setup_wizard():
 
     from listen_to_me import onboarding
     from listen_to_me.app import App
+    from listen_to_me.failed_takes_flow import writer
 
     qt = _ensure_qapp()
 
@@ -24946,6 +25077,8 @@ def _quit_ends_an_open_setup_wizard():
                     wizard.engine_page._probe_thread.join(5)
                     wizard.next()
                     wizard.chk_autostart.setChecked(True)
+                    # A take still being written: the quit waits for it (#558).
+                    writer.submit(lambda: (time.sleep(0.3), fake.calls.append("written")))
                     QTimer.singleShot(0, fake._quit)
                     if on_top is not None:
                         getattr(wizard, on_top)()  # blocks in its own event loop
@@ -24964,7 +25097,7 @@ def _quit_ends_an_open_setup_wizard():
                 fake._run_onboarding()
                 guard.stop()
                 assert not left, f"{on_top}: still open after the quit: {left}"
-                assert fake.calls == ["quit"], (on_top, fake.calls)
+                assert fake.calls == ["written", "quit"], (on_top, fake.calls)
                 assert not fake.hotkeys.running, f"{on_top}: the listener came back"
                 assert fake._wizard is None and not fake.cfg["autostart"]
                 saved = fake.cfg.path.read_text(encoding="utf-8")
@@ -27131,8 +27264,14 @@ def _gui_construction():
         combo.setCurrentIndex(combo.findData(sounds.CLASSIC))
         assert window._collect()["beep_sound"] == sounds.CLASSIC
         assert not slider.isEnabled() and "fixed volume" in slider.toolTip()
+        when = window.beep_stop_combo
+        assert when.isEnabled() is on_windows and window._collect()["beep_stop_at"] == "stop"
+        when.setCurrentIndex(1)
+        assert window._collect()["beep_stop_at"] == "text"
+        when.setCurrentIndex(0)
         window.chk_beep.setChecked(False)
         assert not combo.isEnabled() and not window.beep_play_button.isEnabled()
+        assert not when.isEnabled()
         played: list[tuple] = []
         real_play = sounds.play
         sounds.play = lambda *args: played.append(args)  # no audio in a self-test
@@ -32660,8 +32799,10 @@ _FRONT_CHECKS = {"tray menu gives the front back", "Windows names its front and 
 
 
 def _run_checks(checks, imports=()) -> int:
-    from listen_to_me import foreground
+    from listen_to_me import failed_takes_flow, foreground
 
+    # A busy test machine is no stalled drive: what a take writes is waited for.
+    failed_takes_flow.WRITE_PATIENCE_S = 10.0
     lines: list[str] = []
     ok = True
     shell_in_front = foreground._shell_in_front
@@ -32734,6 +32875,7 @@ _LIGHT_CHECKS = [
     ("the same words twice are two transcripts", _same_words_twice_are_two_transcripts),
     ("an unwritten transcript is not reported as stored",
      _unwritten_transcript_is_not_reported_as_stored),
+    ("a stalled drive does not hold up a take", _a_stalled_drive_does_not_hold_up_a_take),
     ("transcribing again makes the last transcript copyable",
      _transcribe_again_makes_the_last_transcript_copyable),
     ("failed takes are kept for a retry", _failed_takes_are_kept_for_a_retry),
@@ -32941,6 +33083,7 @@ _LIGHT_CHECKS = [
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
     ("overlay fades while idle", _overlay_fades_while_idle),
     ("take end cue says whether text arrived", _take_end_cue_says_whether_text_arrived),
+    ("stop cue plays when it is set to", _stop_cue_plays_when_it_is_set_to),
     ("ending a take does not wait for the microphone",
      _ending_a_take_does_not_wait_for_the_microphone),
     ("a slow device closes in the background", _a_slow_device_closes_in_the_background),

@@ -219,7 +219,7 @@ Everything Listen To Me does, in detail. The short version is in the
   locally so you can copy it again from **Settings → History** if a paste is
   lost. The **audio of each take** is kept as well, for the days set under
   **Keep recordings for** (1–7, one by default), then deleted automatically —
-  written before the transcription starts, so a crash, a failed model or a
+  written while the transcription runs, so a crash, a failed model or a
   quit mid-transcription costs the transcript, never the words. A transcript
   whose recording is still kept has **Play** (one recording at a time, on the
   default output device; the button reads **Stop** while it plays, and a new
