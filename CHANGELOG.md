@@ -703,6 +703,13 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **The text no longer waits for a microphone that is slow to close.** Windows
+  sometimes takes seconds to let go of the device after a recording, and the
+  finished transcript came that much later. After one second the app now goes
+  on with what it recorded and lets the device close in the background. A
+  recording started before that is through is refused with a message. System
+  audio recorded through WASAPI, and a microphone picked under WASAPI,
+  DirectSound or WDM-KS, are still waited for. (#556)
 - **"Don't insert this transcript" no longer promises the history while it is
   switched off.** The text is gone then, so the entry of both icon menus reads
   **Discard this transcript**, the Home page's button **Discard**, and both say

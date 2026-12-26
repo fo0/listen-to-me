@@ -192,7 +192,8 @@ place; anything else names the problem and how to fix it.
 - **Something got slow?** The log says how long it took and which step the time
   went to: `take started in …` counts from the hotkey press to the running
   recording, the `model loaded from cache …` line ends with the loading time,
-  and `settings saved in …` covers a click on Save or Apply.
+  `settings saved in …` covers a click on Save or Apply, and `the audio device
+was slow to close` says what Windows needed after a recording ended.
 
 The in-app Help page also covers the hotkey not firing, text not being inserted,
 where models are stored, and assistant/Ollama setup.

@@ -41,7 +41,13 @@ from . import (
     singleinstance,
     sounds,
 )
-from .audio import MAX_RECORDING_SECONDS, SAMPLE_RATE, Recorder
+from .audio import (
+    MAX_RECORDING_SECONDS,
+    SAMPLE_RATE,
+    STILL_CLOSING,
+    Recorder,
+    still_closing,
+)
 from .autoupdate import EVENT as AUTO_UPDATE_EVENT
 from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
 from .engine_fallback import EVENT as ENGINE_FALLBACK_EVENT
@@ -1815,6 +1821,11 @@ class App:
             if pressed is not None:
                 self._start_laps.lap("waiting for the app")
         laps = self._start_laps
+        if still_closing():
+            # Ahead of everything that asks the audio system something.
+            log.warning("take refused — the last recording's device is still closing")
+            self.notify(f"Could not start recording: {STILL_CLOSING}", force=True)
+            return
         system = source == SOURCE_SYSTEM
         pick = device_picks.stored(self.cfg, source)
         if system:
