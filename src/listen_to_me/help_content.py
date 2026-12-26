@@ -53,7 +53,8 @@ without a gap (up to one hour total).</li>
 <li><b>Long transcriptions:</b> while transcribing, choose
 <b>Don&rsquo;t insert this transcript</b> in the tray or floating icon menu to
 keep the finished text in <b>Settings → History</b> instead of pasting it into
-whatever window you switched to.</li>
+whatever window you switched to. With the history off the text is not kept, and
+the entry reads <b>Discard this transcript</b>.</li>
 <li><b>Pause hotkey:</b> temporarily suspend the global hotkey from the tray or
 floating icon menu while gaming or using remote desktop (resets on restart).</li>
 </ul>

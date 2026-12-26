@@ -192,7 +192,9 @@ Everything Listen To Me does, in detail. The short version is in the
   — the tray's and the floating icon's cancel entry while a take is being
   transcribed — lets the transcription finish but keeps its text away from
   the cursor: it goes to **Settings → History** instead of being pasted into
-  whatever you are typing in by then.
+  whatever you are typing in by then. With the history switched off there is
+  nowhere to keep it, and the entry reads **Discard this transcript** (on the
+  Home page **Discard** instead of **Don't insert**).
   The entry is missing while a file or a kept recording is transcribed: their
   text never goes to the cursor.
   **Record system audio** sits next to

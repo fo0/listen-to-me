@@ -19196,6 +19196,15 @@ def _overlay_menu_follows_the_state():
             assert overlay._act_cancel.isVisible()
             assert _shown(overlay._act_cancel) == "Don't insert this transcript"
             assert "History" in overlay._act_cancel.toolTip()
+            # With the history off a text held back is gone, and the entry says
+            # so before the click.
+            stub.cfg["history_enabled"] = False
+            overlay.set_state("processing")
+            assert _shown(overlay._act_cancel) == "Discard this transcript"
+            assert "history is off" in overlay._act_cancel.toolTip()
+            stub.cfg["history_enabled"] = True
+            overlay.set_state("processing")
+            assert _shown(overlay._act_cancel) == "Don't insert this transcript"
 
             stub.state = "idle"
             overlay.set_state("idle")
@@ -31528,6 +31537,13 @@ def _home_whats_new_and_persistent_update_state():
             assert not home.cancel_button.isHidden(), "cancel_button hidden during processing"
             assert home.cancel_button.text() == "Don't insert", home.cancel_button.text()
             assert "inserted into the window" in home.hint_label.text(), home.hint_label.text()
+            assert "History" in home.cancel_button.toolTip(), home.cancel_button.toolTip()
+            # With the history off the text held back is gone, not on a page.
+            stub.cfg["history_enabled"] = False
+            home.set_state("processing")
+            assert home.cancel_button.text() == "Discard", home.cancel_button.text()
+            assert "history is off" in home.cancel_button.toolTip(), home.cancel_button.toolTip()
+            stub.cfg["history_enabled"] = True
             # No insertion is announced, nor one to call off, for a file or a
             # kept recording transcribed again.
             for name, value in (("_withhold", FileTake("call.mp3")), ("retrying_take", "1")):

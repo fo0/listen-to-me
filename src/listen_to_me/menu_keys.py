@@ -17,7 +17,7 @@ import re
 MENU_KEYS = {
     "toggle": "S",  # the most used entry; Settings… makes way for it
     "system": "A",
-    "cancel": "N",  # "Cancel recording" / "Don't insert this transcript"
+    "cancel": "N",  # "Cancel recording" / "Don't insert …" / "Discard this transcript"
     "copy": "C",
     "original": "W",
     "recent": "R",

@@ -87,10 +87,18 @@ _WITHHOLD_TOOLTIP = (
     "The transcription keeps running, but its text will not be inserted at the "
     "cursor — it goes to Settings → History instead."
 )
+# With the history off there is no "instead": the text held back is gone, and
+# the entry has to say so before the click, not the notification after it.
+_DISCARD_LABEL = "Discard this transcript"
+_DISCARD_TOOLTIP = (
+    "The transcription keeps running, but its text will not be inserted at the "
+    "cursor — and the history is off, so it is not kept anywhere."
+)
 
 
-def cancel_entry(state: str) -> tuple[str, str] | None:
+def cancel_entry(state: str, history_enabled: bool = True) -> tuple[str, str] | None:
     """(label, tooltip) of the cancel entry in `state`, or None to hide it.
+    `history_enabled`: whether a transcript that is held back is still kept.
 
     Shared by the tray and the floating icon's menu, so the two can never
     offer the entry in different states or under different names.
@@ -98,7 +106,9 @@ def cancel_entry(state: str) -> tuple[str, str] | None:
     if state == "recording":
         return _CANCEL_LABEL, "Discard the running recording — nothing is inserted."
     if state == "processing":
-        return _WITHHOLD_LABEL, _WITHHOLD_TOOLTIP
+        if history_enabled:
+            return _WITHHOLD_LABEL, _WITHHOLD_TOOLTIP
+        return _DISCARD_LABEL, _DISCARD_TOOLTIP
     return None
 
 
@@ -114,7 +124,9 @@ def never_inserted(app) -> bool:
 
 def _apply_cancel_entry(action, state: str, app) -> None:
     """Show, name and describe a menu's cancel entry for `state`."""
-    entry = None if state == "processing" and never_inserted(app) else cancel_entry(state)
+    entry = None
+    if state != "processing" or not never_inserted(app):
+        entry = cancel_entry(state, bool(app.cfg["history_enabled"]))
     action.setVisible(entry is not None)
     if entry is not None:
         action.setText(menu_text("cancel", entry[0]))

@@ -700,6 +700,10 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **"Don't insert this transcript" no longer promises the history while it is
+  switched off.** The text is gone then, so the entry of both icon menus reads
+  **Discard this transcript**, the Home page's button **Discard**, and both say
+  that nothing is kept.
 - **No insertion is announced for a file or a kept recording.** While one is
   transcribed, the Home page said the text goes into the window in front, and
   it and both icon menus offered "Don't insert". It now says where the

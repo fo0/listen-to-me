@@ -1193,10 +1193,19 @@ class HomePage(QWidget):
             self.record_button.setText("Transcribing…")
             self.record_button.setToolTip(_START_TOOLTIP)
             self.record_button.setEnabled(False)
-            self.cancel_button.setText("Don't insert")
-            self.cancel_button.setToolTip(
-                "Keep this transcript out of the cursor and save it to History only"
-            )
+            # As in the two icon menus (tray.cancel_entry): with the history off
+            # the text held back is gone, so the button must not promise a page.
+            if self.cfg["history_enabled"]:
+                self.cancel_button.setText("Don't insert")
+                self.cancel_button.setToolTip(
+                    "Keep this transcript out of the cursor and save it to History only"
+                )
+            else:
+                self.cancel_button.setText("Discard")
+                self.cancel_button.setToolTip(
+                    "Do not insert this transcript. The history is off, so it is not kept "
+                    "anywhere."
+                )
             self.cancel_button.setVisible(not stays)
         else:
             self.state_label.setText("Ready to dictate")
