@@ -3618,6 +3618,7 @@ class SettingsWindow(QDialog):
         self._history_scroll.setWidget(self._history_inner)
         self._history_rendered = False
         self._history_day: tuple = ()  # the day the list was made for
+        self._history_query = ""  # and the search
         self._history_page = page
         page.installEventFilter(self)  # shown, hidden, activated
         # (Retry or Transcribe again button, Delete… button, take id, row
@@ -7059,6 +7060,10 @@ class SettingsWindow(QDialog):
         )
         from .history import HistoryUnavailable, filter_entries
 
+        query = self.history_filter_edit.text().strip()
+        # A row shows the passage the search found: another search, other rows.
+        keep = keep and query == self._history_query
+        self._history_query = query
         self._history_rendered = True
         self._history_day = time.localtime(time.time())[:3]
         self._history_filter_timer.stop()  # a pending re-render is this one
@@ -7094,7 +7099,6 @@ class SettingsWindow(QDialog):
                 if stored
                 else "Nothing to delete — no transcripts are stored."
             )
-        query = self.history_filter_edit.text().strip()
         if not stored and not unjoined:
             self._set_history_export([], query)
             self._set_history_count("")
@@ -7577,13 +7581,14 @@ class SettingsWindow(QDialog):
             self._retry_buttons.append((retranscribe_btn, delete_btn, take_id, name, True))
             self._label_retry_button(retranscribe_btn, delete_btn, take_id, name, True)
 
-        from .history import preview_text
+        from .history import match_preview
 
         # A recorded meeting is up to fifteen minutes of speech in one row, and
         # rendered in full it buries every dictation under it. Long transcripts
         # therefore start collapsed; Copy, Delete, Export and the search still
-        # see the whole text — only the label is shortened.
-        shown, truncated = preview_text(text)
+        # see the whole text — only the label is shortened, to its opening or to
+        # the passage a search found.
+        shown, truncated = match_preview(text, self._history_query)
         body = QLabel(shown)
         # Plain text, never Qt's AutoText guess — same reasoning as
         # HomePage._recent_row: a stored transcript whose first line looks like

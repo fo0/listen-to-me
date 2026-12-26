@@ -481,7 +481,8 @@ page, folded under <b>History settings</b>.</p>
 <li><b>Fast search (<code>Ctrl+F</code>):</b> search by words, exact
 <code>"quoted phrases"</code>, exclusions (<code>-meeting</code>), or date/time
 stamps (<code>2026-09-05</code>, <code>14:</code>, <code>yesterday</code>). Press <code>Esc</code> to
-clear and <code>F5</code> to refresh.</li>
+clear and <code>F5</code> to refresh. A long transcript shows the passage that
+was found.</li>
 <li><b>Copy &amp; export:</b> copy individual entries, <b>Copy all</b> matching
 rows to the clipboard, or <b>Export…</b> them to a plain text file. The tray and
 floating icon menus also include <b>Copy last transcript</b> and <b>Recent

@@ -275,7 +275,8 @@ Everything Listen To Me does, in detail. The short version is in the
   toggle under it, so one recorded fifteen-minute meeting no longer buries
   every dictation below it under screens of scrolling — the collapse is what
   the row _shows_ and nothing else: the search still matches words the row is
-  hiding, and Copy, Export and Copy all keep handing over the whole text.
+  hiding — the row then shows the passage around the match instead of the
+  opening — and Copy, Export and Copy all keep handing over the whole text.
   The newest one is a single click away: **Copy last transcript** in the
   tray menu and in the floating icon's right-click menu puts it straight back
   on the clipboard (when the newest transcript was not stored — the history is

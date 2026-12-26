@@ -456,6 +456,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Changed
 
+- **A history search shows what it found.** A long transcript found for a word
+  behind its shortened opening now shows the passage around that word instead
+  of the opening. **Show more** still expands it to the full text.
 - **The log file says where the time goes.** Every recording logs how long it
   took from the hotkey press until it ran, split into waiting for the app,
   checking the devices, opening the microphone and showing it. Loading a model
