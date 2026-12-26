@@ -1961,6 +1961,36 @@ def _history_preview_cuts_long_transcripts():
     # raise here — the row would take the whole page with it.
     assert preview_text(None) == ("", False)
 
+    # While a search narrows the list, a cut transcript shows the passage it was
+    # found for — unless the opening shows the word already, or there is no word
+    # to show: no search, an excluded term, a match on the date.
+    from listen_to_me.history import match_preview
+
+    opening = "The weather report. " * 30
+    meeting = f"{opening}Then the Straße budget was approved. {'And so on. ' * 60}"
+    for query in ("", "weather", "-budget", "2026-09-05"):
+        assert match_preview(meeting, query) == preview_text(meeting), query
+    for query in ("budget", "BUDGET", "weather budget", '"strasse  budget"', "approved"):
+        shown, truncated = match_preview(meeting, query)
+        assert truncated and "Straße budget was approved." in shown, (query, shown)
+        assert shown.startswith("…") and shown.endswith("…"), (query, shown)
+        assert len(shown) <= PREVIEW_CHARS + 2, (query, len(shown))
+        # Whole words only, and the match near the front.
+        assert shown[1:].split()[0] in ("The", "weather", "report.", "Then"), shown
+        assert shown.index("budget") < 100, shown
+    # "ß" folds to two characters: ahead of the match they must not move it.
+    folded = f"{'ß ' * 400}needle here"
+    assert match_preview(folded, "needle")[0].endswith("ß needle here")
+    # Many short lines in front of it, a phrase over a line break, the very end.
+    lines = "\n".join(["a"] * 40 + ["the last", "words"])
+    assert match_preview(lines, '"last words"') == ("…the last\nwords", True)
+    # A match far into one endless token is shown as well.
+    token = f"see {'x' * 500}needle{'y' * 500}"
+    assert "needle" in match_preview(token, "needle")[0]
+    # What fits is shown whole, and untrusted input does not raise.
+    assert match_preview(short, "sentence") == (short, False)
+    assert match_preview(None, "x") == ("", False)
+
 
 def _history_deletes_transcripts_by_age():
     """`history_days` deletes transcripts older than the limit, and only
@@ -19196,6 +19226,15 @@ def _overlay_menu_follows_the_state():
             assert overlay._act_cancel.isVisible()
             assert _shown(overlay._act_cancel) == "Don't insert this transcript"
             assert "History" in overlay._act_cancel.toolTip()
+            # With the history off a text held back is gone, and the entry says
+            # so before the click.
+            stub.cfg["history_enabled"] = False
+            overlay.set_state("processing")
+            assert _shown(overlay._act_cancel) == "Discard this transcript"
+            assert "history is off" in overlay._act_cancel.toolTip()
+            stub.cfg["history_enabled"] = True
+            overlay.set_state("processing")
+            assert _shown(overlay._act_cancel) == "Don't insert this transcript"
 
             stub.state = "idle"
             overlay.set_state("idle")
@@ -26661,6 +26700,31 @@ def _gui_construction():
         window.history_filter_edit.clear()
         window._refresh_history()
 
+        # …and a search for a word the opening does not hold shows the passage
+        # it stands in, expands to the full text and comes back to the passage.
+        minutes = f"{meeting} The budget was approved. {meeting}"
+        stub.history.add(minutes)
+        window._refresh_history()
+        assert "budget" not in _history_text(), "the opening was not cut"
+        window.history_filter_edit.setText("budget")
+        # A take that ends before the typing pause renders the list first, and
+        # keeps rows: not the ones made for another search.
+        window._refresh_history(keep=True)
+        assert "The budget was approved." in _history_text(), "the match is not shown"
+        assert minutes not in _history_text()
+        more = next(
+            button
+            for button in window._history_inner.findChildren(QPushButton)
+            if button.text() == _history_module._HISTORY_MORE_LABEL
+        )
+        more.click()
+        assert minutes in _history_text()
+        more.click()
+        assert minutes not in _history_text() and "budget" in _history_text()
+        stub.history.remove(minutes)
+        window.history_filter_edit.clear()
+        window._refresh_history()
+
         # A short transcript keeps its full text and offers no toggle at all —
         # "Show more" under a complete transcript promises text that is not
         # there.
@@ -31528,6 +31592,13 @@ def _home_whats_new_and_persistent_update_state():
             assert not home.cancel_button.isHidden(), "cancel_button hidden during processing"
             assert home.cancel_button.text() == "Don't insert", home.cancel_button.text()
             assert "inserted into the window" in home.hint_label.text(), home.hint_label.text()
+            assert "History" in home.cancel_button.toolTip(), home.cancel_button.toolTip()
+            # With the history off the text held back is gone, not on a page.
+            stub.cfg["history_enabled"] = False
+            home.set_state("processing")
+            assert home.cancel_button.text() == "Discard", home.cancel_button.text()
+            assert "history is off" in home.cancel_button.toolTip(), home.cancel_button.toolTip()
+            stub.cfg["history_enabled"] = True
             # No insertion is announced, nor one to call off, for a file or a
             # kept recording transcribed again.
             for name, value in (("_withhold", FileTake("call.mp3")), ("retrying_take", "1")):

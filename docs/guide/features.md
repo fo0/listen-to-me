@@ -192,7 +192,9 @@ Everything Listen To Me does, in detail. The short version is in the
   — the tray's and the floating icon's cancel entry while a take is being
   transcribed — lets the transcription finish but keeps its text away from
   the cursor: it goes to **Settings → History** instead of being pasted into
-  whatever you are typing in by then.
+  whatever you are typing in by then. With the history switched off there is
+  nowhere to keep it, and the entry reads **Discard this transcript** (on the
+  Home page **Discard** instead of **Don't insert**).
   The entry is missing while a file or a kept recording is transcribed: their
   text never goes to the cursor.
   **Record system audio** sits next to
@@ -273,7 +275,8 @@ Everything Listen To Me does, in detail. The short version is in the
   toggle under it, so one recorded fifteen-minute meeting no longer buries
   every dictation below it under screens of scrolling — the collapse is what
   the row _shows_ and nothing else: the search still matches words the row is
-  hiding, and Copy, Export and Copy all keep handing over the whole text.
+  hiding — the row then shows the passage around the match instead of the
+  opening — and Copy, Export and Copy all keep handing over the whole text.
   The newest one is a single click away: **Copy last transcript** in the
   tray menu and in the floating icon's right-click menu puts it straight back
   on the clipboard (when the newest transcript was not stored — the history is

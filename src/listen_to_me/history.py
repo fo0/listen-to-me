@@ -22,6 +22,7 @@ import math
 import re
 import threading
 import time
+from bisect import bisect_left
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -234,6 +235,56 @@ def preview_text(
     # "…" with no space, the spelling the tray labels and every other preview
     # in this app already use.
     return cut.rstrip() + "…", True
+
+
+# How much of the line in front of a match a search excerpt keeps: enough to
+# read the sentence the word stands in, little enough that the match is seen.
+_MATCH_LEAD_CHARS = 80
+
+
+def match_preview(text: str, query: str) -> tuple[str, bool]:
+    """What a collapsed History row shows while `query` narrows the list: the
+    opening like `preview_text`, unless a word searched for is further back —
+    then the passage around it, "…" in front.
+
+    The search reads the whole transcript, the collapsed row only its opening:
+    a fifteen-minute meeting found for one word showed none of it, and why it
+    was listed took a "Show more" and reading all of it.
+
+    With several terms the first one (in the order typed) the opening lacks
+    decides. A term that is excluded or that matched the row's date is not in
+    the text and moves nothing. The same ``(shown, truncated)``.
+    """
+    text = str(text or "")
+    shown, truncated = preview_text(text)
+    if not truncated:
+        return shown, truncated
+    folded = text.casefold()
+    for term, excluded in _query_terms(query):
+        if excluded:
+            continue
+        # A phrase matches across line breaks and double spaces, as it does in
+        # filter_entries.
+        pattern = re.compile(r"\s+".join(re.escape(word) for word in term.split()))
+        hit = pattern.search(folded)
+        if hit is None or pattern.search(shown.casefold()):
+            continue
+        # Folding can lengthen a text ("ß" → "ss"): the first index whose
+        # folded prefix reaches the hit is where it is in the real one.
+        at = bisect_left(
+            range(len(text)), hit.start(), key=lambda end: len(text[:end].casefold())
+        )
+        # On the match's own line, so that the line limit cannot cut it off.
+        start = text.rfind("\n", 0, at) + 1
+        if at - start > _MATCH_LEAD_CHARS:
+            start = at - _MATCH_LEAD_CHARS
+            start = text.find(" ", start, at) + 1 or start
+        passage, _cut = preview_text(text[start:])
+        if not pattern.search(passage.casefold()):
+            start = at  # inside one endless token, which the cut dropped whole
+            passage, _cut = preview_text(text[start:])
+        return ("…" if start else "") + passage.rstrip(), True
+    return shown, truncated
 
 
 def entry_timestamp(entry: dict) -> str:

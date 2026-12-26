@@ -456,6 +456,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Changed
 
+- **A history search shows what it found.** A long transcript found for a word
+  behind its shortened opening now shows the passage around that word instead
+  of the opening. **Show more** still expands it to the full text.
 - **The log file says where the time goes.** Every recording logs how long it
   took from the hotkey press until it ran, split into waiting for the app,
   checking the devices, opening the microphone and showing it. Loading a model
@@ -700,6 +703,10 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **"Don't insert this transcript" no longer promises the history while it is
+  switched off.** The text is gone then, so the entry of both icon menus reads
+  **Discard this transcript**, the Home page's button **Discard**, and both say
+  that nothing is kept.
 - **No insertion is announced for a file or a kept recording.** While one is
   transcribed, the Home page said the text goes into the window in front, and
   it and both icon menus offered "Don't insert". It now says where the

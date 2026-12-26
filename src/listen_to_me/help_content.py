@@ -53,7 +53,8 @@ without a gap (up to one hour total).</li>
 <li><b>Long transcriptions:</b> while transcribing, choose
 <b>Don&rsquo;t insert this transcript</b> in the tray or floating icon menu to
 keep the finished text in <b>Settings → History</b> instead of pasting it into
-whatever window you switched to.</li>
+whatever window you switched to. With the history off the text is not kept, and
+the entry reads <b>Discard this transcript</b>.</li>
 <li><b>Pause hotkey:</b> temporarily suspend the global hotkey from the tray or
 floating icon menu while gaming or using remote desktop (resets on restart).</li>
 </ul>
@@ -480,7 +481,8 @@ page, folded under <b>History settings</b>.</p>
 <li><b>Fast search (<code>Ctrl+F</code>):</b> search by words, exact
 <code>"quoted phrases"</code>, exclusions (<code>-meeting</code>), or date/time
 stamps (<code>2026-09-05</code>, <code>14:</code>, <code>yesterday</code>). Press <code>Esc</code> to
-clear and <code>F5</code> to refresh.</li>
+clear and <code>F5</code> to refresh. A long transcript shows the passage that
+was found.</li>
 <li><b>Copy &amp; export:</b> copy individual entries, <b>Copy all</b> matching
 rows to the clipboard, or <b>Export…</b> them to a plain text file. The tray and
 floating icon menus also include <b>Copy last transcript</b> and <b>Recent
