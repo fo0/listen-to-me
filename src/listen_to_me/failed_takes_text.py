@@ -28,7 +28,7 @@ MAX_RETENTION_DAYS = 7
 DEFAULT_RETENTION_DAYS = 1
 
 # What a take's "status" can be (`failed_takes.FailedTakes`): written as
-# "pending" before the transcription starts, then settled.
+# "pending" while the transcription runs, then settled.
 STATUS_PENDING = "pending"  # being transcribed — or interrupted, until the next start
 STATUS_OK = "ok"  # a transcript exists
 STATUS_EMPTY = "empty"  # no speech recognized, or dropped as filler or by the rules

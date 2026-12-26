@@ -2,7 +2,7 @@
 retry (#363, #506).
 
 `App._process` hands over here at every point a take's fate is decided. A
-fresh take's audio is kept before the transcription starts (`KeptTake`,
+fresh take's audio is kept while the transcription runs (`KeptTake`,
 status "pending") and settled at each way out: "ok" once a transcript exists,
 "empty" for no speech or a filler drop (`no_speech`) or a transcript the
 replacement rules deleted (`emptied_by_rules`), "failed" when the
@@ -34,6 +34,7 @@ import time
 
 from . import netutil
 from .audio import SAMPLE_RATE
+from .disk_writer import Write, Writer
 from .failed_takes import start_purge
 from .failed_takes_text import (
     AUTO_RETRY_NOTE,
@@ -65,6 +66,12 @@ log = logging.getLogger(__name__)
 
 PURGE_INTERVAL_S = 3600.0  # how often a running app purges expired takes
 MIN_TAKE_SECONDS = 0.3  # shorter takes are never transcribed, and never kept
+
+# What a take writes, and how long it waits for that at the most (#558) — a
+# drive that is not stalled is through long before — and how long a quit does.
+writer = Writer()
+WRITE_PATIENCE_S = 0.25
+QUIT_PATIENCE_S = 5.0
 
 # A GPU/CUDA library failure the CPU fallback could not recover from: an
 # actionable message, not the raw DLL name. Shared by a take and its retry.
@@ -102,13 +109,14 @@ def _setting(app, key: str, default):
 class KeptTake:
     """A fresh take's recording in the store, from "pending" to settled (#506).
 
-    Built as soon as the worker has the audio, so it is on disk before the
-    model is even loaded: a crash, a quit or a hang from here on costs the
-    transcript, never the words. Only with the history on — off promises that
-    nothing is stored, and audio least of all — and never for a take too
-    short to be transcribed. A recording that could not be kept is logged and
-    costs nothing else: `entry` is None then and `wanted` still True, which is
-    how a failure's notification knows to say so.
+    Built as soon as the worker has the audio, which goes to disk while the
+    transcription already runs (#558): once it is there, a crash, a quit or a
+    hang costs the transcript, never the words. Only with the history on — off
+    promises that nothing is stored, and audio least of all — and never for a
+    take too short to be transcribed. A recording that could not be kept is
+    logged and costs nothing else: `entry` is None then, as it is until the
+    recording is written, and `wanted` still True, which is how a failure's
+    notification knows to say so.
     """
 
     def __init__(self, app, audio, source: str):
@@ -116,6 +124,9 @@ class KeptTake:
         self.entry: dict | None = None
         self.settled = False
         self.wanted = False
+        self.transcript_lost = False  # its history write failed (`_failed_late`)
+        self._time: float | None = None
+        self._kept: Write | None = None
         try:
             store = getattr(app, "failed_takes", None)
             self.wanted = bool(
@@ -125,29 +136,61 @@ class KeptTake:
                 and app.cfg["history_enabled"]
             )
             if self.wanted:
-                self.entry = store.keep(audio, source, "", status=STATUS_PENDING)
+                self._time = time.time()
+                self._kept = writer.submit(lambda: self._keep(store, audio, source))
         except Exception:  # keep() logs and answers None; this is the last net
             log.exception("could not keep the recording of a take")
+
+    def _keep(self, store, audio, source: str) -> None:
+        self.entry = store.keep(audio, source, "", self._time, STATUS_PENDING)
+        if self.entry is not None:
+            # Its "Transcribing…" row: an open History page is otherwise not
+            # told before the transcription is over (#534).
+            self.app.post("take_kept")
+
+    def on_disk(self) -> bool:
+        """Whether the recording is written, after `WRITE_PATIENCE_S` at the latest."""
+        return (
+            self._kept is not None
+            and self._kept.wait(WRITE_PATIENCE_S)
+            and self.entry is not None
+        )
 
     @property
     def time(self) -> float | None:
         """The take's time — what its history entry is stored under, so the
         History page can join a transcript to its recording. None when no
         recording is kept (the history then stamps the entry itself)."""
-        return None if self.entry is None else self.entry["time"]
+        if self._kept is not None and self._kept.wait(0) and self.entry is None:
+            return None
+        return self._time
 
-    def settle(self, status: str, error: str = "") -> bool:
-        """Write the take's final status; whether the store has it. Once per
-        take — the first verdict stands, a later failure does not unsettle a
-        take whose transcript is in the history."""
-        if self.entry is None or self.settled:
-            return False
+    def settle(self, status: str, error: str = "") -> Write | None:
+        """Write the take's final status, behind its recording; the result is
+        whether the store has it. Once per take — the first verdict stands, a
+        later failure does not unsettle a take whose transcript is in the
+        history. None when there is nothing to settle."""
+        if self._kept is None or self.settled:
+            return None
         self.settled = True
-        try:
-            return bool(self.app.failed_takes.set_status(self.entry["id"], status, error))
-        except Exception:
-            log.exception("could not settle the kept recording %s", self.entry["id"])
+        return writer.submit(lambda: self._settle(status, error))
+
+    def _settle(self, status: str, error: str) -> bool:
+        if self.entry is None:
             return False
+        return bool(self.app.failed_takes.set_status(self.entry["id"], status, error))
+
+    def finish(self) -> None:
+        """Post the "done" of this take behind everything it writes: the app
+        then reads the history and the kept recordings on the main thread,
+        which would hang on a store that is still writing. On a stalled drive
+        the text is long inserted when it comes; the caller goes on."""
+        writer.submit(lambda: self.app.post("done")).wait(WRITE_PATIENCE_S)
+
+
+def still_writing() -> bool:
+    """Whether the drive keeps a take's writes waiting for longer than a moment."""
+    return not writer.idle(WRITE_PATIENCE_S)
 
 
 def add_to_history(app, text: str, take: KeptTake) -> None:
@@ -163,11 +206,40 @@ def add_to_history(app, text: str, take: KeptTake) -> None:
         app.history.add(text, timestamp=when)
 
 
+def store_transcript(app, text: str, take: KeptTake) -> bool:
+    """`add_to_history` without waiting for a stalled drive; whether the
+    transcript is stored. One still being written after `WRITE_PATIENCE_S`
+    counts as stored, and the user is told should it fail after all."""
+
+    def store() -> bool:
+        try:
+            add_to_history(app, text, take)
+        except Exception:
+            log.exception("could not add transcript to history")
+            return False
+        return True
+
+    write = writer.submit(store)
+    if write.wait(WRITE_PATIENCE_S):
+        return bool(write.result)
+    log.warning("the history is slow to write — going on without waiting for it")
+    writer.submit(lambda: write.result or _failed_late(app, take))
+    return True
+
+
+def _failed_late(app, take: KeptTake) -> None:
+    """The history write `store_transcript` did not wait for has failed."""
+    take.transcript_lost = True
+    if getattr(app, "newest_take", None) is take:
+        app.last_transcript_unstored = True
+    app.notify(f"The transcript {unwritten_note(app, take)}", force=True)
+
+
 def unwritten_note(app, take: KeptTake | None) -> str:
     """What is left of a transcript the history could not be written with:
     its recording, unless that could not be kept either — or was deleted
     meanwhile (Delete…, "Clear history…")."""
-    if take is None or take.entry is None or not app.failed_takes.exists(take.entry["id"]):
+    if take is None or not take.on_disk() or not app.failed_takes.exists(take.entry["id"]):
         return UNWRITTEN_NOTE
     return UNWRITTEN_KEPT_NOTE
 
@@ -179,6 +251,9 @@ def note_stored(app, take: KeptTake, stored: bool) -> None:
     `_store` the second."""
     app.last_transcript_unstored = not stored
     app.unstored_since = time.time() if take.time is None else take.time
+    app.newest_take = take
+    if take.transcript_lost:  # by now, after `store_transcript` went on
+        app.last_transcript_unstored = True
 
 
 class TakeEngine:
@@ -257,8 +332,8 @@ def report_failure(
     """Notify about a fresh take whose processing raised, and settle its kept
     recording as failed (#363, #506).
 
-    The audio is on disk already (`KeptTake`) — never stored a second time
-    here. A take that was settled before it raised (inserting, live typing:
+    The audio is on its way to the disk already (`KeptTake`) — never stored a
+    second time here. A take that was settled before it raised (inserting, live typing:
     its text is in the history) stays "ok" and gets the plain message; one
     still pending becomes "failed", with the error on its row and a note that
     says where to retry it — or that the recording could not be kept, when
@@ -269,8 +344,17 @@ def report_failure(
     message = _failure_message(exc, engine, "Transcription failed")
     if take is not None and take.wanted and not take.settled:
         kept = take.settle(STATUS_FAILED, _error_of(exc))
-        message = with_note(message, KEPT_NOTE if kept else NOT_KEPT_NOTE)
-    app.notify(message, force=True)
+
+        def tell() -> None:
+            note = KEPT_NOTE if kept is not None and kept.result else NOT_KEPT_NOTE
+            app.notify(with_note(message, note), force=True)
+
+        if kept is None or kept.wait(WRITE_PATIENCE_S):
+            tell()
+        else:  # a stalled drive: said once it is known (#558)
+            writer.submit(tell)
+    else:
+        app.notify(message, force=True)
     app._beep("fail")
 
 

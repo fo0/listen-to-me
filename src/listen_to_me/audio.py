@@ -64,6 +64,10 @@ _FALLBACK_SAMPLE_RATE = 48000
 # delivers its last buffer meanwhile, so the end of a take is lost only where
 # nothing arrives any more.
 _CLOSE_PATIENCE_S = 1.0
+# ...and after which the user is told that it is over (`Recorder.stop`). What a
+# slower device still delivers then belongs to the take, the cue with it: that
+# is better than to lose the last word.
+_STOP_CUE_AFTER_S = 0.15
 
 # The threads streams are closing on (`Recorder._close`), whichever recorder
 # they belong to: a microphone test has its own.
@@ -488,17 +492,20 @@ class Recorder:
             audio = audio[-want:]
         return audio
 
-    def stop(self) -> np.ndarray:
+    def stop(self, ended: Callable[[], None] | None = None) -> np.ndarray:
         """Stop recording and return the audio as a 1-D float32 numpy array.
         Waits for the audio driver: `_CLOSE_PATIENCE_S` at most, or until it is
-        done when the stream is `thread_bound`."""
+        done when the stream is `thread_bound`. `ended` is called once, on this
+        thread, when the device has closed or `_STOP_CUE_AFTER_S` has passed."""
         import numpy as np
 
         began = time.monotonic()
         stream, self._stream = self._stream, None
         self._on_limit = None
         self._on_ended = None
-        closed = stream is None or self._close(stream)
+        closed = stream is None or self._close(stream, ended)
+        if stream is None and ended is not None:
+            ended()
         waited = time.monotonic() - began
         resampler = self._resampler
         if resampler is not None and closed:
@@ -530,7 +537,7 @@ class Recorder:
         )
         return audio
 
-    def _close(self, stream) -> bool:
+    def _close(self, stream, ended: Callable[[], None] | None = None) -> bool:
         """Close `stream`; False when it is not closed yet after
         `_CLOSE_PATIENCE_S` and goes on closing in the background.
 
@@ -558,11 +565,18 @@ class Recorder:
 
         if self._thread_bound:
             close()
+            if ended is not None:
+                ended()
             return True
         closing = threading.Thread(target=close, name="close-stream", daemon=True)
         closing.start()
         _closing.append(closing)
-        closing.join(_CLOSE_PATIENCE_S)
+        patience = _CLOSE_PATIENCE_S
+        if ended is not None:
+            closing.join(_STOP_CUE_AFTER_S)
+            ended()
+            patience -= _STOP_CUE_AFTER_S
+        closing.join(max(0.0, patience))
         return not closing.is_alive()
 
 

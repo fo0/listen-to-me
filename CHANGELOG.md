@@ -14,6 +14,9 @@ changes at a glance.
 
 ### Added
 
+- **Choose when the stop sound plays.** Settings → General → **Stop sound**
+  plays it **When the recording stops** (the default) or **When the text is
+  ready**. Saved as `beep_stop_at`. (#558)
 - **Esc cancels a dictation.** Settings → General → **Esc cancels the
   recording** (off by default) discards the running microphone recording from
   any app, like "Cancel recording" in the tray menu. The app in front gets the
@@ -456,6 +459,12 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Changed
 
+- **The text no longer waits for the drive.** Every recording was written to
+  disk before its transcription started, which cost slower computers time and
+  took seconds while the drive was busy. It is now saved during the
+  transcription, and a history that is slow to write does not hold back the
+  text either. Quitting waits up to five seconds for what is still being
+  saved. (#558)
 - **A history search shows what it found.** A long transcript found for a word
   behind its shortened opening now shows the passage around that word instead
   of the opening. **Show more** still expands it to the full text.
@@ -703,6 +712,8 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **The stop sound no longer waits for a microphone that is slow to close.** It
+  came up to a second after the recording had stopped. (#558)
 - **The text no longer waits for a microphone that is slow to close.** Windows
   sometimes takes seconds to let go of the device after a recording, and the
   finished transcript came that much later. After one second the app now goes

@@ -9,7 +9,7 @@ History lists it with a Retry button (wording: `failed_takes_text`).
 
 Since #506 that holds for every take, not only for the ones that raised — the
 names (`failed_takes`, `FailedTakes`, `app.failed_takes`) are older than that.
-The recording is written *before* the transcription starts, with the status
+The recording is written while the transcription runs, with the status
 "pending", and settled once the take's fate is known: "ok" (a transcript
 exists), "empty" (no speech recognized, or dropped as filler) or "failed" (the
 transcription raised). A take that is still "pending" at the next start was

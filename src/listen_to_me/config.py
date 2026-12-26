@@ -284,6 +284,9 @@ DEFAULTS: dict = {
     # Cue volume in percent, 0-100 (clamped by beep_cue); the classic beep
     # has a fixed volume and ignores it.
     "beep_volume": sounds.DEFAULT_VOLUME,
+    # When the stop cue plays: "stop" (the recording stops) or "text" (its
+    # text is ready); choices.STOP_CUE_TIMES.
+    "beep_stop_at": "stop",
     # Start with the OS: registry Run key / LaunchAgent / XDG autostart entry
     # (autostart.py).
     "autostart": False,

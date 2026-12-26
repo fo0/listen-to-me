@@ -194,6 +194,14 @@ CLIPBOARD_COPY_MODES = [
     ("off", "Never — only insert at the cursor"),
 ]
 
+# When the stop cue plays. (config value, label shown in the dropdown)
+STOP_CUE_STOP = "stop"
+STOP_CUE_TEXT = "text"
+STOP_CUE_TIMES = [
+    (STOP_CUE_STOP, "When the recording stops"),
+    (STOP_CUE_TEXT, "When the text is ready"),
+]
+
 SYSTEM_DEFAULT_DEVICE = "System default"
 
 # The input devices the last enumeration returned, index → name. Read by
@@ -402,6 +410,12 @@ def clipboard_copy_mode(value: str) -> str:
             return mode
     log.warning("unknown clipboard_copy value %r — using %r", value, CLIPBOARD_COPY_MODES[0][0])
     return CLIPBOARD_COPY_MODES[0][0]
+
+
+def stop_cue_time(value: str) -> str:
+    """When the stop cue plays, as a value of `STOP_CUE_TIMES`; one this code
+    does not know plays it when the recording stops."""
+    return value if value == STOP_CUE_TEXT else STOP_CUE_STOP
 
 
 def clipboard_copy_label(mode: str) -> str:
