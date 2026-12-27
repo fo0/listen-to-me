@@ -114,7 +114,7 @@ Offloaded (context budget): `App.state` via `_set_state` as single source of tru
 - **Formatting guard:** none installed; never `--no-verify`. **Actions are pinned by commit SHA, never by tag** (#22; bump: `agent_docs/deployment.md`).
 - **Cloud / routine runs** start on `claude/<slug>` unless the task names a branch (`agent_docs/autonomy.md → Branch rule`).
 - **Issues:** work off the default branch starts from an issue — an open one with the same goal, else a new one; routine runs and a task naming its issue keep their own. Commits, PR (`Closes #n`) and chat reference it (`agent_docs/autonomy.md → Issue-based work`).
-- **Dependencies:** new runtime ones only after user approval with reasoning — they bloat the one-file Windows build; dev / tooling ones without. No lock file, lower-bound pins, `requirements.txt` and `pyproject.toml` in sync.
+- **Dependencies:** new runtime ones, and any linter, formatter, type-checker or test framework, only after user approval with reasoning — runtime ones bloat the one-file Windows build; other dev ones without. No lock file, lower-bound pins, `requirements.txt` and `pyproject.toml` in sync.
 
 ## Environment Variables
 

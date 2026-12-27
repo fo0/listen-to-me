@@ -39,12 +39,12 @@ An action that is **destructive** _and_ **not ordered** _and_ **not standard pra
 
 The instances keep their own gates, each with a single source of truth:
 
-| Action                      | Gate                                               |
-| --------------------------- | -------------------------------------------------- |
-| Merging a PR                | `.claude/skills/pr/SKILL.md → /pr merge`           |
-| Reversals, force operations | `.claude/skills/rollback/SKILL.md`                 |
-| Release dispatch            | `agent_docs/deployment.md` (never routine-covered) |
-| Secrets                     | `agent_docs/env-vars.md`                           |
+| Action                      | Gate                                                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Merging a PR                | `.claude/skills/pr/SKILL.md → /pr merge`                                                                            |
+| Reversals, force operations | `.claude/skills/rollback/SKILL.md`                                                                                  |
+| Release dispatch            | `agent_docs/deployment.md` → _Agent scope_ (owner command, or an owner-authorized routine under its two conditions) |
+| Secrets                     | `agent_docs/env-vars.md`                                                                                            |
 
 ## Mode reference
 

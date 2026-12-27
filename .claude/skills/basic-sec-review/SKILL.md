@@ -52,7 +52,7 @@ outdated one. Two obligations make the coverage checkable:
 
 - [ ] Assistant `api_key` never logged, never committed, never echoed in a notification
 - [ ] `history.json` stores text only — never audio, never secrets
-- [ ] Audio is stored only by `failed_takes.py` (failed transcriptions, #363): only while the history is on, in a non-roaming local folder, 7-day purge plus count/size caps, owner-only on POSIX, deleted on retry success / Delete / Clear, ids validated before any path is built, never logged
+- [ ] Audio is stored only by `failed_takes.py` (every take, #363, #506): only while the history is on, in a non-roaming local folder, purged after `recording_retention_days` (1–7, default 1) plus count/size caps, owner-only on POSIX, deleted on Delete / Clear (a successful retry keeps it), ids validated before any path is built, never logged
 - [ ] No hardcoded credentials / tokens anywhere in the diff
 - [ ] Config written via `atomic_write_json` (no partial/truncated writes)
 
@@ -64,7 +64,7 @@ outdated one. Two obligations make the coverage checkable:
 
 ### Network (assistant + updater)
 
-- [ ] All external HTTP is opt-in and fail-soft (raw transcript on assistant failure; silent on updater failure)
+- [ ] Only the model download (once per model), the assistant (opt-in) and the updater (on by default, switchable: `update_check_on_start`, `auto_update`) reach the network (ADR-0008, ADR-0014), and each fails soft: a failed download fails the take with a notification, a failed assistant call leaves the raw transcript, a failed background update check goes to the log alone (**Check now** shows the failure on the Updates page), a failed automatic install notifies and keeps the running version
 - [ ] Updater downloads over HTTPS; the downloaded executable is validated (size/URL from the GitHub Releases API, not an arbitrary user URL) before the self-swap
 - [ ] No SSRF: the assistant `base_url` is user-configured (local by default) — do not add code that fetches arbitrary URLs from transcript content
 - [ ] `requests` calls have timeouts (assistant uses `cfg["assistant"]["timeout"]`)
