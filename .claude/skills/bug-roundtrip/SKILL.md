@@ -66,8 +66,8 @@ In `findings` mode the turn ends here, on the question table (CLAUDE.md → _Cha
 ## Part 2 — fix
 
 1. **Branch** per `issue-roundtrip` → _From the pick to the PR_ 1, never the default branch. Bugs by severity, critical first.
-2. **Fix the cause, not the symptom**, the way the repo solves comparable spots. No new feature, no rework beyond the fix, no weakened or deleted test, no special case for the test.
-3. **A regression test per fix**, in the style of the existing tests, where the project has tests.
+2. **Fix the cause, not the symptom**, the way the repo solves comparable spots. No new feature, no rework beyond the fix and the smallest seam its test needs, no weakened or deleted test, no special case for the test.
+3. **A regression test per fix**, in the style of the existing tests, where the project has tests. The test that already covers the unit gets it as a new case.
 4. **One commit per bug**, in the repo's commit format, with the bug ID in the message. Each bug is one package; when checks and the review run is `.claude/skills/orca/SKILL.md`, contract 13.
 5. **Re-run the affected flow after each fix, and all core flows once at the end**, so no fix broke another. Repeat until no bug in scope is open; the same bug failing three times goes to `stuck`, step 4b, without a question.
 

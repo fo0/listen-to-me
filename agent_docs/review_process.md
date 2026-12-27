@@ -68,6 +68,14 @@ Apps in this workspace are built and verified by AI agents end-to-end. Any tests
 
 Real-service smoke/E2E tests only on explicit user request, never as a default automated check.
 
+**Tests grow by cases, not by files** (owner's rule):
+
+- **Look first.** The test that already covers the unit gets the new case: a row in its table, an assertion where the setup is the same. A new test file is for a unit that has none; a unit is a source file, not a single function.
+- **One level per behavior** — the cheapest one that fails when the behavior breaks, never the same assertion again one level up.
+- **No mock of this repo's own modules.** The fake sits at the external boundary behind them; where no seam lets it in, the change adds the smallest one. A test file that already mocks one keeps that mock: the new case goes in there and adds no further one.
+
+They bind the tests a change adds or edits. Existing tests are not rewritten on the side.
+
 ## Review Scope
 
 ### Default: Diff-based review
@@ -109,11 +117,11 @@ Ordered by priority.
 
 ### P2 — Contextual (review when relevant, defer freely)
 
-| #   | Category                          | What to check                                                                                                                                         |
-| --- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 6   | **Code Smells**                   | Duplicated code, dead code, god methods (watch `settings_ui.py`/`app.py`), long parameter lists, magic numbers                                        |
-| 7   | **Performance**                   | Redundant FFT/level work while overlay hidden, O(n²) buffer snapshots on long recordings, unnecessary model reloads, blocking work on the main thread |
-| 8   | **Readability & Maintainability** | Clear naming, docstrings explaining _why_, consistent style, logical organization                                                                     |
+| #   | Category                          | What to check                                                                                                                                                                              |
+| --- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 6   | **Code Smells**                   | Duplicated code, dead code, god methods (watch `settings_ui.py`/`app.py`), long parameter lists, magic numbers. New code in an oversized file is _Growth_ below: fixed now, never deferred |
+| 7   | **Performance**                   | Redundant FFT/level work while overlay hidden, O(n²) buffer snapshots on long recordings, unnecessary model reloads, blocking work on the main thread                                      |
+| 8   | **Readability & Maintainability** | Clear naming, docstrings explaining _why_, consistent style, logical organization                                                                                                          |
 
 ## Pre-Report Gate
 
@@ -167,22 +175,26 @@ Summary: X categories checked | Y fixed | Z deferred → Backlog | N dropped at 
 | P1 findings | Fix by default. Defer only if effort is clearly disproportionate — document reasoning in Backlog |
 | P2 findings | Fix if trivial (<5 min). Otherwise defer to Backlog                                              |
 
+Every backlog entry follows `agent_docs/backlog_process.md`. In a public repo an open security hole gets none (its _Rules_ 8): it goes into the review's return and to the user in the chat, and the _Commit Gate_ counts that as logged.
+
 A fix that grows into restructuring is a refactoring — `agent_docs/refactoring_guidelines.md` says when one happens and how.
 
 ## Regression & Complexity QA
 
 After all review fixes are applied, re-read the full implementation one more time:
 
-| Check                      | What to look for                                                                                                                                                                                                       |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Regressions**            | Did a fix break existing behavior? Changed return values, removed fallbacks, altered state transitions?                                                                                                                |
-| **Unnecessary complexity** | Did the implementation add indirection or branching that isn't needed?                                                                                                                                                 |
-| **Consistency**            | Do the changes fit the surrounding code only where it keeps the documented rules and the owner's latest request (threading, lazy imports, config access)? A pattern that breaks them is a finding, never one to match. |
+| Check                      | What to look for                                                                                                                                                                                                                                                                   |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Regressions**            | Did a fix break existing behavior? Changed return values, removed fallbacks, altered state transitions?                                                                                                                                                                            |
+| **Unnecessary complexity** | Did the implementation add indirection or branching that isn't needed?                                                                                                                                                                                                             |
+| **Consistency**            | Do the changes fit the surrounding code only where it keeps the documented rules and the owner's latest request (threading, lazy imports, config access)? A pattern that breaks them is a finding, never one to match.                                                             |
+| **Growth**                 | Did the diff put new code into a file that is now past `Max file length`, a new test beside one that covers the unit, or a new mock of an own module? Fixed in this change, never a backlog entry (`agent_docs/refactoring_guidelines.md → Growth`, _Test execution constraints_). |
 
 Rules:
 
 - Re-read every changed file again (not from memory).
 - If this pass finds issues, fix them and re-run automated checks. Do NOT loop more than once.
+- A _Growth_ find in code that is already committed: move the new code into a file of its own in one more commit, re-run the checks and re-read that move. Nothing else is reopened.
 
 ## UI Review (only when UI code changed)
 
@@ -242,4 +254,4 @@ Only commit when:
 
 Exception: a package commit in orchestrator mode needs only its scoped checks green; the rest of this list runs at its milestone, before anything of it goes into a push that runs CI other than a stop's (`.claude/skills/orca/SKILL.md`, contracts 11 and 13).
 
-<!-- Generated by claude-code-optimizer v1.107.1 -->
+<!-- Generated by claude-code-optimizer v1.111.0 -->

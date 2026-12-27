@@ -7,7 +7,7 @@ Offloaded from `CLAUDE.md` (context budget). CLAUDE.md keeps trigger + pipeline 
 - **Trigger:** manual `workflow_dispatch` on `.github/workflows/desktop-release.yml`. It builds the Windows one-file exe and publishes a GitHub Release tagged `vYYYY.MM.DD.<run>`. A guard job fails any dispatch from a ref other than `main`.
 - **Job graph:** `guard` → `check` → `build-portaudio` → `build-windows` → `publish`. Every job runs with `contents: read` except `publish`, the only one holding `contents: write`: it downloads the smoke-tested exe, checks its SHA-256 against `build-windows`'s output, writes the changelog and creates the Release. It runs no pip, no PyInstaller and never starts the exe (#481, ADR-0013).
 - **Verification reuse:** `desktop-release.yml` calls the `ci.yml` `check` job via `workflow_call`, so a release can never be built from a red tree.
-- **PRs** only run the `ci.yml` `check` job — never a build, never a release.
+- **PRs** run the `ci.yml` `check` job, plus `docs-format.yml` when Markdown changed — never a build, never a release.
 - **Distribution:** portable single-file `ListenToMe-<date>-<hhmm>-win64.exe` (UTC timestamp) attached to the Release. The in-app updater (`updater.py`) offers newer releases from the GitHub Releases API.
 - **Environments:** none. There is no server; the "environment" is the user's desktop.
 

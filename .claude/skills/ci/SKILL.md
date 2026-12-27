@@ -106,13 +106,13 @@ URL: <url>
    - Qt / `gui_smoke` non-zero → `test` (UI construction failed offscreen — often a cross-thread or import-order issue)
    - Prettier `[warn]` lines in `docs-format.yml` → `lint` (run the format-write command, commit the result)
    - `apt-get` / wheel install failure (the Linux Qt libs step) → `infra`
-   - One exception is a rule, not a judgment: **timeouts, OOM kills and runner shutdown are always `infra`** — not a code defect, so never propose code changes for them.
+   - One exception is a rule, not a judgment: **a job, step or runner timeout, an OOM kill and a runner shutdown are always `infra`** — not a code defect, so never propose code changes for them. A test that fails at its own time limit is `test`.
 4. **Propose fix:**
    - Code defect → propose minimal patch, apply only on user confirm
-   - Infra failure → propose `gh run rerun <run-id> --failed`. **Never auto-rerun**, always confirm — the routine exception in _Hard Rules_ aside.
+   - Infra failure (job, step or runner timeout, OOM, runner shutdown, a failed `apt-get` / wheel install) → propose `gh run rerun <run-id> --failed`. **Never auto-rerun**, always confirm — the routine exception in _Hard Rules_ aside.
    - Flaky → log to BACKLOG.md as P1, do NOT silently retry to "make it pass"
 5. **Verify fix locally** before any push — run the check chain per CLAUDE.md → _Commands_ (Prettier check when Markdown changed, `compileall`, the offscreen Qt smoke) exactly as CI does.
-6. **Unattended** (`$CLAUDE_CODE_REMOTE=true`, a routine run, or any `/loop` iteration — `.claude/loop.md` says _address them, do not just describe them_): nobody confirms, so each confirm step above resolves to its safe branch (CLAUDE.md → _Autonomy_). A code defect is fixed, verified locally (step 5) and pushed — a patch on the current branch adds a commit and destroys nothing; on the default branch it goes to `claude/<slug>` and through the `pr` skill instead. A rerun stays the user's: it spends CI minutes and can mask a flake, so the run names the proposed `gh run rerun` in its report instead of running it — the one rerun of a job GitHub never started that a routine's saved prompt names as its own step excepted (_Hard Rules_). A flake goes to `BACKLOG.md` exactly as above.
+6. **Unattended** (`$CLAUDE_CODE_REMOTE=true`, a routine run, or any `/loop` iteration — `.claude/loop.md` says _address them, do not just describe them_): nobody confirms, so each confirm step above resolves to its safe branch (CLAUDE.md → _Autonomy_). A code defect is fixed, verified locally (step 5) and pushed (where the project pushes only on request, what counts as asked: `done` step 7) — a patch on the current branch adds a commit and destroys nothing; on the default branch it goes to `claude/<slug>` and through the `pr` skill instead. A rerun stays the user's: it spends CI minutes and can mask a flake, so the run names the proposed `gh run rerun` in its report instead of running it — the one rerun of a job GitHub never started that a routine's saved prompt names as its own step excepted (_Hard Rules_). A flake goes to `BACKLOG.md` exactly as above.
 
 ```
 🔴 Run #<id> "<workflow>" failed.

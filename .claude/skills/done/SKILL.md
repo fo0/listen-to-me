@@ -96,6 +96,7 @@ An ADR this work wrote or changed: its file over 8,000 chars (`wc -c`) → move 
 - **Feature branch:** `git push` (use `git push -u origin <branch>` on first push)
 - **Main branch:** `git push origin <branch>` — only after all checks green
 - **Never force-push** unless user explicitly requests
+- **A project rule that allows a push only on request wins over this step:** nobody asked → stop after the commit and name the unpushed branch in `Next:`. What else counts as asked: `.claude/skills/orca/SKILL.md` → contract 11.
 
 ### 8. Suggest PR + CI (feature branch only)
 
@@ -104,7 +105,7 @@ After push on a feature branch the follow-ups are `/pr`, then `/ci` — named in
 ### 9. Close related GitHub issue (if applicable)
 
 - **Any branch but the default** (`gh repo view --json defaultBranchRef`, no `gh`: the `mcp__github__*` equivalent — `agent_docs/mcp_catalog.md` → the `github` row; `develop` included) — leave the issue open: a PR into the default branch closes it on merge through `Closes #n`, into another base `/pr merge` closes it (`agent_docs/autonomy.md → Issue-based work`).
-- **Default branch, step 7 pushed** — the work landed without a PR: comment on the issue in **English** with a short summary of what was delivered, then close it. Left uncommitted (step 6) → the issue stays open and goes into `Next:`.
+- **Default branch, step 7 pushed** — the work landed without a PR: comment on the issue in **English** with a short summary of what was delivered, then close it. Left uncommitted (step 6) or unpushed (step 7) → the issue stays open and goes into `Next:`.
 
 ### 10. Report
 
