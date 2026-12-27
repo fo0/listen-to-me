@@ -151,11 +151,14 @@ one of the two and says which; only new work runs plain.
     branch, or any push where the workflows trigger on every branch — spends paid Actions minutes. The steps of a wave
     or an objective run are gated on the machine (item 13) and committed; a push that runs CI carries the finished
     work, once. A push that runs nothing (a branch without a PR) is free and keeps the work safe, so the PR opens with
-    the finished work, not after the first push. With a PR open already, or where the session's own instructions open
+    the finished work, not after the first push. Where the project pushes only on request, this item times pushes and
+    orders none. Besides the user's word, two count as asked: the push of an unattended run that stops early, to its
+    own branch, and a push the session's own instructions call for. Without any of these a run, a stop included, ends on
+    its local commits and says so. With a PR open already, or where the session's own instructions open
     one after a push — a cloud session's do — nothing is pushed before the finished work except at a stop or for a
     check the machine cannot run (below): a run that stops early — stuck, a decision, a cut-off — pushes what it
     committed either way: a cloud container keeps nothing, and its report names the packages no milestone has reviewed
-    yet. A stop's push never lands on the default branch: commits made there move to a branch of their own first, named
+    yet; where pushes wait for a request, only an unattended run's stop does. A stop's push never lands on the default branch: commits made there move to a branch of their own first, named
     as in objective-run step 1. Never `[skip ci]` to save the run: a squash merge carries every commit message into the default branch, and
     the marker there skips that branch's own workflows. Earlier with CI only for a check the machine cannot run
     (another OS, a secret, a live service), and then once for that check. Nothing gets cheaper in quality: every line
@@ -209,6 +212,7 @@ for. It adds no mechanism: it is the ordering of ones this project already has.
 5. **Close through `/done`** — the push that runs CI comes here, once (contract 11). Before it, delete the
    `**Orca objective**` line with its out-of-scope list, so the deletion rides in its commit; a run that stops —
    `/done` on red included — keeps both for the session that picks it up.
+   Where contract 11 counts no push as asked, the run ends on its local commits and the report says so.
 
 **Four stop conditions end the run rather than bend it:** the same defect three times → `.claude/skills/stuck/SKILL.md` ·
 the objective turns out to be the wrong one → say so and stop · a seat's model cannot run → stop as contract 4 says ·

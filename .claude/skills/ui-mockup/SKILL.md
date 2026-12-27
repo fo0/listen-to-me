@@ -17,7 +17,7 @@ metadata:
 ## Scope Boundaries
 
 **Owns:** the mockup procedure, its mandatory block, and the house UI rules.
-**Does not own:** how the work is split across seats (`orca`), the review of the built UI (`basic-review`).
+**Does not own:** rounding off the screens that exist (`ui-polish`), how the work is split across seats (`orca`), the review of the built UI (`basic-review`).
 
 ## Two sessions that make no mockup
 
@@ -37,14 +37,61 @@ Copy it **verbatim** into every mockup assignment — never reworded from memory
 MOCKUP-PFLICHT v1 — verbindliche Anforderungen des Betreibers an jedes UI-Mockup (wörtlich in jeden Mockup-Auftrag)
 
 1. Werkzeug: Claude Design. Artifact-Werkzeug `action: "quickstart"`, `intent: "design"`, dann mit dessen `type_url` anlegen und den Typ-Anweisungen folgen. Kein loses HTML, kein ASCII.
-2. EIN Einstiegs-Artboard (z. B. `Vergleich.dc.html`), das die Ansichten per `<dc-import>` zeigt; `launch` fokussiert darauf. Beim Öffnen gefüllt und lesbar, ohne Zoomen, ohne „Fill“-Klick. KEIN Canvas mit Zeilen je Variante, keine 1000 Einzel-Views.
-3. Oben links ein Varianten-Umschalter (inkl. „bisher“ = heutiger Stand nachgebaut), daneben Tabs je Ansicht/Bildschirm. Jede Kombination Bildschirm × Variante in einem Klick erreichbar.
+2. EIN Einstiegs-Artboard (z. B. `Vergleich.dc.html`), das die Ansichten per `<dc-import>` zeigt. `canvas.json` startet direkt darin: `"launch":{"view":"focused","file":"<Einstieg>.dc.html"}`, am Artboard `"expand":"fill"` und `"is_interactive":true`. Beim Öffnen gefüllt und lesbar, ohne Zoomen, ohne „Fill“-Klick. KEIN Canvas mit Zeilen je Variante, keine 1000 Einzel-Views.
+3. Über der App genau zwei Zeilen, nach der Vorlage am Ende:
+   - Zeile 1, Beschreibung, mindestens 56 px hoch: fett Bildschirm, Variante und „★ Empfehlung“, wenn sie es ist. Daneben in einem Satz, was diese Variante von den anderen unterscheidet. Rechts klein „Beispieldaten“ mit Stand. Der Text wechselt mit jeder Auswahl. Hier steht nichts Klickbares: Claude Design blendet am oberen Rand eine eigene Leiste ein, sobald die Maus dorthin kommt, und darf nur diese Zeile verdecken. Keine leere Zeile als Abstandhalter.
+   - Zeile 2, alle Knöpfe: links die Varianten, „bisher“ (heutiger Stand nachgebaut) zuerst, ★ an der empfohlenen. Rechts daneben ein Tab je Bildschirm. Jede Kombination Bildschirm × Variante in einem Klick erreichbar. Der Bildschirm bleibt beim Wechsel der Variante stehen und umgekehrt, die App springt dabei nach oben.
+   - Immer sichtbar: kein Einblenden bei Hover, kein automatisches Ausblenden, kein Timer. Nur die App darunter scrollt.
+   - Neutral dunkel, ohne Lila, Verlauf, Logo oder Akzentfarbe. Der aktive Knopf ist hell gefüllt mit dunkler Schrift, die anderen haben nur einen dünnen Rahmen.
 4. Echte App-Hülle: Menü/Top-Navigation oben wie in der echten App, App-Look (dunkles Theme, vorhandene Farben, Buttons, Badges), realistische Beispieldaten.
 5. Drei Varianten je Bildschirm. Benennung fortlaufend je Runde: Runde 1 A/B/C, Runde 2 Untervarianten mit dem nächsten Buchstaben (D1/D2/D3), nicht wieder A1.
-6. Empfehlung: Tab der empfohlenen Variante je Bildschirm mit ★ markieren; je Variante eine Zeile, was sie unterscheidet.
-7. Rendering selbst im Browser prüfen, bevor es vorgelegt wird: Screenshot je Tab, breit und 375 px. Der Betreiber verlangt diese Prüfung ausdrücklich; das gilt als Freigabe, auch wenn die Typ-Anweisungen sonst vor dem Rendern fragen lassen.
+6. Empfehlung: je Bildschirm eine Variante mit ★ markieren, am Knopf und in der Beschreibung.
+7. Vor dem Vorlegen selbst prüfen, auf claude.ai und nicht nur lokal:
+   - Maus an den oberen Rand: Die Leiste von Claude Design verdeckt nur die Beschreibung, keinen Knopf.
+   - Zeile 2 beginnt frühestens bei 56 px von oben.
+   - Jeden Tab und jede Variante einmal anklicken: Die Beschreibung wechselt jedes Mal mit.
+   - Screenshot je Tab, breit und 375 px: Die Knöpfe brechen um, nichts ist abgeschnitten, kein Scrollen zur Seite.
+   Der Betreiber verlangt diese Prüfung ausdrücklich; das gilt als Freigabe, auch wenn die Typ-Anweisungen sonst vor dem Rendern fragen lassen oder es untersagen.
 8. UI-Regeln: schlicht, wenig Text, Hinweise in Tooltips; keine Seitenpanels/Drawer; Row Actions rechts; Aktionsknöpfe in einer Zeile; Zahlen-Eingaben als moderne Bedienelemente (Stepper, Chips, Slider), nicht als nacktes Textfeld; Presets als Split-Button.
 9. Iterationen ins SELBE Artifact (gleiche URL); nur ändern, was das Feedback nennt.
+
+Vorlage zu Punkt 3, Schleifen und Klicks in der Syntax des Design-Typs ergänzen:
+
+<div class="mk-root">
+  <div class="mk-line">
+    <strong>Settings · Variante A ★ Empfehlung</strong>
+    <span>Karten statt einer Liste</span>
+    <span class="mk-data">Beispieldaten, 24.12.2026</span>
+  </div>
+  <div class="mk-bar">
+    <div class="mk-seg" role="group" aria-label="Variante">
+      <button type="button" aria-pressed="false">bisher</button>
+      <button type="button" aria-pressed="true">A ★</button>
+    </div>
+    <div class="mk-seg" role="tablist" aria-label="Bildschirm">
+      <button type="button" role="tab" aria-selected="true">Settings</button>
+    </div>
+  </div>
+  <div class="mk-app"><div class="mk-scroll"><!-- echte App --></div></div>
+</div>
+
+.mk-root{display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+.mk-line,.mk-bar{flex:none;display:flex;flex-wrap:wrap;box-sizing:border-box;background:#0b0e12;color:#e6ebf2;
+  font-family:system-ui,sans-serif}
+.mk-line{gap:0 .75em;align-content:center;align-items:baseline;min-height:56px;padding:4px 16px;font-size:.875rem;
+  line-height:1.35}
+.mk-line>span{color:#9aa6b5}
+.mk-line .mk-data{margin-left:auto}
+.mk-bar{gap:6px 24px;align-items:center;padding:6px 16px;border-bottom:1px solid rgba(255,255,255,.2)}
+.mk-seg{display:flex;flex-wrap:wrap;gap:4px}
+.mk-seg button{min-height:32px;padding:0 12px;border:1px solid rgba(255,255,255,.2);border-radius:6px;
+  background:transparent;color:#e6ebf2;font:inherit;font-size:.8125rem;white-space:nowrap;cursor:pointer}
+.mk-seg button[aria-pressed="true"],.mk-seg button[aria-selected="true"]{background:#eef2f7;border-color:#eef2f7;
+  color:#12161c;font-weight:600}
+.mk-app{flex:1;min-height:0;contain:content}
+.mk-scroll{position:relative;height:100%;overflow:auto}
+@media (max-width:900px){.mk-line .mk-data{display:none}}
+@media (max-width:520px){.mk-line,.mk-bar{padding-inline:8px}.mk-seg button{padding:0 8px}}
 ```
 
 ## Procedure
@@ -58,13 +105,16 @@ MOCKUP-PFLICHT v1 — verbindliche Anforderungen des Betreibers an jedes UI-Mock
    - the paths of the app shell and realistic sample data;
    - the technical limits — existing data sources, tokens — so only what can be built is shown; when "no backend
      change" is asked, the existing data source of every widget;
-   - the return: the Artifact URL, per screen the variants with their one-line difference and ★, and confirmation of
-     the screenshot check, wide and 375 px.
-3. **Present:** the link clickable, per screen a short table `Variant | Difference | ★`. Ask only what the choice does
-   not answer.
-4. **Iterate into the same Artifact** (same URL). The letters keep running; change only what the feedback names.
+   - the return: the Artifact URL, per screen the variants with their one-line difference and ★, and the result of
+     each point of item 7 — one the session could not check on claude.ai is returned as unchecked, never as passed.
+     The last three are then still checked in a local browser and returned as checked locally only.
+3. **Present:** the link clickable, per screen a short table `Variant | Difference | ★`, and any point of item 7 that
+   stayed unchecked. Ask only what the choice does not answer.
+4. **Iterate into the same Artifact** (same URL). The letters keep running; change only what the feedback names. One
+   exception: a mockup whose header is older than item 3 gets the two rows with its next round. The assignment says
+   so, because item 9 forbids it otherwise.
 5. **After the choice:** the mockup URL and the chosen variant go to the implementing seat as the visual reference;
-   it builds with the app's existing building blocks.
+   it builds with the app's existing building blocks. The two rows above the app belong to the mockup: never build them.
 
 An implementation assignment that does not carry the block avoids the words _mockup_, _Claude Design_ and _artboard_ —
 the owner's guard hook blocks every agent prompt that names them without the identifier; _draft_ or _Entwurf_ is fine.
@@ -73,6 +123,8 @@ the owner's guard hook blocks every agent prompt that names them without the ide
 
 - A canvas with a row per variant instead of ONE entry artboard with tabs.
 - `bisher` forgotten, the top menu missing, the star missing.
+- The switchers at the very top, where Claude Design's own bar covers them, and no line that says what is on screen.
+- A colored band or a header that hides itself above the app.
 - The rendering not checked yourself, wide and at 375 px.
 - A new round starting at A1 again instead of the next letter.
 - An arrangement changed that the feedback did not name.
@@ -84,7 +136,8 @@ The owner's decisions. They outrank every older UI statement in the README, `doc
 contradicts one is corrected in the same change, never followed. An Accepted ADR that contradicts one stays binding
 until the owner says otherwise in chat — propose the superseding ADR and ask
 (`agent_docs/adr_template.md → Lifecycle`). An existing screen that breaks one is no precedent. The UI review checks
-every changed screen against each rule.
+every changed screen against each rule. The two rows above the app in a mockup are not the app: item 3 of the block
+decides them.
 
 - Compact first: single-line rows over cards, the smallest readable size; no decorative headings or step lists.
 - Labels, not sentences: at most one short help line per form, no explanatory paragraphs, nothing that narrates what

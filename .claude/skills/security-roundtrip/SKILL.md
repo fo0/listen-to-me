@@ -48,7 +48,7 @@ The turn ends here, on the question table (CLAUDE.md → _Chat Layout_): which f
 
 `issue-roundtrip` → _From the pick to the PR_, `P0` first, and on top of it:
 
-1. **A regression test per fix** that fails without it, where the project has tests.
+1. **A regression test per fix** that fails without it, where the project has tests. The test that already covers the unit gets it as a new case.
 2. **The review runs `basic-sec-review` on the branch**, by an agent that wrote none of the fixes.
 3. **A `P0` or `P1` the user leaves open** goes to `BACKLOG.md` with the user named as the deferring party — not in a public repo.
 
