@@ -7419,6 +7419,7 @@ def _hotkeys_route_to_their_own_source():
 
         def __init__(self, state=STATE_IDLE, source=SOURCE_MIC):
             self.state, self._recording_id, self._source = state, 2, source
+            self._held_take = 0
             self._processing_started = time.monotonic()
             self.cfg = {
                 "hotkey_mode": "toggle",
@@ -7495,6 +7496,16 @@ def _hotkeys_route_to_their_own_source():
     app.state = STATE_RECORDING
     app._handle("hotkey_release", None)
     assert app.finished == 1
+    # A press that was the start of a shortcut (#300) discards the take it
+    # started, and no other: not the other source's, not one started by a click.
+    app._handle("hotkey_shortcut", SOURCE_SYSTEM)
+    assert app.cancelled == 0
+    app._handle("hotkey_shortcut", SOURCE_MIC)
+    assert app.cancelled == 1
+    app._recording_id += 1
+    app._handle("hotkey_press", SOURCE_MIC)
+    app._handle("hotkey_shortcut", SOURCE_MIC)
+    assert app.cancelled == 1, "a shortcut discarded a take started by a click"
 
     # A press for either source while the previous take is still being
     # transcribed gets the same feedback: the user is speaking into a dead mic,
@@ -11427,6 +11438,69 @@ def _hold_ends_with_the_first_key_up():
                 hk.stop()
 
 
+def _hold_press_of_a_shortcut_is_taken_back():
+    """Ctrl+Alt as a hold-mode hotkey goes down with every Ctrl+Alt+X (#300):
+    the press is taken back and its release reports nothing, so the few words
+    said meanwhile are not inserted. Not for the keys the app itself sends to
+    mute an app, the ones of the other hotkey or a key seconds later."""
+    from listen_to_me import hotkeys, integrations
+
+    combo, down, up = "<ctrl>+<alt>", ("+ctrl_l", "+alt_l"), ("-alt_l", "-ctrl_l")
+    patched = "_wait_for_quiet_modifiers", "_TAP_HOLD_S"
+    real = [getattr(integrations, name) for name in patched]
+    real_limit = hotkeys._SHORTCUT_WITHIN_S
+    integrations._wait_for_quiet_modifiers, integrations._TAP_HOLD_S = lambda: True, 0
+    with _fake_pynput() as send:
+        mute = integrations.MuteIntegrations(
+            {"hotkey": combo, "hotkey_mode": "hold", "system_audio": {"hotkey": ""}}
+        )
+        fired: list = []
+        hk = hotkeys.Hotkeys(
+            lambda: fired.append("+"), lambda: fired.append("-"), mute.holds,
+            mutes=True, on_shortcut=lambda: fired.append("x"),
+        )
+
+        def run(*events, registered=combo, other=""):
+            fired.clear()
+            hk.register(registered, "hold", other)
+            send(*events)
+            send.settle()
+            return "".join(fired)
+
+        try:
+            assert run(*down, *up) == "+-"
+            assert run(*down, "+x", "-x", "+x", "+alt_l", "-x", *up) == "+x", fired
+            send(*down, *up)
+            send.settle()
+            assert "".join(fired) == "+x+-", "the next press is a take"
+            assert run(*down, "+shift_r", "+x", *up) == "+x", fired  # Ctrl+Alt+Shift+X
+            assert run("+x", *down, "-x", *up) == "+-", "a key held before is no shortcut"
+            assert run(*down, "!+x", "!-x", *up) == "+-", "a synthesized key counted"
+            larger = "<ctrl>+<alt>+<shift>+<space>"
+            assert run(*down, "+shift_r", "+space", "-space", *up, other=larger) == "+-", fired
+            # A key of its own in the hotkey: whoever holds that one dictates.
+            keys = *down, "+space", "+x", "-x", "-space", *up
+            assert run(*keys, registered="<ctrl>+<alt>+<space>") == "+-", fired
+            hotkeys._SHORTCUT_WITHIN_S = 0.0
+            assert run(*down, "+x", *up) == "+-", "a late key cost the take"
+            hotkeys._SHORTCUT_WITHIN_S = real_limit
+            target = {"name": "OBS", "enabled": True, "mode": "hold", "hotkey": "<shift>+<f9>"}
+            for send.x11 in (False, True):
+                assert run(*down) == "+"
+                send.sent.clear()
+                mute._activate(0, [target])
+                assert len(send.sent) == 2, send.sent
+                mute._deactivate(0)
+                send(*up)
+                send.settle()
+                assert "".join(fired) == "+-", (send.x11, fired)
+        finally:
+            hk.stop()
+            hotkeys._SHORTCUT_WITHIN_S = real_limit
+            for name, value in zip(patched, real):
+                setattr(integrations, name, value)
+
+
 def _alt_counts_while_shift_is_down():
     """X11 reports an Alt pressed or let go under Shift as Meta. The Shift of a
     push-to-mute keybind is down for the whole take, so a hotkey with Alt could
@@ -11499,6 +11573,7 @@ def _hotkey_change_waits_for_the_release():
                 on_recording_start=lambda: None, on_recording_stop=lambda: None
             )
             self.takes: list = []
+            self._recording_id = 0
             self.hotkeys, self.system_hotkeys = (
                 Hotkeys(
                     lambda source=source: self._handle("hotkey_press", source),
@@ -32975,6 +33050,8 @@ _LIGHT_CHECKS = [
      _hotkey_modifier_only_toggle),
     ("the larger of two hotkeys wins", _larger_hotkey_wins),
     ("a held hotkey ends with the first key up", _hold_ends_with_the_first_key_up),
+    ("a hold press that starts a shortcut is taken back",
+     _hold_press_of_a_shortcut_is_taken_back),
     ("Alt counts while Shift is down", _alt_counts_while_shift_is_down),
     ("a hotkey change waits for the release", _hotkey_change_waits_for_the_release),
     ("hotkeys route to their own source", _hotkeys_route_to_their_own_source),
