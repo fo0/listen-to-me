@@ -19,6 +19,8 @@ import tempfile
 import traceback
 from pathlib import Path
 
+from .selftest_plain_box import message_boxes_show_typed_text
+
 
 # --------------------------------------------------------------- checks
 
@@ -12865,11 +12867,11 @@ def _manual_update_waits_for_a_running_take():
                         box.deleteLater()
                     return QMessageBox.StandardButton.No
 
-            settings_ui.QMessageBox = _Box
+            real_box, settings_ui.QMessageBox = settings_ui.QMessageBox, _Box
             try:
                 window.reject()
             finally:
-                settings_ui.QMessageBox = QMessageBox
+                settings_ui.QMessageBox = real_box
             assert len(asked) == 1 and "Cancel the update" in asked[0], asked
             assert waiting("the open dialog is closed"), "No on the question dropped the update"
             window._install_ready_update()
@@ -33221,6 +33223,7 @@ _LIGHT_CHECKS = [
     ("section opens and folds", _section_opens_and_folds),
     ("section header follows the color scheme", _section_header_follows_the_color_scheme),
     ("settings search reaches into folded sections", _search_reaches_into_folded_sections),
+    ("settings boxes show what the user typed", message_boxes_show_typed_text),
     ("settings pages step with Ctrl+Tab", _settings_pages_step_with_ctrl_tab),
     ("settings search takes Ctrl+F", _settings_search_takes_ctrl_f),
     ("page keys work from the sidebar", _page_keys_work_from_the_sidebar),

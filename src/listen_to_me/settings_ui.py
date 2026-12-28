@@ -38,7 +38,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
-    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -152,6 +151,7 @@ from .mute_target_row import MuteTargetRow
 # reaches nothing heavy at import time — `audio` keeps numpy behind
 # TYPE_CHECKING, and Qt is already loaded by this module.
 from .overlay import ANCHOR_ICON, ICON_SIZES, PREVIEW_ANCHORS, icon_size, preview_anchor
+from .plain_box import PlainMessageBox as QMessageBox
 from .prompt_window import (
     _CHARS_PER_TOKEN_ESTIMATE,
     PROMPT_TOKEN_BUDGET,
