@@ -232,6 +232,20 @@ def looking_around_changes_nothing() -> None:
             pick_backend(window, "openai")
             assert window._collect() == window._saved_snapshot, (fallback, detour)
 
+    # Ticked and unticked again on the way: still only a look.
+    def local(cfg) -> None:
+        cfg["cloud"]["openai"]["api_key"] = "sk-secret"
+        cfg["vram_fallback"].update(backend="openvino", openvino_device="npu")
+
+    for change, detour in ((local, "openai"), (hosted(backend="openvino"), "faster-whisper")):
+        with _window(change) as window:
+            main = window._selected_backend()
+            pick_backend(window, detour)
+            window.fallback_card.enabled_box.setChecked(True)
+            window.fallback_card.enabled_box.setChecked(False)
+            pick_backend(window, main)
+            assert window._collect() == window._saved_snapshot, (main, detour)
+
     with _window(hosted()) as window:
         combo = window.cloud_fields.model_combo
         combo.setCurrentIndex(combo.count() - 1)

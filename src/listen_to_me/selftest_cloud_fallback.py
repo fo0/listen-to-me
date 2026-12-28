@@ -212,6 +212,21 @@ def cloud_outage_is_about_one_engine() -> None:
         assert "This recording" in app.notes[-1], app.notes
 
 
+    # Three outages in a row are none of the next engine's.
+    cfg = cloud_config("openai", enabled=True, backend="faster-whisper")
+    with _app(cfg) as (app, fallback):
+        app.provider["take"] = "busy"
+        for _round in range(3):
+            _take(app)
+            _check(app)
+            fallback.ask_now()
+            _check(app)
+        cfg["backend"] = "google"
+        fallback.sync()
+        _take(app)
+        assert fallback._outages.current.wait == 60, fallback._outages.current.wait
+
+
 def _saved_meanwhile(cfg, engine, audio) -> str:
     """The take of `engine`, with another key saved before it fails."""
     try:

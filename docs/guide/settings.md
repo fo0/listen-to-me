@@ -92,7 +92,7 @@ one replaces the model, device and folder rows with what a provider needs:
 initial prompt, to the server named under the model. Google is told not to store
 it. Nothing is sent while you are still speaking, so live typing and the live
 preview stay off. Every take is billed to your key by the provider; recordings of
-more than five minutes are sent in parts.
+more than about five minutes are sent in parts.
 
 **How it travels:** encrypted, except to a LiteLLM address that starts with
 `http://` on another computer; the line under the model then says that the

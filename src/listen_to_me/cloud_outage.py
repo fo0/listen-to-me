@@ -76,6 +76,8 @@ class OutageWatch:
         """`transcriber` just failed a take with `exc`; ask again in `wait`
         seconds, or later when it came back and failed again before."""
         with self._lock:
+            if transcriber is not self._failed:
+                self._in_a_row = 0
             wait = min(wait * 2 ** min(self._in_a_row, 10), max(wait, _LONGEST_WAIT_S))
             self._in_a_row += 1
             self._failed = transcriber

@@ -167,7 +167,8 @@ def _request(
     # An uncompressed answer: see http_body on why.
     headers = {"Accept-Encoding": "identity"}
     answer = within + seconds / 4
-    connect = max(_MIN_CONNECT_S, within)
+    # A host often has two addresses, tried in turn: time for a dead first one.
+    connect = max(2 * _MIN_CONNECT_S, within)
     uploaded_by = time.monotonic() + connect + within + seconds
     begun = threading.Event()
     if body is not None:
@@ -183,8 +184,7 @@ def _request(
             data=body,
             headers=headers,
             auth=sign if key else None,
-            # Half, because a host often has two addresses, tried in turn.
-            timeout=(max(_MIN_CONNECT_S, within / 2), answer),
+            timeout=(connect / 2, answer),
             proxies=direct,
             verify=netutil.verify(),
             stream=True,

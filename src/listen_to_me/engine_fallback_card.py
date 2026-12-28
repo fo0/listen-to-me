@@ -102,8 +102,10 @@ class EngineFallbackCard:
         self._main = str(cfg["backend"])  # the main engine as selected, saved or not
         # The fallback engine as somebody chose it, and whether that was for a
         # hosted main engine. `main_changed` fits it to another one, which must
-        # not outlast a look at that one.
+        # not outlast a look at that one. `_ticked` is what `_on_enabled` stored
+        # and what stood there before.
         self._keep()
+        self._ticked: tuple = (None, None)
 
         self.box = QGroupBox("Fallback engine")
         form = QFormLayout(self.box)
@@ -271,7 +273,12 @@ class EngineFallbackCard:
 
     def _on_enabled(self, on: bool) -> None:
         if on:
+            before = self._chosen, self._chosen_for_hosted
             self._keep()  # switched on with what it shows
+            self._ticked = self._chosen, before
+        elif self._chosen is self._ticked[0]:
+            # Only a look: nothing was edited or applied since.
+            self._chosen, self._chosen_for_hosted = self._ticked[1]
         self._sync_enabled()
 
     # ------------------------------------------------------------- the engine
