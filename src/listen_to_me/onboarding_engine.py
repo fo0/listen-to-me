@@ -235,7 +235,11 @@ class EnginePage(QWizardPage):
     def __init__(self, cfg, language, probe=None):
         super().__init__()
         self.setTitle("Transcription engine")
-        self.setSubTitle("Which engine runs the speech model — locally, on this PC.")
+        self.setSubTitle(
+            "Which engine turns your speech into text."
+            if is_cloud(cfg["backend"])
+            else "Which engine runs the speech model — locally, on this PC."
+        )
         self.cfg = cfg
         self._language = language
         self._probe = probe

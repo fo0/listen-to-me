@@ -1,12 +1,13 @@
 # Listen To Me 🎙️
 
-Push-to-talk voice typing for your desktop — fully local, open source.
+Push-to-talk voice typing for your desktop — local by default, open source.
 
 > 🇩🇪 **Deutsch:** [Kurzanleitung auf Deutsch →](README.de.md)
 
 Press a hotkey, speak, press it again: your words are transcribed by a **local
 Whisper model** and inserted **at the cursor of whatever field is focused** —
-in _every_ application, from a small system-tray app. No cloud, no account.
+in _every_ application, from a small system-tray app. No cloud and no account,
+unless you choose a cloud engine yourself.
 
 <!-- TODO: screenshot or GIF of a dictation (tray icon + floating icon + inserted text) -->
 
@@ -33,9 +34,9 @@ right-click it → **Settings…**
 
 ## Features
 
-- **100 % local speech recognition** with
+- **Local speech recognition** with
   [faster-whisper](https://github.com/SYSTRAN/faster-whisper); models download
-  automatically on first use.
+  automatically on first use, and what you say stays on your PC.
 - **Global hotkey** as toggle or true push-to-talk (hold).
 - **Records what the computer plays** — a call, a meeting, a video — on a
   second hotkey. [More →](docs/guide/system-audio.md)
@@ -43,6 +44,9 @@ right-click it → **Settings…**
   as a safety net when inserting fails.
 - **Fast engines:** NVIDIA CUDA, Intel GPU/NPU via OpenVINO, and Parakeet for
   maximum speed — with automatic CPU fallback.
+- **Cloud engines if you want them:** OpenAI, Google Gemini or your own LiteLLM
+  proxy, with your API key and a fallback engine for the time the provider
+  cannot be reached. [More →](docs/guide/settings.md#cloud-engines)
 - **Optional LLM cleanup** through any OpenAI-compatible API, e.g. a local
   Ollama. [More →](docs/guide/assistant.md)
 - **Mutes Discord, Zoom, Teams & co.** while you dictate.

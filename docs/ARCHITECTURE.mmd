@@ -41,7 +41,8 @@ flowchart TD
         Transcriber("Transcriber — faster-whisper"):::backend
         TranscriberOV("OpenVinoTranscriber — OpenVINO GenAI (Intel GPU/NPU)"):::backend
         TranscriberPK("ParakeetTranscriber — Parakeet TDT via onnx-asr (v3 or the German fine-tune)"):::backend
-        EngineFallback("EngineFallback — swaps App.transcriber for a second engine (NPU/CPU) while the NVIDIA card's VRAM is at or above the threshold; vram-check thread reads NVML"):::backend
+        TranscriberCloud("CloudTranscriber — OpenAI, Google Gemini or LiteLLM, only if the user selects one (cloud_providers / cloud_client)"):::backend
+        EngineFallback("EngineFallback — swaps App.transcriber for a second engine while the NVIDIA card's VRAM is full or a hosted main engine does not answer; fallback-check thread reads NVML or asks the provider"):::backend
         ParakeetModels["parakeet_models — Parakeet model registry: which files a model needs, the pinned download"]:::backend
         Fillers("fillers — is the whole transcript one of the invented silence phrases?"):::backend
         Hallucination("hallucination — judges invented text: foreign-script segments, repetition loops, prompt echo"):::backend
@@ -66,6 +67,7 @@ flowchart TD
     subgraph "External"
         HF{{"Hugging Face — model download"}}:::external
         LLM{{"OpenAI-compatible API (Ollama, ...)"}}:::external
+        CloudSTT{{"Hosted speech-to-text (api.openai.com, Gemini API, LiteLLM proxy)"}}:::external
         GH{{"GitHub Releases API"}}:::external
         OS{{"Focused window / other apps"}}:::external
         Loopback{{"Loopback / monitor input device — 'Monitor of …', Stereo Mix, BlackHole, '… [Loopback]'"}}:::external
@@ -119,9 +121,15 @@ flowchart TD
     App -->|"_process worker"| Transcriber
     App -->|"backend = openvino (factory)"| TranscriberOV
     App -->|"backend = parakeet (factory)"| TranscriberPK
+    App -->|"backend = openai / google / litellm (factory)"| TranscriberCloud
     App -->|"sync() at start and on save; engine_fallback event → apply() while idle"| EngineFallback
     EngineFallback -->|"post engine_fallback / notify"| Events
     EngineFallback -->|"create_transcriber(FallbackConfig) / unload()"| Transcriber
+    EngineFallback -->|"during an outage: ping()"| TranscriberCloud
+    Recorder -->|"audio frames"| TranscriberCloud
+    TranscriberCloud -->|"the finished take as WAV"| CloudSTT
+    TranscriberCloud -->|"verify="| Net
+    Settings -->|"Test connection: list the models"| CloudSTT
     Settings -->|"Engine page: fallback card, status_text()"| EngineFallback
     Recorder -->|"audio frames"| Transcriber
     Recorder -->|"audio frames"| TranscriberOV
@@ -229,6 +237,7 @@ flowchart TD
     click Transcriber "src/listen_to_me/transcriber.py"
     click TranscriberOV "src/listen_to_me/transcriber_openvino.py"
     click TranscriberPK "src/listen_to_me/transcriber_parakeet.py"
+    click TranscriberCloud "src/listen_to_me/transcriber_cloud.py"
     click EngineFallback "src/listen_to_me/engine_fallback.py"
     click Assistant "src/listen_to_me/assistant.py"
     click Injector "src/listen_to_me/injector.py"

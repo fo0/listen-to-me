@@ -2,7 +2,7 @@
 
 A **second global hotkey** records what the computer _plays_ instead of what
 the microphone hears: a call, a meeting, a video, a voice message. The
-recording goes through the same local model and the text is inserted at the
+recording goes through the same engine and the text is inserted at the
 cursor just like a dictation — same toggle/hold behaviour, its own device, its
 own maximum length (**900 s = 15 minutes** by default, because a recorded
 meeting is not a dictation) and its own assistant prompt.

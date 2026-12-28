@@ -79,7 +79,7 @@ Python >=3.10 (CI 3.12) · PySide6 (Qt 6) · faster-whisper (+ optional OpenVINO
 
 ## Project Overview
 
-**Listen To Me** is a push-to-talk voice-typing tray app: a hotkey records, a Whisper model transcribes **locally**, the text lands at the cursor of the focused field. A second hotkey records **what the computer plays**, via a loopback input device (ADR-0009/0010). Windows-first. Features: `docs/guide/`.
+**Listen To Me** is a push-to-talk voice-typing tray app: a hotkey records, a Whisper model transcribes **locally** (hosted only by choice, ADR-0015), the text lands at the cursor of the focused field. A second hotkey records **what the computer plays**, via a loopback input device (ADR-0009/0010). Windows-first. Features: `docs/guide/`.
 
 ## Project Structure
 

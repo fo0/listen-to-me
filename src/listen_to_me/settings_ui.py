@@ -7354,7 +7354,7 @@ class SettingsWindow(QDialog):
         else:
             tip = (
                 "Pick an audio or video file of up to an hour, such as a voice memo or a "
-                "recorded call. It is transcribed on this computer, and the transcript "
+                "recorded call. It is transcribed with the engine in use, and the transcript "
                 "appears in this list."
             )
         self.history_file_button.setToolTip(tip)
