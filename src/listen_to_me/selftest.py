@@ -11427,6 +11427,43 @@ def _hold_ends_with_the_first_key_up():
                 hk.stop()
 
 
+def _alt_counts_while_shift_is_down():
+    """X11 reports an Alt pressed or let go under Shift as Meta. The Shift of a
+    push-to-mute keybind is down for the whole take, so a hotkey with Alt could
+    not stop it (BACKLOG 98). Elsewhere Alt stays Alt, and that code is
+    another key."""
+    import types
+
+    from listen_to_me import hotkeys
+
+    real_sys = hotkeys.sys
+    with _fake_pynput() as send:
+        from pynput.keyboard import KeyCode
+
+        def alt(kind, vk):
+            for listener in list(send.started):
+                listener.deliver(kind, KeyCode(vk=vk), False)
+
+        try:
+            for platform, works in (("linux", True), ("win32", False)):
+                hotkeys.sys = types.SimpleNamespace(platform=platform)
+                for mode, vk in (("toggle", 0xFFE7), ("toggle", 0xFFE8), ("hold", 0xFFE7)):
+                    fired: list = []
+                    hk = hotkeys.Hotkeys(lambda: fired.append("+"), lambda: fired.append("-"))
+                    hk.register("<ctrl>+<alt>+<space>", mode)
+                    send("+ctrl_l")
+                    alt("+", vk)
+                    send("+space")
+                    assert fired == ["+"] * works, (platform, mode, vk, fired)
+                    alt("-", vk)
+                    send.settle()
+                    released = ["-"] * (works and mode == "hold")
+                    assert fired == ["+"] * works + released, (platform, mode, vk, fired)
+                    hk.stop()
+        finally:
+            hotkeys.sys = real_sys
+
+
 def _hotkey_change_waits_for_the_release():
     """Settings saved while a hold-mode hotkey is down leave its listener alone
     until the key is up and the take is over (B24): a new one never saw the key
@@ -32938,6 +32975,7 @@ _LIGHT_CHECKS = [
      _hotkey_modifier_only_toggle),
     ("the larger of two hotkeys wins", _larger_hotkey_wins),
     ("a held hotkey ends with the first key up", _hold_ends_with_the_first_key_up),
+    ("Alt counts while Shift is down", _alt_counts_while_shift_is_down),
     ("a hotkey change waits for the release", _hotkey_change_waits_for_the_release),
     ("hotkeys route to their own source", _hotkeys_route_to_their_own_source),
     ("an unknown source is logged, not answered silently",

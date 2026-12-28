@@ -38,6 +38,8 @@ _RECHECK_AFTER_S = 1.0
 # wait before its first repeat is the long one: a fraction of a second unless
 # the user slowed it down (see Hotkeys.held).
 _REPEATS_WITHIN_S = 2.0
+# What X11 calls the left and the right Alt while Shift is down (Meta_L, Meta_R).
+_X11_META_VKS = (0xFFE7, 0xFFE8)
 
 
 def _modifier_keys(keyboard) -> set:
@@ -70,6 +72,17 @@ def _chord_keys(combo: str) -> list:
         key if getattr(key, "vk", None) is None else plain.get(key.vk, key)
         for key in keyboard.HotKey.parse(combo)
     ]
+
+
+def _name_alt_under_shift(listener, alt) -> None:
+    """Have `listener` report an Alt pressed or let go while Shift is down as
+    `alt`. On X11 it is another symbol then, which pynput matches to no "<alt>":
+    with a push-to-mute keybind like Shift+F8, whose Shift the app holds during
+    the take, a hotkey with Alt could not stop that take any more."""
+    canonical = listener.canonical
+    listener.canonical = (
+        lambda key: alt if getattr(key, "vk", None) in _X11_META_VKS else canonical(key)
+    )
 
 
 class Hotkeys:
@@ -137,6 +150,8 @@ class Hotkeys:
             self._listener = keyboard.Listener(on_press=handlers[0], on_release=handlers[1])
         else:
             self._listener = keyboard.GlobalHotKeys({combo: self._on_press})
+        if sys.platform not in ("win32", "darwin"):
+            _name_alt_under_shift(self._listener, keyboard.Key.alt)
         self._listener.start()
         log.info("hotkey registered: %s (mode=%s)", combo, mode)
 
