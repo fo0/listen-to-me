@@ -31,6 +31,7 @@ Normally CI's job — run locally only when debugging packaging:
 
 ```bash
 pyinstaller --noconfirm --clean --onefile --windowed --name ListenToMe \
+  --add-data "CHANGELOG.md;." \
   --collect-all faster_whisper --collect-all ctranslate2 \
   --collect-all onnxruntime --collect-all av src/listen_to_me/__main__.py
 ```
