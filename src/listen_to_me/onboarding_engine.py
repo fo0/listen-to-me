@@ -65,6 +65,7 @@ from .choices import (
     openvino_alternative,
     openvino_supports_model,
 )
+from .cloud_providers import is_cloud
 from .qtutil import elastic_combo, elastic_label
 from .widgets import InfoButton
 
@@ -234,7 +235,11 @@ class EnginePage(QWizardPage):
     def __init__(self, cfg, language, probe=None):
         super().__init__()
         self.setTitle("Transcription engine")
-        self.setSubTitle("Which engine runs the speech model — locally, on this PC.")
+        self.setSubTitle(
+            "Which engine turns your speech into text."
+            if is_cloud(cfg["backend"])
+            else "Which engine runs the speech model — locally, on this PC."
+        )
         self.cfg = cfg
         self._language = language
         self._probe = probe
@@ -305,6 +310,9 @@ class EnginePage(QWizardPage):
         form.setContentsMargins(_INDENT, 0, 0, 0)
         self.backend_combo = QComboBox()
         self.backend_combo.addItems([label for _, label in BACKENDS])
+        if is_cloud(self.cfg["backend"]):
+            # Not offered here (ADR-0015), but one in use stays what it is.
+            self.backend_combo.addItem(backend_label(self.cfg["backend"]))
         self.backend_combo.setCurrentText(backend_label(self.cfg["backend"]))
         self.backend_combo.setToolTip(
             "faster-whisper accelerates on NVIDIA GPUs (CUDA); OpenVINO on Intel "
@@ -582,11 +590,12 @@ class EnginePage(QWizardPage):
         backend = backend_from_label(self.backend_combo.currentText())
         openvino = backend == "openvino"
         parakeet = backend == "parakeet"
+        cloud = is_cloud(backend)
         form = self._engine_form
-        form.setRowVisible(self.device_combo, not openvino)
+        form.setRowVisible(self.device_combo, not (openvino or cloud))
         form.setRowVisible(self.ov_device_combo, openvino)
         # Parakeet runs its own models; the Whisper presets do not apply.
-        form.setRowVisible(self.model_combo, not parakeet)
+        form.setRowVisible(self.model_combo, not (parakeet or cloud))
         form.setRowVisible(self.pk_model_combo, parakeet)
 
         model = model_from_label(self.model_combo.currentText())
@@ -614,6 +623,8 @@ class EnginePage(QWizardPage):
 
     @staticmethod
     def _note_text(backend: str, swapped_out: str | None) -> str:
+        if is_cloud(backend):
+            return "Uses the API key and the model from Settings → Engine."
         if backend == "parakeet":
             # It ignores the language picked on the previous page, and a
             # wizard that accepts a choice and then drops it silently is

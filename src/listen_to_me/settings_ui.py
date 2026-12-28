@@ -73,10 +73,10 @@ from .autoconfig_text import (
     shown_value,
     unavailable_text,
 )
+from . import cloud_providers, grouped_combo
 from .choices import (
     AUTOCONFIG_FOCUSES,
     AUTOCONFIG_TARGETS,
-    BACKENDS,
     CLIPBOARD_COPY_MODES,
     COMPUTE_TYPES,
     CUSTOM_MODEL_LABEL,
@@ -116,6 +116,8 @@ from .choices import (
     testable_microphone,
 )
 from .collapsible import Collapsible, reveal
+from .cloud_connections import CloudConnections
+from .cloud_engine_fields import CloudEngineFields
 from .cpuinfo import MAX_CPU_THREADS, resolve_cpu_threads
 from .config import (
     DEFAULT_ASSISTANT_PROMPT,
@@ -275,7 +277,7 @@ _HOTKEY_TEST_LINGER_MS = 1000
 
 # Status line under the Engine page's model/transcription test buttons while
 # nothing runs — restored whenever a "please wait" note is cleared.
-_DIAG_STATUS_IDLE = "Both buttons use the values currently entered — no Save needed."
+_DIAG_STATUS_IDLE = "Uses the values currently entered — no Save needed."
 # Settings → Engine → Detected hardware: how to get what the line says is missing.
 _CUDA_SETUP_TIP = (
     "An NVIDIA graphics card needs its driver and CUDA 12 (cuBLAS) — Help says how to set it up."
@@ -371,7 +373,7 @@ _SYSTEM_AUDIO_AUTO = "Automatic — the best loopback device, or nothing"
 # The group headings of the system-audio dropdown (#195). A flat list under a
 # card headed "System audio" is what the maintainer opened looking for their
 # outputs and found their microphones in; these say which half of the list is
-# which. Inserted as non-selectable, disabled rows (see `_sys_add_unselectable`)
+# which. Inserted as non-selectable, disabled rows (see `grouped_combo.add_unselectable`)
 # and deliberately free of any ":" — so even a Qt path that somehow made one
 # current has input_device_from_label parse it back to None rather than into a
 # device index.
@@ -401,7 +403,9 @@ _SYS_REFUSED = "No loopback device found — a recording would be refused."
 # copy loop in _apply_values and the merge below can never disagree about which
 # key is a section — a new section added to one and not the other would be
 # written flat and then overwritten by the merge.
-_NESTED_SECTIONS = ("overlay", "system_audio", "assistant", "integrations", "vram_fallback")
+_NESTED_SECTIONS = (
+    "overlay", "system_audio", "assistant", "integrations", "vram_fallback", "cloud",
+)
 
 # The choice lists (models, languages, backends, …) live in choices.py, shared
 # with the first-run onboarding wizard.
@@ -1131,7 +1135,7 @@ class SettingsWindow(QDialog):
         brand_name = QLabel(APP_NAME)
         brand_name.setObjectName("brandName")
         names.addWidget(brand_name)
-        brand_tag = QLabel("Local voice typing")
+        brand_tag = QLabel("Voice typing")
         brand_tag.setObjectName("brandTag")
         names.addWidget(brand_tag)
         bh.addLayout(names)
@@ -1430,6 +1434,7 @@ class SettingsWindow(QDialog):
         lets the user copy an error into a search. Always elastic: every value on
         the card comes from a probe and can be a path or a driver error."""
         label = QLabel(text)
+        label.setTextFormat(Qt.TextFormat.PlainText)
         label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
             | Qt.TextInteractionFlag.TextSelectableByKeyboard
@@ -1714,8 +1719,8 @@ class SettingsWindow(QDialog):
         nv = QVBoxLayout(network)
         nv.setSpacing(4)
         ssl_tip = (
-            "Skip TLS certificate verification for every connection: model downloads, "
-            "the assistant and updates. Only enable behind a corporate proxy that "
+            "Skip TLS certificate verification for every connection: model downloads, cloud "
+            "engines, the assistant and updates. Only enable behind a corporate proxy that "
             "intercepts HTTPS with its own (self-signed) certificate — connections are "
             "then encrypted but no longer authenticated. Updates are included, and an "
             "update replaces the program file, so only enable this in a network you trust."
@@ -1777,7 +1782,7 @@ class SettingsWindow(QDialog):
 
         engine, form = self._card("Backend and model")
         self.backend_combo = QComboBox()
-        self.backend_combo.addItems([label for _, label in BACKENDS])
+        grouped_combo.fill_backends(self.backend_combo)
         self._select_combo(self.backend_combo, backend_label(self.cfg["backend"]))
         backend_tip = (
             "The transcription engine. faster-whisper accelerates on NVIDIA GPUs via "
@@ -1786,7 +1791,8 @@ class SettingsWindow(QDialog):
             "OpenVINO/whisper-…-ov models (needs openvino-genai from source); "
             "Parakeet runs NVIDIA Parakeet TDT (25 languages, auto-detected) via "
             "ONNX Runtime (needs onnx-asr from source). The portable Windows build "
-            "ships all optional packages already."
+            "ships all optional packages already. A cloud engine sends each recording "
+            "to the provider and needs an API key."
         )
         self.backend_combo.setToolTip(backend_tip)
         elastic_combo(self.backend_combo)
@@ -1831,6 +1837,14 @@ class SettingsWindow(QDialog):
         elastic_combo(self.pk_model_combo)  # long items widen the page
         form.addRow("Parakeet model:", self.pk_model_combo)
 
+        # The hosted engines (ADR-0015): one set of connections for the window,
+        # which the fallback card below edits as well.
+        self.cloud = CloudConnections(self.cfg, self)
+        self.cloud_fields = CloudEngineFields(form, self.cloud, self.cfg)
+        self.cloud_fields.add_rows()
+        # The engine on this PC selected last, for the way back and the fallback.
+        self._local_backend = "faster-whisper"
+
         self.language_combo = QComboBox()
         self.language_combo.addItems([language_label(code) for code, _ in LANGUAGES])
         self._select_combo(self.language_combo, language_label(self.cfg["language"]))
@@ -1843,6 +1857,7 @@ class SettingsWindow(QDialog):
         # saying why would just look broken.
         self._speech_hint = self._hint("")
         form.addRow(self._speech_hint)
+        self.cloud_fields.add_destination()
 
         # What auto-configure and the defaults already answer, folded away. Only
         # the rows of the selected backend show (_on_backend_changed).
@@ -1961,6 +1976,11 @@ class SettingsWindow(QDialog):
         ):
             signal.connect(self._refresh_advanced_summary)
         layout.addWidget(engine)
+
+        # The second engine for the time the main one cannot be used (#524,
+        # #567): the card owns its widgets and answers the whole config section.
+        self.fallback_card = EngineFallbackCard(self, self.cfg)
+        layout.addWidget(self.fallback_card.box)
 
         status, sform = self._card("Detected hardware")
         self.hw_cuda_label = self._status_value("Not checked yet.")
@@ -2104,6 +2124,7 @@ class SettingsWindow(QDialog):
         dir_label = QLabel("Model folder:")
         dir_label.setBuddy(self.model_dir_edit)
         mform.addRow(dir_label, dir_row)
+        self._model_form, self._model_dir_row = mform, dir_row
         tools = QWidget()
         tv = QVBoxLayout(tools)
         tv.setContentsMargins(0, 0, 0, 0)
@@ -2149,15 +2170,11 @@ class SettingsWindow(QDialog):
         self.diag_progress.setAccessibleName("Model download and transcription test progress")
         tv.addWidget(self.diag_progress)
         self.diag_status = self._hint(_DIAG_STATUS_IDLE, elastic=True)
+        self.diag_status.setTextFormat(Qt.TextFormat.PlainText)  # a transcript, a server's error
         self.diag_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         tv.addWidget(self.diag_status)
         mform.addRow(tools)
         layout.addWidget(model_card)
-
-        # The second engine for the time the graphics memory is full (#524):
-        # the card owns its widgets and answers the whole config section.
-        self.fallback_card = EngineFallbackCard(self, self.cfg)
-        layout.addWidget(self.fallback_card.box)
 
         # Deliberately its own card, not a second field in the prompt box
         # below: that one is greyed out for the Parakeet backend (it has no
@@ -2846,6 +2863,10 @@ class SettingsWindow(QDialog):
                 info_name="About the live transcript preview",
             )
         )
+        self._live_preview_hint = self._hint("")
+        form.addRow(self._live_preview_hint)
+        self.chk_o_live.toggled.connect(self._update_live_preview_hint)
+        self._update_live_preview_hint()
         anchor_tip = (
             "Where both transcript previews above are drawn. “The floating icon” keeps "
             "them beside the icon. “The mouse pointer” follows your pointer across "
@@ -4124,8 +4145,10 @@ class SettingsWindow(QDialog):
             return  # a section header, not a page
         self.stack.setCurrentIndex(index)
         self._sync_find_setting_shortcut()
-        # A revealed API key does not outlive the visit to the Assistant page.
+        # A revealed API key does not outlive the visit to its page.
         self._set_api_key_shown(False)
+        self.cloud_fields.mask_key()
+        self.fallback_card.cloud_fields.mask_key()
         self._update_live_typing_hint()  # the muted apps may have changed since
         # Home always re-reads config + history — cheap, and it may have gone
         # stale while the user edited other pages or dictated.
@@ -4565,56 +4588,6 @@ class SettingsWindow(QDialog):
             "Refresh",
         )
 
-    def _sys_add_unselectable(self, text: str, announce: str) -> bool:
-        """Append a row to the system-audio dropdown that nothing can choose —
-        a group heading or a "none found" line — and report whether that
-        worked.
-
-        Qt combo boxes have no group headers, so a heading has to be a row, and
-        a row that can be picked is a bug with teeth: it parses to no index, so
-        choosing "Loopback devices" would silently switch the device back to
-        "Automatic" on the next Save. Clearing every flag is what prevents it —
-        Qt's arrow-key walk skips a row without `ItemIsSelectable`, the popup
-        refuses a click on a disabled one, and a screen reader announces it as
-        unavailable instead of as one of the devices. `AccessibleTextRole`
-        carries `announce`, because "greyed out, under a separator" has no
-        audible equivalent: the heading has to say that it is one.
-
-        The flags are read back rather than assumed (the house rule for
-        autostart and `Config.save` alike): the combo's model is Qt's own, and
-        a build that handed out one without `setFlags` would leave a selectable
-        heading behind. In that case the row is removed again — no heading is
-        better than a pickable one.
-        """
-        combo = self.sys_device_combo
-        combo.addItem(text)
-        row = combo.count() - 1
-        model = combo.model()
-        item = model.item(row) if hasattr(model, "item") else None
-        if item is not None:
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            item.setData(announce, Qt.ItemDataRole.AccessibleTextRole)
-        if bool(model.flags(model.index(row, 0)) & Qt.ItemFlag.ItemIsSelectable):
-            log.debug("could not make the dropdown row %r non-selectable — dropped", text)
-            combo.removeItem(row)
-            return False
-        return True
-
-    def _sys_add_group(self, heading: str) -> None:
-        """A group heading in the system-audio dropdown: a separator, then the
-        heading as a row nothing can choose (`_sys_add_unselectable`).
-
-        The separator is the visual half — Qt draws a real dividing line for
-        it, and it is skipped by every navigation path — and the heading row is
-        the half that says what the group is. A separator on its own carries no
-        text at all, so a screen reader would announce the grouping as nothing.
-        """
-        combo = self.sys_device_combo
-        combo.insertSeparator(combo.count())
-        if not self._sys_add_unselectable(heading, f"Group heading. {heading}"):
-            # Don't leave a dividing line introducing nothing.
-            combo.removeItem(combo.count() - 1)
-
     def _load_system_devices(self, scan=None) -> None:
         """Fill the system-audio dropdown, in two visible groups under an
         "Automatic" entry: the loopback candidates, then every other input
@@ -4672,19 +4645,20 @@ class SettingsWindow(QDialog):
         combo.clear()
         self._sys_absent_row = -1
         combo.addItem(_SYSTEM_AUDIO_AUTO)
-        self._sys_add_group(_SYS_GROUP_LOOPBACK)
+        grouped_combo.add_group(self.sys_device_combo, _SYS_GROUP_LOOPBACK)
         # Each row carries its device as a pick of it, whose name the label may
         # not show (a candidate is labelled with its output): Save stores it.
         for candidate in candidates:
             combo.addItem(device_label(candidate), Pick(candidate["index"], candidate["name"]))
         if not candidates:
-            self._sys_add_unselectable(
+            grouped_combo.add_unselectable(
+                self.sys_device_combo,
                 _SYS_NO_LOOPBACK_ROW, f"Not available. {_SYS_NO_LOOPBACK_ROW}"
             )
         ranked = {candidate["index"] for candidate in candidates}
         rest = [profile for profile in profiles if profile["index"] not in ranked]
         if rest:
-            self._sys_add_group(_SYS_GROUP_OTHER)
+            grouped_combo.add_group(self.sys_device_combo, _SYS_GROUP_OTHER)
             for profile in rest:
                 combo.addItem(device_label(profile), Pick(profile["index"], profile["name"]))
         current = _SYSTEM_AUDIO_AUTO
@@ -4710,10 +4684,10 @@ class SettingsWindow(QDialog):
                     if (device.name == pick.name if pick.name else device.index == pick.index)
                 ]
                 if unclear and pick.missing is None:
-                    self._sys_add_group(_SYS_GROUP_UNCONFIRMED)
+                    grouped_combo.add_group(self.sys_device_combo, _SYS_GROUP_UNCONFIRMED)
                     current = f"{pick.index}: {unclear[0]} (pick it again above to confirm it)"
                 else:
-                    self._sys_add_group(_SYS_GROUP_ABSENT)
+                    grouped_combo.add_group(self.sys_device_combo, _SYS_GROUP_ABSENT)
                     current = f"{pick.index}: (not available right now)"
                 combo.addItem(current, pick)
                 self._sys_absent_row = combo.count() - 1
@@ -5071,6 +5045,13 @@ class SettingsWindow(QDialog):
     def _diag_snapshot(self) -> dict:
         """The UI values the transcribers read, as a plain dict — so the
         diagnostics test exactly what is entered right now, saved or not."""
+        hosted = {}
+        if cloud_providers.is_cloud(self._selected_backend()):
+            hosted = {
+                "cloud_model": self.cloud_fields.model(),
+                "cloud": self.cloud.values(),
+                "vram_fallback": self.fallback_card.values(),  # how long to wait
+            }
         return {
             "backend": self._selected_backend(),
             "model": self._selected_model(),
@@ -5086,6 +5067,7 @@ class SettingsWindow(QDialog):
             "openvino_precision": choice_value(OPENVINO_PRECISIONS, self.ov_precision_combo.currentText()),
             "parakeet_quantization": choice_value(PARAKEET_QUANTIZATIONS, self.pk_quant_combo.currentText()),
             "parakeet_model": choice_value(PARAKEET_MODELS, self.pk_model_combo.currentText()),
+            **hosted,
         }
 
     def _set_hotkey_paused(self, paused: bool) -> None:
@@ -5735,6 +5717,12 @@ class SettingsWindow(QDialog):
         """
         runtime = self._runtime_of(getattr(self.app, "transcriber", None))
         running = running_config(self.app)
+        if cloud_providers.is_cloud(running["backend"]):
+            who = cloud_providers.describe(running)
+            if isinstance(running, FallbackConfig):
+                who = f"fallback engine ({who})"
+            self.hw_runtime_label.setText(who)
+            return
         if isinstance(running, FallbackConfig):
             text = f"fallback engine ({describe_transcriber(self.app.transcriber)}) — " + (
                 "the model loads on the next recording"
@@ -5814,15 +5802,18 @@ class SettingsWindow(QDialog):
         the selected engine could not. A missing card is an error only for the
         setup that asks for one."""
         name = {"openvino": "OpenVINO", "parakeet": "Parakeet"}.get(backend, "faster-whisper")
+        if cloud_providers.is_cloud(backend):
+            name = cloud_providers.provider_name(backend)
         who = f"the {name} backend"
         if info["error"]:
             return f"✗ could not check: {info['error']}"
         if info["available"]:
             count = info["count"]
             gpus = f"{count} CUDA GPU{'s' if count != 1 else ''}"
-            use = "does not use it" if backend == "openvino" else "can use it"
+            unused = backend == "openvino" or cloud_providers.is_cloud(backend)
+            use = "does not use it" if unused else "can use it"
             return f"✓ {gpus} found — {who} {use}."
-        if backend == "openvino":
+        if backend == "openvino" or cloud_providers.is_cloud(backend):
             return f"Not found — {who} does not need it."
         if device == "cuda":
             return "✗ Not found, but Device is set to cuda — choose auto or cpu."
@@ -7365,7 +7356,7 @@ class SettingsWindow(QDialog):
         else:
             tip = (
                 "Pick an audio or video file of up to an hour, such as a voice memo or a "
-                "recorded call. It is transcribed on this computer, and the transcript "
+                "recorded call. It is transcribed with the engine in use, and the transcript "
                 "appears in this list."
             )
         self.history_file_button.setToolTip(tip)
@@ -8366,12 +8357,24 @@ class SettingsWindow(QDialog):
         fw = backend == "faster-whisper"
         openvino = backend == "openvino"
         parakeet = backend == "parakeet"
+        cloud = cloud_providers.is_cloud(backend)
         swapped_out = self._reload_model_combo(backend)
         form, advanced = self._engine_form, self._engine_advanced_form
         # Each backend's own model list, in the same place. Hidden, the Whisper
         # model keeps its value for the way back.
-        form.setRowVisible(self.model_combo, not parakeet)
+        form.setRowVisible(self.model_combo, not (parakeet or cloud))
         form.setRowVisible(self.pk_model_combo, parakeet)
+        self.cloud_fields.show(backend if cloud else "")
+        # Nothing of it applies to an engine that does not run here.
+        form.setRowVisible(self.engine_advanced, not cloud)
+        for row in (self.hw_model_label, self._model_dir_row):
+            self._model_form.setRowVisible(row, not cloud)
+        self.model_download_button.setVisible(not cloud)
+        if not cloud:
+            self._local_backend = backend
+        self.fallback_card.main_changed(
+            backend, {**self._diag_snapshot(), "backend": self._local_backend}
+        )
         # Parakeet shares the CUDA/CPU device choice with faster-whisper; the
         # remaining Whisper decode options apply to faster-whisper only.
         advanced.setRowVisible(self.device_combo, fw or parakeet)
@@ -8399,6 +8402,7 @@ class SettingsWindow(QDialog):
         # it says so. The stored value is kept either way.
         self.chk_live_typing.setEnabled(fw)
         self._update_live_typing_hint()
+        self._update_live_preview_hint()
 
     def _refresh_advanced_summary(self, *_args) -> None:
         """Name the values of the folded "Advanced" rows, those the selected
@@ -8437,6 +8441,7 @@ class SettingsWindow(QDialog):
         learn from the label below that the model was switched along."""
         text = self._speech_hint_text(self._selected_backend(), swapped_out)
         self._speech_hint.setText(text)
+        self._engine_form.setRowVisible(self._speech_hint, bool(text))
         for combo in (self.backend_combo, self.model_combo):
             combo.setAccessibleDescription(f"{text} {combo.toolTip()}")
 
@@ -8445,6 +8450,8 @@ class SettingsWindow(QDialog):
         """The hint under the model dropdown: what the selected backend does
         with the model + language above it. Never leaves a narrowed list or a
         replaced selection unexplained — that would just look broken."""
+        if cloud_providers.is_cloud(backend):
+            return ""  # the rows of a hosted engine say where recordings go
         if backend == "parakeet":
             return (
                 "Parakeet handles the language itself; your Whisper model and language are kept."
@@ -8513,6 +8520,18 @@ class SettingsWindow(QDialog):
             "without a modifier, or turn live typing off."
         )
 
+    def _update_live_preview_hint(self, *_args) -> None:
+        """Say under the live preview box that the selected engine shows none
+        (`engine_fallback_config.live_preview`)."""
+        if getattr(self, "_live_preview_hint", None) is None:
+            return  # Engine is built before Overlay
+        unseen = self.chk_o_live.isChecked() and cloud_providers.is_cloud(self._selected_backend())
+        self._live_preview_hint.setText(
+            "Not shown while a cloud engine transcribes: each update would be a paid request."
+            if unseen else ""
+        )
+        self._live_preview_hint.setVisible(unseen)
+
     def _update_live_typing_hint(self, *_args) -> None:
         """Say under the live-typing box why it is greyed out or would stay
         off, instead of leaving that to the tooltip and a log line.
@@ -8530,7 +8549,9 @@ class SettingsWindow(QDialog):
         backend = self._selected_backend()
         text = ""
         if backend != "faster-whisper":
-            name = {"openvino": "OpenVINO", "parakeet": "Parakeet"}.get(backend, backend)
+            name = {"openvino": "OpenVINO", "parakeet": "Parakeet"}.get(
+                backend, cloud_providers.provider_name(backend)
+            )
             text = (
                 f"Not available with the {name} backend — live typing needs the "
                 "segment timing only faster-whisper provides. Your choice is kept; "
@@ -8829,6 +8850,8 @@ class SettingsWindow(QDialog):
                 "targets": [row.values() for row in self._target_rows],
             },
             "vram_fallback": self.fallback_card.values(),
+            "cloud_model": self.cloud_fields.model(),
+            "cloud": self.cloud.values(),
         }
 
     def _validate(self, values: dict) -> bool:
@@ -8956,6 +8979,20 @@ class SettingsWindow(QDialog):
                 # scrolls to the field.
                 self._go_to_setting("Assistant", widget)
                 return False
+
+        # A hosted engine without its key or model would fail every take; the
+        # one on the fallback card only counts while the card is on.
+        for fields in (self.cloud_fields, self.fallback_card.cloud_fields):
+            missing = fields.problem()
+            if missing is None or not (
+                fields is self.cloud_fields or values["vram_fallback"]["enabled"]
+            ):
+                continue
+            widget, reason = missing
+            self._go_to_setting("Engine", widget)
+            QMessageBox.critical(self, APP_NAME, f"The engine is not complete — {reason}.")
+            widget.setFocus()
+            return False
 
         # Only enabled mute targets need a valid keybind; a disabled row may be
         # left half-configured without blocking Save.

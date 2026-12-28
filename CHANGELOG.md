@@ -14,6 +14,17 @@ changes at a glance.
 
 ### Added
 
+- **Cloud engines (Beta).** Settings → Engine → **Backend** offers OpenAI, Google
+  Gemini and LiteLLM beside the engines on this PC, each with your own API key.
+  The model list hides what cannot transcribe, rates the rest with up to three
+  stars and marks a recommendation; models of a LiteLLM proxy are recognised by
+  what the proxy says about them. Nothing changes unless you select one, and the
+  page names the server your recordings go to. Saved as `cloud` and
+  `cloud_model`. (#567)
+- **The fallback engine covers a cloud provider that does not answer.** The
+  recording that ran into it is transcribed with the fallback engine, and the
+  app returns to the provider by itself. The card on the Engine page is now
+  called **Fallback engine**. (#567)
 - **Choose when the stop sound plays.** Settings → General → **Stop sound**
   plays it **When the recording stops** (the default) or **When the text is
   ready**. Saved as `beep_stop_at`. (#558)

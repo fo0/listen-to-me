@@ -3,8 +3,9 @@
 Everything Listen To Me does, in detail. The short version is in the
 [README](../../README.md).
 
-- **100 % local speech recognition** — [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
-  (CTranslate2), no cloud, no account. Models are downloaded automatically on
+- **Local speech recognition** — [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+  (CTranslate2), no cloud, no account, unless you select a cloud engine
+  yourself. Models are downloaded automatically on
   first use. The model is loaded **while you are still speaking**, not after
   you stop, so the first dictation of a session no longer waits for it between
   the last word and the inserted text.
@@ -21,7 +22,7 @@ Everything Listen To Me does, in detail. The short version is in the
   modifier, in a window or menu of this app, or while the hotkey is paused
   cancels nothing, and neither does it end a system-audio recording.
 - **A second hotkey records what the computer plays** — a call, a meeting, a
-  video: the playback is transcribed by the same local model and inserted at
+  video: the playback is transcribed by the same engine and inserted at
   the cursor just like a dictation — or, with _Insert the transcript at the
   cursor_ unticked, copied to the clipboard instead, since a meeting's text
   arrives when the cursor has long moved on — with its own device, its own
@@ -366,6 +367,16 @@ Everything Listen To Me does, in detail. The short version is in the
   primeline's German fine-tune of it, even more accurately in German, and with
   FluidVoice's **Fluid Speech Pro**, more accurately in all 25 languages at
   about half the CPU speed.
+- **Cloud engines** (Beta) — OpenAI, Google Gemini or a LiteLLM proxy instead of
+  a model on this PC, each with your own API key (Settings → Engine). The model
+  list marks a recommendation, rates the models with up to three stars and hides
+  what cannot transcribe. Off unless you select one: a recording goes to the
+  provider you picked and to nobody else.
+  Details: [Settings](settings.md#cloud-engines).
+- **A fallback engine for a provider that does not answer** — with a cloud
+  engine as the main one, a second engine takes over when the provider cannot be
+  reached, is at its limit or refuses the key. The recording that ran into it is
+  transcribed as well, and the app returns by itself once the provider answers.
 - **A fallback engine while the graphics memory is full** — off by default
   (Settings → Engine). The app reads the NVIDIA card's VRAM usage every 5 s
   and, at or above 70 % (both adjustable), transcribes with a second engine —

@@ -143,12 +143,26 @@ DEFAULTS: dict = {
     # autoconfig_target; an unknown value counts as balanced
     # (autoconfig.normalize_focus). The setup wizard always uses balanced.
     "autoconfig_focus": "balanced",
-    # A second engine for the time the graphics card's memory (VRAM) is nearly
-    # full (#524): the engine above is the primary one, and while the card's
-    # usage is at or above threshold_percent the app transcribes with the
-    # engine in this section instead — typically an Intel NPU or the CPU — and
-    # unloads the primary model, so its memory goes to whichever program
-    # filled the card. See engine_fallback.py.
+    # The model of a hosted engine (`backend` openai / google / litellm); empty =
+    # the provider's recommended one (cloud_providers.default_model).
+    "cloud_model": "",
+    # The connections to the hosted providers (ADR-0015), shared by the main and
+    # the fallback engine. A recording is sent to the provider a `backend` key
+    # names, and to nobody else. The keys are stored in plain text, like
+    # assistant.api_key.
+    "cloud": {
+        "openai": {"api_key": ""},
+        "google": {"api_key": ""},
+        # The address of the proxy, with or without "/v1"; any other server with
+        # OpenAI's /v1/audio/transcriptions works as well.
+        "litellm": {"base_url": "", "api_key": ""},
+    },
+    # A second engine for the time the one above cannot be used: a local main
+    # engine while the graphics card's memory (VRAM) is nearly full (#524) — its
+    # model is then unloaded, so its memory goes to whichever program filled the
+    # card — and a hosted one while the provider does not answer (#567). See
+    # engine_fallback.py and cloud_outage.py. The section keeps the name it had
+    # before the second reason.
     "vram_fallback": {
         "enabled": False,
         # VRAM usage of the card in percent, the app's own model included, at
@@ -158,6 +172,13 @@ DEFAULTS: dict = {
         "threshold_percent": 70,
         # Seconds between two readings (1–600).
         "interval_seconds": 5,
+        # Seconds a hosted engine may stay silent before it counts as
+        # unreachable (3–120); a long recording gets more, and without a fallback
+        # engine it is at least 30.
+        "cloud_timeout_seconds": 10,
+        # Seconds between two questions whether it answers again (10–3600),
+        # asked only while it did not.
+        "cloud_retry_seconds": 60,
         # The fallback engine: the same keys, with the same values, as the
         # engine keys above. Everything else (language, prompt, beam size,
         # model folder, CPU threads) is shared with the primary engine.
@@ -169,6 +190,7 @@ DEFAULTS: dict = {
         "openvino_precision": "int8",
         "parakeet_model": "parakeet-tdt-0.6b-v3",
         "parakeet_quantization": "int8",
+        "cloud_model": "",
     },
     # PortAudio input device index, null = system default.
     "input_device": None,

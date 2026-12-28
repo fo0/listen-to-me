@@ -34,6 +34,7 @@ import time
 
 from . import netutil
 from .audio import SAMPLE_RATE
+from .cloud_client import UNREACHABLE, CloudError
 from .disk_writer import Write, Writer
 from .failed_takes import start_purge
 from .failed_takes_text import (
@@ -268,9 +269,17 @@ class TakeEngine:
     def __init__(self, app):
         self._app = app
         self.transcriber = app.transcriber
+        self._pinned = False
+
+    def replace(self, transcriber) -> None:
+        """Go on with `transcriber`, whatever `app.transcriber` is: the engine
+        that stands in for one that failed (`EngineFallback.stand_in`)."""
+        self.transcriber, self._pinned = transcriber, True
 
     def current(self):
         """The transcriber to use for the next step."""
+        if self._pinned:
+            return self.transcriber
         latest = self._app.transcriber
         # getattr: `App._process` runs on stubs that load nothing.
         if latest is not self.transcriber and not getattr(self.transcriber, "loaded", False):
@@ -289,6 +298,11 @@ def transcribe(app, engine: TakeEngine, audio, *, auto_retry: bool) -> str:
     decode that outlived its join) — the second attempt then runs on the
     model as it is. A second failure is raised to the caller's failure path.
 
+    A hosted engine that failed is not asked twice while there is another one:
+    the take goes to that right away (`EngineFallback.stand_in`), with or
+    without the setting. Without one, only a provider that did not answer is
+    worth a second attempt; a refusal stays one.
+
     Not for a CUDA-library error: all three backends already fall back to the
     CPU and retry inside `ensure_loaded` / `transcribe`, so one that still
     arrives here is the one that fallback could not recover from — a second
@@ -306,13 +320,27 @@ def transcribe(app, engine: TakeEngine, audio, *, auto_retry: bool) -> str:
             transcriber.ensure_loaded(notify=app.notify, progress=app.progress)
         return transcriber.transcribe(audio, notify=app.notify, progress=app.progress)
 
+    # getattr: `App._process` runs on stubs that predate the fallback.
+    fallback = getattr(app, "engine_fallback", None)
+    if fallback is not None:
+        known = fallback.engine_for_take(engine.current())
+        if known is not engine.transcriber:
+            engine.replace(known)
     try:
-        return attempt()
+        text = attempt()
+        if fallback is not None:
+            fallback.take_worked(engine.transcriber)
+        return text
     except Exception as exc:
+        other = fallback.stand_in(exc, engine.transcriber) if fallback is not None else None
+        if other is not None:
+            engine.replace(other)
+            return attempt()
         if (
             not auto_retry
             or not _setting(app, "transcription_auto_retry", False)
             or is_cuda_library_error(exc)
+            or (isinstance(exc, CloudError) and exc.kind != UNREACHABLE)
         ):
             raise
         log.warning("transcription failed (%s) — trying once more", _error_of(exc), exc_info=True)

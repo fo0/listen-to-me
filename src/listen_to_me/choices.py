@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 
+from .cloud_providers import CLOUD_BACKENDS
+
 log = logging.getLogger(__name__)
 
 # German fine-tune of large-v3-turbo (CTranslate2 conversion of
@@ -128,7 +130,10 @@ LANGUAGES = [
 DEVICES = ["auto", "cpu", "cuda"]
 COMPUTE_TYPES = ["auto", "int8", "int8_float16", "float16", "float32"]
 
-# (backend id, label shown in the dropdown)
+# (backend id, label shown in the dropdown) — the engines that run on this PC.
+# The hosted ones are `cloud_providers.CLOUD_BACKENDS`: listed on their own, so
+# that whatever recommends or offers an engine by itself (Auto-configure, the
+# setup wizard) never offers one that sends recordings away (ADR-0015).
 BACKENDS = [
     ("faster-whisper", "faster-whisper — NVIDIA GPU (CUDA) / CPU"),
     ("openvino", "OpenVINO — Intel GPU / NPU / CPU"),
@@ -391,7 +396,7 @@ def choice_labels(choices: list[tuple[str, str]]) -> list[str]:
 
 
 def backend_label(backend: str) -> str:
-    for backend_id, label in BACKENDS:
+    for backend_id, label in (*BACKENDS, *CLOUD_BACKENDS):
         if backend_id == backend:
             return label
     return backend
@@ -454,7 +459,7 @@ def choice_value(choices: list[tuple[str, str]], label: str) -> str:
 
 
 def backend_from_label(label: str) -> str:
-    for backend, full_label in BACKENDS:
+    for backend, full_label in (*BACKENDS, *CLOUD_BACKENDS):
         if label == full_label:
             return backend
     return "faster-whisper"

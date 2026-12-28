@@ -48,6 +48,7 @@ from .choices import (
     microphone_in_combo,
     testable_microphone,
 )
+from .cloud_providers import is_cloud
 from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .keymap import readable_keys
@@ -295,7 +296,9 @@ class OnboardingWizard(QWizard):
     def _build_speech_page(self) -> QWizardPage:
         page = _Page(
             "Spoken language",
-            "The language you dictate in — speech is recognized locally, no cloud.",
+            "The language you dictate in."
+            if is_cloud(self.cfg["backend"])
+            else "The language you dictate in — speech is recognized locally, no cloud.",
         )
         form = _form(page)
         self.language_combo = QComboBox()

@@ -62,9 +62,9 @@ outdated one. Two obligations make the coverage checkable:
 - [ ] The text injector (`pynput` type / clipboard paste) does not execute content — it only inserts; confirm no eval/exec of transcript or assistant output
 - [ ] No `shell=True`, no `eval`/`exec`, no `pickle.loads` of untrusted data
 
-### Network (assistant + updater)
+### Network (hosted engines + assistant + updater)
 
-- [ ] Only the model download (once per model), the assistant (opt-in) and the updater (on by default, switchable: `update_check_on_start`, `auto_update`) reach the network (ADR-0008, ADR-0014), and each fails soft: a failed download fails the take with a notification, a failed assistant call leaves the raw transcript, a failed background update check goes to the log alone (**Check now** shows the failure on the Updates page), a failed automatic install notifies and keeps the running version
+- [ ] Only the model download (once per model), a hosted engine the user selected (`cloud_client.py`), the assistant (opt-in) and the updater (on by default, switchable: `update_check_on_start`, `auto_update`) reach the network (ADR-0014, ADR-0015), and each fails soft: a failed download fails the take with a notification, a hosted engine that does not answer hands the take to the fallback engine or fails it with a notification, a failed assistant call leaves the raw transcript, a failed background update check goes to the log alone (**Check now** shows the failure on the Updates page), a failed automatic install notifies and keeps the running version
 - [ ] Updater downloads over HTTPS; the downloaded executable is validated (size/URL from the GitHub Releases API, not an arbitrary user URL) before the self-swap
 - [ ] No SSRF: the assistant `base_url` is user-configured (local by default) — do not add code that fetches arbitrary URLs from transcript content
 - [ ] `requests` calls have timeouts (assistant uses `cfg["assistant"]["timeout"]`)

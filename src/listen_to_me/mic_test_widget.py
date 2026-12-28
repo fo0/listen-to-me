@@ -136,6 +136,8 @@ class StatusLabel(QLabel):
         super().__init__(parent)
         self._form: QFormLayout | None = None
         self.setProperty("role", "hint")
+        # The message can be a server's: never as HTML, which loads pictures.
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         elastic_label(self)
         self.setVisible(False)

@@ -16,6 +16,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from . import netutil
 from .choices import SOURCE_MIC, SOURCE_SYSTEM
 from .config import clamp_setting
+from .http_body import read_body
 
 log = logging.getLogger(__name__)
 
@@ -24,17 +25,10 @@ log = logging.getLogger(__name__)
 _TIMEOUT_RANGE = (5, 600)
 _TEMPERATURE_RANGE = (0.0, 2.0)
 
-# How much of a response is ever read, and in which pieces. `requests`' own
-# `timeout` bounds a single socket read, not the transfer, and `Response.json()`
-# buffers a body of any size — so an endpoint that dribbles one byte every few
-# seconds, or answers with a gigabyte, never trips the timeout and parks the
-# `process` worker thread for good. `App.state` then stays "processing" until
-# the app is restarted, and every hotkey press until then is refused. The
-# configured timeout therefore doubles as a wall clock over the whole read.
-# 1 MiB is far above a refined dictation (a few KiB) and far below anything
-# that could exhaust memory.
+# How much of a response is ever read. 1 MiB is far above a refined dictation (a
+# few KiB) and far below anything that could exhaust memory. The configured
+# timeout doubles as a wall clock over the whole read (`http_body`).
 _MAX_RESPONSE_BYTES = 1024 * 1024
-_READ_CHUNK_BYTES = 8192
 
 
 class AssistantError(RuntimeError):
@@ -42,65 +36,11 @@ class AssistantError(RuntimeError):
 
 
 def _read_body(response, deadline: float) -> bytes:
-    """The response body, capped at `_MAX_RESPONSE_BYTES` and given up on once
-    `deadline` (a `time.monotonic()` value) has passed.
-
-    Both limits raise `AssistantError`, which is what the caller in
-    ``app._process`` already turns into "assistant failed" plus the raw
-    transcript — the dictation still lands at the cursor.
-
-    Read with ``raw.read1``, not ``iter_content``: that one hands a chunk over
-    only once it is *full* (or the stream ended), so a reply that arrives one
-    byte per second kept this loop inside a single call for as long as it took
-    to finish — the deadline below was never looked at, and a 5 s timeout
-    became minutes of "processing" (#489). ``read1`` returns what one socket
-    read delivered. A read that delivers nothing is still bounded by the
-    socket timeout `requests` was given, so a plain transfer ends after the
-    configured timeout plus at most one such read. (`refine` asks for an
-    uncompressed body for that reason: while decompressing, urllib3 keeps
-    reading inside one ``read1`` call for as long as the decoder yields
-    nothing.)
-
-    urllib3 has ``read1`` from 2.2 on, and `requests` still accepts older
-    ones: there the body is read the old way — unbounded against a trickle,
-    but working — rather than failing every take with an AttributeError.
-
-    Reading ``raw`` directly also means urllib3's own errors arrive here
-    unwrapped (``iter_content`` turned them into `requests` exceptions): a
-    stalled read is reported as the timeout it is, anything else as a broken
-    response, instead of a connection-pool repr in the notification.
-    """
-    try:
-        from urllib3.exceptions import HTTPError as _TransportError
-        from urllib3.exceptions import ReadTimeoutError as _ReadTimeout
-    except ImportError:  # no urllib3 without requests; nothing to translate
-        _TransportError = _ReadTimeout = ()  # type: ignore[assignment]
-
-    read1 = getattr(response.raw, "read1", None)
-    if read1 is None:
-        pieces = response.iter_content(_READ_CHUNK_BYTES)
-    else:
-        pieces = iter(lambda: read1(_READ_CHUNK_BYTES, decode_content=True), b"")
-    chunks: list[bytes] = []
-    size = 0
-    try:
-        for chunk in pieces:
-            if chunk:
-                chunks.append(chunk)
-                size += len(chunk)
-                if size > _MAX_RESPONSE_BYTES:
-                    raise AssistantError(
-                        f"the assistant response exceeded {_MAX_RESPONSE_BYTES // 1024} KiB"
-                    )
-            # Checked after every read: a stalled transfer is exactly a
-            # stream that keeps arriving without finishing.
-            if time.monotonic() > deadline:
-                raise AssistantError("the assistant did not finish its response in time")
-    except _ReadTimeout as exc:
-        raise AssistantError("the assistant did not finish its response in time") from exc
-    except _TransportError as exc:
-        raise AssistantError("the assistant's response broke off before it was complete") from exc
-    return b"".join(chunks)
+    """`http_body.read_body` with the assistant's limit. Both of its limits
+    raise `AssistantError`, which is what the caller in ``app._process`` already
+    turns into "assistant failed" plus the raw transcript — the dictation still
+    lands at the cursor."""
+    return read_body(response, deadline, _MAX_RESPONSE_BYTES, "the assistant", AssistantError)
 
 
 # The connection is shared by both recording sources (see profile()).

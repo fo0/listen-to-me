@@ -36,6 +36,7 @@ from PySide6.QtWidgets import QLabel, QMenu, QVBoxLayout, QWidget
 from . import APP_NAME
 from .audio import SAMPLE_RATE, band_levels
 from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
+from .engine_fallback_config import live_preview
 from .history import preview_text
 from .keymap import hotkey_label
 from .menu_keys import menu_text
@@ -1376,7 +1377,7 @@ class Overlay:
         self.apply_fade()
         if state == "recording":
             self._level_timer.start(_LEVEL_POLL_MS)
-            if self.app.cfg["overlay"]["live_preview"]:
+            if live_preview(self.app):
                 # `live_preview` alone on purpose — the anchor decides whether
                 # the icon has to be up, not this line. But note that this is
                 # only *the bubble*: what fills it is App._start_recording's

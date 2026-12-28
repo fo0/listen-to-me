@@ -299,7 +299,7 @@ def apply_insecure_ssl(enabled: bool) -> None:
     if enabled and changed:
         log.warning(
             "insecure_ssl enabled — TLS certificates are NOT verified "
-            "(model downloads, assistant, updates)"
+            "(model downloads, cloud engines, assistant, updates)"
         )
         try:
             import urllib3

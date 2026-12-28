@@ -19,6 +19,10 @@ import tempfile
 import traceback
 from pathlib import Path
 
+from .selftest_cloud import LIGHT_CHECKS as _CLOUD_CHECKS
+from .selftest_cloud import pick_backend as _pick_backend
+from .selftest_cloud_fallback import LIGHT_CHECKS as _CLOUD_FALLBACK_CHECKS
+from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_plain_box import message_boxes_show_typed_text
 
 
@@ -4982,7 +4986,10 @@ def _take_keeps_its_engine_through_a_save():
 
         stub.transcriber, new = _Engine("old"), _Engine("new")
         stub.engine_fallback = types.SimpleNamespace(
-            take_failed=lambda exc, transcriber: calls.append((transcriber.name, "blamed"))
+            take_failed=lambda exc, transcriber: calls.append((transcriber.name, "blamed")),
+            engine_for_take=lambda transcriber: transcriber,
+            take_worked=lambda transcriber: None,
+            stand_in=lambda exc, transcriber: None,
         )
         App._process(stub, [0.0] * (2 * SAMPLE_RATE), None, SOURCE_MIC)
         return calls
@@ -18989,8 +18996,9 @@ def _overlay_page_is_two_cards():
             assert left(reset) > icon.width() // 2, "not at the right of its row"
             assert seconds.text() == "6 s", seconds.text()
 
+            # Its one line of text is for a cloud engine, and empty without.
             hints = [w.text() for w in page.findChildren(QLabel) if w.property("role") == "hint"]
-            assert not hints, hints
+            assert not any(hints), hints
             tips = {b.accessibleName(): b.toolTip() for b in page.findChildren(InfoButton)}
             assert "right-click" in tips["About the floating icon"], tips
             for tip in (tips["About resetting icon position"], reset.toolTip()):
@@ -23546,15 +23554,15 @@ def _settings_engine_offers_the_parakeet_model_and_cpu_threads():
         assert clean, "a freshly opened window reported unsaved changes"
 
         form, advanced = window._engine_form, window._engine_advanced_form
-        for index, (backend, _label) in enumerate(BACKENDS):
-            window.backend_combo.setCurrentIndex(index)
+        for backend, _label in BACKENDS:
+            _pick_backend(window, backend)
             parakeet, fw = backend == "parakeet", backend == "faster-whisper"
             assert form.isRowVisible(combo) is parakeet, backend
             assert form.isRowVisible(window.model_combo) is not parakeet, backend
             assert advanced.isRowVisible(window.pk_quant_combo) is parakeet, backend
             assert advanced.isRowVisible(spin) is fw, backend
             assert advanced.isRowVisible(window.beam_spin) is fw, backend
-        window.backend_combo.setCurrentIndex(0)  # the saved backend again
+        _pick_backend(window, "faster-whisper")  # the saved backend again
 
         # Edited values are collected, for Save and for the diagnostics alike,
         # and read as unsaved.
@@ -23578,7 +23586,7 @@ def _settings_engine_offers_the_parakeet_model_and_cpu_threads():
                 return cls.StandardButton.No
 
         window.model_dir_edit.setText(tmp)
-        window.backend_combo.setCurrentIndex([b for b, _ in BACKENDS].index("parakeet"))
+        _pick_backend(window, "parakeet")
         real_box = _settings_module.QMessageBox
         _settings_module.QMessageBox = _FakeQuestionBox
         saved = window._saved_snapshot
@@ -23644,8 +23652,8 @@ def _settings_engine_folds_its_expert_options():
                 "openvino": (openvino, "Device auto · precision int8"),
                 "parakeet": (parakeet, "Device auto · precision int8"),
             }
-            for index, (backend, _label) in enumerate(BACKENDS):
-                window.backend_combo.setCurrentIndex(index)
+            for backend, _label in BACKENDS:
+                _pick_backend(window, backend)
                 rows, summary = expected[backend]
                 assert section._summary == summary, (backend, section._summary)
                 folded = window._collect()
@@ -23658,7 +23666,7 @@ def _settings_engine_folds_its_expert_options():
                 assert window._collect() == folded, "opening a section changed a value"
                 section.set_expanded(False)
                 phrases.set_expanded(False)
-            window.backend_combo.setCurrentIndex(0)
+            _pick_backend(window, "faster-whisper")
 
             window.device_combo.setCurrentText("cpu")
             window.compute_combo.setCurrentText("int8")
@@ -23720,25 +23728,25 @@ def _settings_hardware_lines_judge_the_entered_setup():
             assert "CUDA 12" in cuda.toolTip() and "pip install" in openvino.toolTip()
             window.device_combo.setCurrentText("cuda")
             assert roles() == ("error", ""), roles()
-            window.backend_combo.setCurrentIndex(1)  # OpenVINO: no use for CUDA
+            _pick_backend(window, "openvino")  # OpenVINO: no use for CUDA
             assert roles() == ("", "error"), roles()
-            window.backend_combo.setCurrentIndex(2)  # Parakeet shares the device
+            _pick_backend(window, "parakeet")  # Parakeet shares the device
             assert roles() == ("error", ""), roles()
             window.device_combo.setCurrentText("auto")
-            window.backend_combo.setCurrentIndex(0)
+            _pick_backend(window, "faster-whisper")
             assert roles() == ("", ""), roles()
 
             npu = {"installed": True, "devices": [{"device": "NPU", "name": "AI Boost"}], "error": None}
             probed(openvino=npu)
             assert roles() == ("", "success") and not openvino.toolTip(), roles()
-            window.backend_combo.setCurrentIndex(1)
+            _pick_backend(window, "openvino")
             window.ov_device_combo.setCurrentText("gpu")
             assert roles()[1] == "error" and "No GPU" in openvino.text(), openvino.text()
             window.ov_device_combo.setCurrentText("npu")
             assert roles()[1] == "success", openvino.text()
             probed(openvino=dict(npu, devices=[]))
             assert roles()[1] == "error"
-            window.backend_combo.setCurrentIndex(0)
+            _pick_backend(window, "faster-whisper")
             assert roles()[1] == "", openvino.text()
 
             failed = {"available": False, "count": 0, "error": "driver broken"}
@@ -23845,9 +23853,9 @@ def _settings_prompt_window_hint():
         assert hint.isHidden() and not edit.accessibleDescription()
 
         edit.setPlainText(long_prompt)
-        window.backend_combo.setCurrentIndex([b for b, _ in BACKENDS].index("parakeet"))
+        _pick_backend(window, "parakeet")
         assert not edit.isEnabled() and not hint.isEnabled()
-        window.backend_combo.setCurrentIndex(0)
+        _pick_backend(window, "faster-whisper")
         assert edit.isEnabled() and hint.isEnabled()
         window.force_close()
 
@@ -27297,7 +27305,7 @@ def _gui_construction():
         # The Parakeet backend ignores the Whisper preset, the spoken language
         # and the initial prompt — those inputs must read as inactive instead of
         # silently doing nothing. (Values are kept, so the dialog stays clean.)
-        window.backend_combo.setCurrentIndex(2)  # Parakeet
+        _pick_backend(window, "parakeet")
         assert not window.model_combo.isEnabled()
         assert not window.language_combo.isEnabled()
         assert not window.initial_prompt_edit.isEnabled()
@@ -27308,7 +27316,7 @@ def _gui_construction():
         # explain itself in the tooltip only.
         assert not window._live_typing_hint.isHidden()
         assert "Parakeet" in window._live_typing_hint.text(), window._live_typing_hint.text()
-        window.backend_combo.setCurrentIndex(0)  # back to faster-whisper
+        _pick_backend(window, "faster-whisper")
         assert window.language_combo.isEnabled() and window.initial_prompt_edit.isEnabled()
         assert window.model_combo.isEnabled() and window.chk_live_typing.isEnabled()
         assert "Parakeet" not in window._speech_hint.text()
@@ -27534,7 +27542,7 @@ def _gui_construction():
 
         window._fill_model_combo("faster-whisper", GERMAN_TURBO_CT2)
         window._model_index = window.model_combo.currentIndex()
-        window.backend_combo.setCurrentIndex(1)  # OpenVINO
+        _pick_backend(window, "openvino")
         assert window._selected_model() == "large-v3-turbo"
         assert window.model_combo.findText(model_label(GERMAN_TURBO_CT2)) < 0
         assert GERMAN_TURBO_CT2 in window._speech_hint.text()
@@ -27575,11 +27583,11 @@ def _gui_construction():
         assert window._selected_model() == before
         assert window.model_combo.currentIndex() == window._model_index
 
-        window.backend_combo.setCurrentIndex(0)  # back to faster-whisper
+        _pick_backend(window, "faster-whisper")
         assert model_from_label(window.model_combo.currentText()) == GERMAN_TURBO_CT2
         # A pick by hand — even re-picking the swapped-in model — cancels the
         # restore, so the hint must stop promising it.
-        window.backend_combo.setCurrentIndex(1)  # OpenVINO again: swapped
+        _pick_backend(window, "openvino")  # OpenVINO again: swapped
         assert "comes back" in window._speech_hint.text(), window._speech_hint.text()
         # The switch is made on the backend dropdown, where the focus stays: it
         # says what happened to the model, for a screen reader.
@@ -27589,7 +27597,7 @@ def _gui_construction():
         window._on_model_activated(window.model_combo.currentIndex())
         assert "comes back" not in window._speech_hint.text(), window._speech_hint.text()
         assert "comes back" not in window.backend_combo.accessibleDescription()
-        window.backend_combo.setCurrentIndex(0)
+        _pick_backend(window, "faster-whisper")
         assert window._selected_model() == "large-v3-turbo"
         window._fill_model_combo("faster-whisper", saved_model)
         window._model_index = window.model_combo.currentIndex()
@@ -28305,16 +28313,16 @@ def _gui_construction():
         assert engine.backend_combo.focusPolicy() == Qt.FocusPolicy.StrongFocus
         assert not engine.model_combo.isEditable()  # read-only — presets only
         engine.manual_radio.setChecked(True)
-        engine.backend_combo.setCurrentIndex(1)  # OpenVINO → Intel device row
+        _pick_backend(engine, "openvino")  # OpenVINO → Intel device row
         assert "OpenVINO" in engine._engine_note.text()
         # Parakeet ignores the language chosen on the previous wizard page and
         # runs its own models — the page must say so instead of dropping the
         # choice silently, and offer its model instead of Whisper's.
-        engine.backend_combo.setCurrentIndex(2)  # Parakeet
+        _pick_backend(engine, "parakeet")
         assert "Parakeet" in engine._engine_note.text()
         assert engine._engine_form.isRowVisible(engine.pk_model_combo)
         assert not engine._engine_form.isRowVisible(engine.model_combo)
-        engine.backend_combo.setCurrentIndex(0)  # back to faster-whisper
+        _pick_backend(engine, "faster-whisper")
         assert not engine._engine_note.text()
         assert not engine.backend_combo.accessibleDescription()
         assert not engine._engine_form.isRowVisible(engine.pk_model_combo)
@@ -28324,14 +28332,14 @@ def _gui_construction():
         # model that works, says so, and restores the original when the backend
         # moves on (#112).
         engine._fill_model_combo("faster-whisper", GERMAN_TURBO_CT2)
-        engine.backend_combo.setCurrentIndex(1)  # OpenVINO
+        _pick_backend(engine, "openvino")
         assert model_from_label(engine.model_combo.currentText()) == "large-v3-turbo"
         assert GERMAN_TURBO_CT2 in engine._engine_note.text()
         for combo in (engine.backend_combo, engine.model_combo):
             said = combo.accessibleDescription()
             assert said == f"{engine._engine_note.text()} {combo.toolTip()}", said
         assert engine.model_combo.findText(model_label(GERMAN_TURBO_CT2)) < 0  # filtered out
-        engine.backend_combo.setCurrentIndex(0)  # back to faster-whisper
+        _pick_backend(engine, "faster-whisper")
         assert model_from_label(engine.model_combo.currentText()) == GERMAN_TURBO_CT2
         engine._fill_model_combo("faster-whisper", "small")
         wizard._apply()
@@ -32914,6 +32922,7 @@ def _engine_fallback_card():
     import copy
     from types import SimpleNamespace
 
+    from listen_to_me.cloud_connections import CloudConnections
     from listen_to_me.config import DEFAULTS
     from listen_to_me.engine_fallback_card import EngineFallbackCard, recommend_fallback
 
@@ -32938,6 +32947,7 @@ def _engine_fallback_card():
     probes: list[int] = []
     window = SimpleNamespace(
         app=SimpleNamespace(engine_fallback=None),
+        cloud=CloudConnections(cfg),
         _hw_last=None,
         _hw_busy=False,
         _refresh_hw_status=lambda: probes.append(1),
@@ -32963,7 +32973,7 @@ def _engine_fallback_card():
             return [combo.itemText(row) for row in range(combo.count())]
 
         assert items(card.device_combo) == ["cpu"], "the NVIDIA card is the one that is full"
-        card.backend_combo.setCurrentIndex(1)  # OpenVINO
+        _pick_backend(card, "openvino")
         assert items(card.device_combo) == ["auto", "cpu", "gpu", "npu"]
         assert card.device_combo.currentText() == "npu"
         card.device_combo.setCurrentIndex(card.device_combo.findText("cpu"))
@@ -32975,7 +32985,7 @@ def _engine_fallback_card():
         )
         assert set(values) == set(DEFAULTS["vram_fallback"]), "one shape, whatever is shown"
 
-        card.backend_combo.setCurrentIndex(2)  # Parakeet
+        _pick_backend(card, "parakeet")
         assert card.model_combo.count() >= 2 and "parakeet" in card.model_combo.itemText(0)
         card.model_combo.setCurrentIndex(1)
         assert card.values()["parakeet_model"] == "parakeet-primeline-de"
@@ -33427,6 +33437,9 @@ _LIGHT_CHECKS = [
     ("help categorization and deep-linking", _help_categorization_and_deep_linking),
     ("overlay live preview line cap", _overlay_live_preview_line_cap),
     ("Qt UI construction", _gui_construction),
+    *_CLOUD_CHECKS,
+    *_CLOUD_FALLBACK_CHECKS,
+    *_CLOUD_UI_CHECKS,
 ]
 
 def _insecure_hub_client_builds():

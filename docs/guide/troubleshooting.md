@@ -120,9 +120,35 @@ The app downloads the ONNX export
 of [FluidVoice-Labs/fluid-speech-pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro),
 licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/).
 
+## A cloud engine does not transcribe
+
+**Test connection** (_Settings → Engine_) shows what the provider says, without
+a recording:
+
+- **`… did not accept the API key`** — a wrong or expired key, or one without
+  the right to transcribe. A subscription (ChatGPT Plus, Gemini Advanced) has no
+  API key; create one on the provider's developer site.
+- **`… is at its limit for this key`** — too many requests, or the budget is used
+  up. The fallback engine takes over until the provider answers again.
+- **`… has a problem (HTTP 5xx)`** or no connection — an outage, or a proxy in
+  between. **Settings → General → Ignore SSL certificate errors** covers these
+  connections as well.
+- **`LiteLLM redirects to …`** — the address is not the final one. The app
+  follows no redirect, so that a recording cannot end up somewhere else; enter
+  the address it names.
+- **`Connected, no compatible models`** — the provider offers no speech-to-text
+  model for this key. Switch **Compatible only** off in the model list to see
+  what it does offer. A LiteLLM model that is listed as something else needs
+  `model_info.mode: audio_transcription` in the proxy's configuration.
+
+Without a fallback engine the recording is kept like any failed one
+(_Settings → History_) and can be transcribed again.
+
 ## The fallback engine never activates
 
-**Fallback engine while the graphics memory is full** (_Settings → Engine_)
+With a cloud main engine it takes over when a recording fails; nothing is asked
+as long as recordings work. For an engine on this PC, the
+**Fallback engine** (_Settings → Engine_)
 reads the VRAM usage through the NVIDIA driver's NVML library, and only on the
 first NVIDIA card. The status line under the card says what the check sees
 (what is saved, so press **Apply** after a change):
@@ -132,7 +158,7 @@ first NVIDIA card. The status line under the card says what the check sees
   the main engine stays active and the fallback never takes over. A
   notification says so once per reason.
 - **`Graphics memory: … % of … GB in use — main engine active.`** — the check
-  works and the usage is below **Switch at**. The threshold counts the whole
+  works and the usage is below **Graphics memory at**. The threshold counts the whole
   card, this app's own model included; lower it for an earlier switch.
 - **It switched, but does not come back** — the way back needs the usage, with
   the main model counted back in, to stay 5 points below the threshold for
@@ -141,12 +167,12 @@ first NVIDIA card. The status line under the card says what the check sees
 ## SSL certificate errors behind a corporate proxy
 
 Corporate proxies often intercept HTTPS with their own (self-signed)
-certificate. Python does not trust it, so the model download, the update check
-and the assistant fail with errors like `CERTIFICATE_VERIFY_FAILED` or
-`SSLError`. If that hits you, enable **Settings → General → Ignore SSL
+certificate. Python does not trust it, so the model download, the update check,
+the assistant and a cloud engine fail with errors like
+`CERTIFICATE_VERIFY_FAILED` or `SSLError`. If that hits you, enable **Settings → General → Ignore SSL
 certificate errors (corporate proxy)** — it disables TLS certificate
 verification for **every** connection the app makes: the model downloads from
-Hugging Face, the assistant API and the updater.
+Hugging Face, the cloud engines, the assistant API and the updater.
 
 **Security note:** with the option enabled, those connections are still
 encrypted but no longer authenticated — a man-in-the-middle would not be

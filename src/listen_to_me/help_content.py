@@ -133,18 +133,50 @@ you press <b>Apply</b> or <b>Save</b>, and your spoken language is never changed
 """,
     },
     {
+        "id": "cloud",
+        "category": "Engines & Hardware",
+        "title": "Transcribe with a cloud engine (OpenAI, Google Gemini, LiteLLM)",
+        "body": """
+<p>Speech is recognized on this PC unless you select a cloud engine under
+<b>Settings → Engine → Backend</b>. Each recording then goes to that provider,
+together with the spoken language and your initial prompt, and the provider bills
+your key. The line under the model names the server.</p>
+<ul>
+<li><b>API key:</b> create one on
+<a href="https://platform.openai.com/api-keys">platform.openai.com</a> or
+<a href="https://aistudio.google.com/apikey">aistudio.google.com</a>. A ChatGPT
+or Gemini subscription is not an API key. For LiteLLM, enter the address of the
+proxy and its key.</li>
+<li><b>Test connection</b> asks for the provider's models. It sends no recording
+and costs nothing.</li>
+<li><b>Model:</b> the list shows what can transcribe, best rated first. The stars
+come from a benchmark that is mostly English.</li>
+<li><b>Not available:</b> <a href="#live-typing">live typing</a> and the live
+preview, because each update would be a paid request.</li>
+<li>The <a href="#vram-fallback">fallback engine</a> keeps you dictating while the
+provider cannot be reached.</li>
+</ul>
+""",
+    },
+    {
         "id": "vram-fallback",
         "category": "Engines & Hardware",
-        "title": "Keep dictating while the graphics memory is full (fallback engine)",
+        "title": "Keep dictating when the engine cannot be used (fallback engine)",
         "body": """
-<p>A game, a local AI model or a render job can fill the graphics card's memory
-(VRAM), and the transcription model on that card then loads slowly or not at
-all. <b>Settings → Engine → Fallback engine while the graphics memory is
-full</b> lets the app step aside by itself.</p>
+<p>With <b>Settings → Engine → Fallback engine</b> on, a second engine takes over
+while the main one cannot be used, and the app returns by itself.</p>
+<p><b>A <a href="#cloud">cloud engine</a></b> is left when the provider does not
+answer in time, is at its limit or refuses the key. The recording that ran into
+it is transcribed with the fallback engine right away. The app then asks the
+provider every minute (<b>Try again every</b>) whether it answers again;
+<b>Try now</b> asks at once.</p>
+<p><b>An engine on this PC</b> is left while the graphics memory is full. A game,
+a local AI model or a render job can fill the graphics card's memory (VRAM), and
+the transcription model on that card then loads slowly or not at all.</p>
 <ul>
 <li>While the option is on, the app reads the VRAM usage of the NVIDIA graphics
 card every few seconds (<b>Check every</b>).</li>
-<li>At or above <b>Switch at</b> (70&nbsp;% by default) it transcribes with the
+<li>At or above <b>Graphics memory at</b> (70&nbsp;% by default) it transcribes with the
 <b>fallback engine</b> &mdash; an Intel NPU or the processor &mdash; and unloads
 the main model, so its memory goes to the program that needs it.</li>
 <li>The threshold counts the whole card, this app's own model included. The app
@@ -311,8 +343,8 @@ improves both accuracy and speed on Whisper backends.</li>
         "title": "Recording system audio (calls, meetings, videos)",
         "body": """
 <p>A second global hotkey records what your computer <i>plays</i> &mdash; calls,
-meetings, videos, or voice messages &mdash; and transcribes it locally with the
-same model. Configure it under <b>Settings → Audio → System audio</b> (empty
+meetings, videos, or voice messages &mdash; and transcribes it with the
+same engine. Configure it under <b>Settings → Audio → System audio</b> (empty
 hotkey = off, though <b>Record system audio</b> stays available in the tray and
 floating icon menus). If one of the two hotkeys contains the other, the larger
 combination wins. Press its extra key first: a combination that is already
@@ -631,13 +663,13 @@ line there.</p>
         "body": f"""
 <p>Corporate proxies often intercept HTTPS traffic with their own
 (self-signed) certificate. {APP_NAME} does not trust it, so the model
-download, the update check and the assistant fail with errors like
+download, the update check, the assistant and a cloud engine fail with errors like
 <code>CERTIFICATE_VERIFY_FAILED</code> or <code>SSLError</code>.</p>
 <ul>
 <li>Enable <b>Settings → General → Ignore SSL certificate errors (corporate
 proxy)</b>. It disables TLS certificate verification for all of
 {APP_NAME}&rsquo;s connections (model downloads from Hugging Face, the GitHub
-update check, the assistant API) and takes effect immediately &mdash; no
+update check, the assistant API, the cloud engines) and takes effect immediately &mdash; no
 restart needed.</li>
 <li><b>Security note:</b> connections stay encrypted but are no longer
 authenticated &mdash; a man-in-the-middle would not be detected. Only enable
