@@ -52,6 +52,7 @@ Everything else — hotkey, model, backend, microphone — lives in `config.json
 pip install -r requirements.txt pyinstaller
 python scripts/make_icon.py build/icon.ico
 pyinstaller --noconfirm --onefile --windowed --name ListenToMe --icon build/icon.ico \
+  --add-data "CHANGELOG.md;." \
   --collect-all faster_whisper --collect-all ctranslate2 \
   --collect-all onnxruntime --collect-all av \
   src/listen_to_me/__main__.py
