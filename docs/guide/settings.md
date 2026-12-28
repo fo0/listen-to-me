@@ -189,16 +189,17 @@ The numeric keys additionally carry the range the settings window accepts, noted
 below: a hand-edited value outside it keeps working, but opening that settings
 page and saving snaps it into range.
 
-Nine of them are also held to that range when they take effect — the
-recording cap, the silence auto-stop, the history trim and expiry, the
-assistant request and the graphics memory check: `max_seconds`,
-`system_audio.max_seconds`, `auto_stop_silence`, `history_max`,
-`history_days`, `assistant.temperature`, `assistant.timeout`,
-`vram_fallback.threshold_percent` and `vram_fallback.interval_seconds`. For
-those an out-of-range value works only as the nearest bound, with one line in
-the log naming the key. The other two have looser guards of their own:
-`overlay.preview_seconds` is kept between `2` and `600` seconds, `beam_size` at
-`1` or more.
+Eleven of them are also held to that range when they take effect — the
+recording cap, the silence auto-stop, the cue volume, the history trim and
+expiry, the kept recordings, the assistant request and the graphics memory
+check: `max_seconds`, `system_audio.max_seconds`, `auto_stop_silence`,
+`beep_volume`, `history_max`, `history_days`, `recording_retention_days`,
+`assistant.temperature`, `assistant.timeout`, `vram_fallback.threshold_percent`
+and `vram_fallback.interval_seconds`. For those an out-of-range value works only
+as the nearest bound, with one line in the log naming the key. The other three
+have guards of their own: `overlay.preview_seconds` is kept between `2` and
+`600` seconds, `beam_size` at `1` or more, and `cpu_threads` at no more than the
+processor count and `64`, a negative value counting as `0`.
 
 | Key                                             | Default                       | What it does                                                                                                                                                                                                                                                                                                                                                                               |
 | ----------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
