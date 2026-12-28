@@ -18996,8 +18996,9 @@ def _overlay_page_is_two_cards():
             assert left(reset) > icon.width() // 2, "not at the right of its row"
             assert seconds.text() == "6 s", seconds.text()
 
+            # Its one line of text is for a cloud engine, and empty without.
             hints = [w.text() for w in page.findChildren(QLabel) if w.property("role") == "hint"]
-            assert not hints, hints
+            assert not any(hints), hints
             tips = {b.accessibleName(): b.toolTip() for b in page.findChildren(InfoButton)}
             assert "right-click" in tips["About the floating icon"], tips
             for tip in (tips["About resetting icon position"], reset.toolTip()):

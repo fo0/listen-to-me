@@ -127,6 +127,13 @@ def hosted_engine_shows_its_own_rows() -> None:
         assert not fields.status.text(), "the answer was about the old key"
         assert window._collect()["cloud"]["litellm"]["api_key"] == "sk-other"
 
+        # A preview while recording would be one paid request after the other.
+        hint = window._live_preview_hint
+        assert hint.isHidden()
+        window.chk_o_live.setChecked(True)
+        assert not hint.isHidden()
+        window.chk_o_live.setChecked(False)
+
         # OpenAI has no address to enter, and nothing of LiteLLM's is lost.
         pick_backend(window, "openai")
         assert not form.isRowVisible(fields.server_edit) and not fields.key_edit.text()

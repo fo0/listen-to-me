@@ -108,18 +108,23 @@ def cloud_outage_brings_the_fallback_engine() -> None:
     """A provider that does not answer: the take that found out is transcribed
     on the fallback engine, the next ones do not ask it at all, and the app
     returns once it answers again — said once each."""
+    from .engine_fallback_config import live_preview
+
     cfg = cloud_config("openai", enabled=True, backend="faster-whisper")
     with _app(cfg) as (app, fallback):
         assert _take(app) == "from the provider" and not app.notes
         _check(app)
         assert app.asked == [], "a provider that works is not asked whether it does"
 
+        cfg["overlay"]["live_preview"] = True
+        assert not live_preview(app), "every look would be a paid request"
         app.provider.update(take="unreachable", list="unreachable")
         assert _take(app) == "from this PC", app.notes
         # The next recording can be done before the switch is.
         assert _take(app) == "from this PC" and len(app.takes) == 2, app.takes
         _check(app)
         assert fallback.active and app.transcriber is fallback.fallback
+        assert live_preview(app), "the engine on this PC can"
         (note,) = app.notes
         assert "OpenAI does not answer" in note and "until it answers again" in note, note
         assert "OpenAI has not answered since" in fallback.status_text(), fallback.status_text()

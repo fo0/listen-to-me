@@ -216,7 +216,10 @@ def _error_text(raw: bytes) -> tuple[str, str]:
     for detail in details if isinstance(details, list) else ():
         if isinstance(detail, dict) and detail.get("reason"):
             code = str(detail["reason"])
-    return code, str(error.get("message") or error.get("detail") or "")
+    message = str(error.get("message") or error.get("detail") or "")
+    # LiteLLM quotes its own errors as the text of a dict.
+    quoted = re.fullmatch(r"\{'error': (['\"])(.*)\1\}", message, re.DOTALL)
+    return code, quoted[2] if quoted else message
 
 
 # --------------------------------------------------------------------- models

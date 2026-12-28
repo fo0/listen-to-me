@@ -51,6 +51,14 @@ def running_config(app):
     return app.cfg if cfg is None else cfg
 
 
+def live_preview(app) -> bool:
+    """Whether a take shows its words while it runs: switched on, and the
+    running engine does it. A hosted one does not — every look at the recording
+    would be another paid request (`CloudTranscriber.preview`)."""
+    wanted = app.cfg["overlay"]["live_preview"]
+    return bool(wanted) and not cloud_providers.is_cloud(running_config(app)["backend"])
+
+
 def enabled(cfg) -> bool:
     return bool(cfg["vram_fallback"]["enabled"])
 

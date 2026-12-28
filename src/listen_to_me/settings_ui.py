@@ -2861,6 +2861,10 @@ class SettingsWindow(QDialog):
                 info_name="About the live transcript preview",
             )
         )
+        self._live_preview_hint = self._hint("")
+        form.addRow(self._live_preview_hint)
+        self.chk_o_live.toggled.connect(self._update_live_preview_hint)
+        self._update_live_preview_hint()
         anchor_tip = (
             "Where both transcript previews above are drawn. “The floating icon” keeps "
             "them beside the icon. “The mouse pointer” follows your pointer across "
@@ -8396,6 +8400,7 @@ class SettingsWindow(QDialog):
         # it says so. The stored value is kept either way.
         self.chk_live_typing.setEnabled(fw)
         self._update_live_typing_hint()
+        self._update_live_preview_hint()
 
     def _refresh_advanced_summary(self, *_args) -> None:
         """Name the values of the folded "Advanced" rows, those the selected
@@ -8512,6 +8517,18 @@ class SettingsWindow(QDialog):
             "into shortcuts. Under Integrations, set that app to “Toggle mute” or give it a key "
             "without a modifier, or turn live typing off."
         )
+
+    def _update_live_preview_hint(self, *_args) -> None:
+        """Say under the live preview box that the selected engine shows none
+        (`engine_fallback_config.live_preview`)."""
+        if getattr(self, "_live_preview_hint", None) is None:
+            return  # Engine is built before Overlay
+        unseen = self.chk_o_live.isChecked() and cloud_providers.is_cloud(self._selected_backend())
+        self._live_preview_hint.setText(
+            "Not shown while a cloud engine transcribes: each update would be a paid request."
+            if unseen else ""
+        )
+        self._live_preview_hint.setVisible(unseen)
 
     def _update_live_typing_hint(self, *_args) -> None:
         """Say under the live-typing box why it is greyed out or would stay

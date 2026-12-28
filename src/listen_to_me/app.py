@@ -52,6 +52,7 @@ from .autoupdate import EVENT as AUTO_UPDATE_EVENT
 from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
 from .engine_fallback import EVENT as ENGINE_FALLBACK_EVENT
 from .engine_fallback import EngineFallback
+from .engine_fallback_config import live_preview
 from .esc_cancel import EscCancel
 from .choices import (
     LANGUAGES,
@@ -2012,7 +2013,7 @@ class App:
         from .overlay import ANCHOR_CURSOR, preview_anchor
 
         want_preview = bool(
-            ocfg["live_preview"]
+            live_preview(self)
             and (
                 ocfg["enabled"]
                 # Narrowed through overlay's own reader, so an unplaceable
