@@ -27,18 +27,17 @@ ACCENT_DOWN = "#3c56cf"
 # ACCENT itself that reads 4.28:1 — below the 4.5:1 WCAG minimum for normal
 # text, and the hover shade it used to lift to (#6a84f8) was 3.35:1. ACCENT
 # keeps every place it is a *shape* rather than a label — borders, focus rings,
-# the hero gradient, the painted nav glyphs — where the 3:1 non-text minimum
-# applies and it clears it. gui_smoke asserts both thresholds.
+# the painted nav glyphs — where the 3:1 non-text minimum applies and it clears
+# it. gui_smoke asserts both thresholds.
 ACCENT_FILL = "#4560db"
 ACCENT_HOVER = "#4a66ea"
 # The accent as *text* on a light surface: the hero's white record button, and
 # the light scheme's "accent_text" token. ACCENT itself reads 4.28:1 on white
 # and only 3.50:1 on the tinted sidebar selection, so it is never a label.
 ACCENT_DEEP = "#3a4dbb"
-# Second stop of the hero gradient on the Home page (indigo → violet).
-ACCENT_ALT = "#7b5bf5"
-# Darker hero gradient stops so white and #eef1ff hero text clear >= 4.5:1
-# WCAG AA contrast across both ends of the gradient (6.02:1 and 6.32:1).
+# Stops of the hero gradient on the Home page (indigo → violet), darker than
+# ACCENT so white and #eef1ff hero text clear >= 4.5:1 WCAG AA contrast across
+# both ends of the gradient (6.02:1 and 6.32:1).
 HERO_START = "#364fc7"
 HERO_END = "#5f3dc4"
 

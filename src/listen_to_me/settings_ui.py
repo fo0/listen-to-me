@@ -6064,7 +6064,6 @@ class SettingsWindow(QDialog):
         # expandable full release notes view.
         banner = QFrame()
         banner.setObjectName("updateBanner")
-        self._update_banner = banner
         bv = QVBoxLayout(banner)
         bv.setContentsMargins(14, 12, 14, 12)
         bv.setSpacing(8)
