@@ -712,6 +712,24 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **A push-to-talk hotkey of modifiers alone no longer records your
+  shortcuts.** With `Ctrl+Alt` in hold mode, every `Ctrl+Alt+X` started a
+  recording, and its text was inserted wherever the cursor was. Another key
+  within three seconds now cancels that recording; a later one does not, so a
+  long dictation is safe. (#300)
+- **A paste behind the lock screen or a Windows prompt is no longer reported as
+  inserted.** Windows takes no keys then. The text stays on the clipboard
+  instead of the old content coming back, and a message says so, as "Simulate
+  typing" already did.
+- **The text no longer disappears in an open menu.** With `Ctrl+Alt+Space` in
+  hold mode, letting go of `Ctrl` first can open the menu of the window in
+  front on Windows, and the text was pasted into that. An open menu now counts
+  like the taskbar: the text goes to the clipboard, with a message.
+- **A hotkey with `Alt` stops a recording again while an app is muted with a
+  `Shift` key** (Linux). A push-to-mute keybind such as `Shift+F8` left only the
+  icon and the tray menu to stop it.
+- **Messages in the settings window show what you typed as you typed it.** A
+  keybind such as `<b>` was missing from the message that refused it.
 - **The stop sound no longer waits for a microphone that is slow to close.** It
   came up to a second after the recording had stopped. (#558)
 - **The text no longer waits for a microphone that is slow to close.** Windows

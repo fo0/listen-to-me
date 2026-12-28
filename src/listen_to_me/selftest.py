@@ -19,6 +19,8 @@ import tempfile
 import traceback
 from pathlib import Path
 
+from .selftest_plain_box import message_boxes_show_typed_text
+
 
 # --------------------------------------------------------------- checks
 
@@ -7419,6 +7421,7 @@ def _hotkeys_route_to_their_own_source():
 
         def __init__(self, state=STATE_IDLE, source=SOURCE_MIC):
             self.state, self._recording_id, self._source = state, 2, source
+            self._held_take = 0
             self._processing_started = time.monotonic()
             self.cfg = {
                 "hotkey_mode": "toggle",
@@ -7495,6 +7498,16 @@ def _hotkeys_route_to_their_own_source():
     app.state = STATE_RECORDING
     app._handle("hotkey_release", None)
     assert app.finished == 1
+    # A press that was the start of a shortcut (#300) discards the take it
+    # started, and no other: not the other source's, not one started by a click.
+    app._handle("hotkey_shortcut", SOURCE_SYSTEM)
+    assert app.cancelled == 0
+    app._handle("hotkey_shortcut", SOURCE_MIC)
+    assert app.cancelled == 1
+    app._recording_id += 1
+    app._handle("hotkey_press", SOURCE_MIC)
+    app._handle("hotkey_shortcut", SOURCE_MIC)
+    assert app.cancelled == 1, "a shortcut discarded a take started by a click"
 
     # A press for either source while the previous take is still being
     # transcribed gets the same feedback: the user is speaking into a dead mic,
@@ -9341,8 +9354,9 @@ def _tray_menu_gives_the_front_back():
     flyout, Start or Task View was open in between. Where that cannot be had —
     the window was closed, minimized or cloaked, Windows refuses, the user came
     from the desktop — the taskbar counts like an own window: clipboard and a
-    notification. Not while it is in front only for the click that changes to
-    another window."""
+    notification. So does a menu that is open in the window in front, the system
+    menu a hotkey with Alt and Space can open (BACKLOG 117). Not while it is in
+    front only for the click that changes to another window."""
     import ctypes
     import types
 
@@ -9356,7 +9370,7 @@ def _tray_menu_gives_the_front_back():
     taskbar, editor, desktop, closed, focus = 1, 2, 3, set(), {}
     classes = {taskbar: "Shell_TrayWnd", editor: "Notepad", desktop: "Progman", 9: "Edit"}
     screen = types.SimpleNamespace(
-        front=editor, minimized=False, refuses=False, owner=700, cloaked=0
+        front=editor, minimized=False, refuses=False, owner=700, cloaked=0, flags=0
     )
     clock = types.SimpleNamespace(now=0.0, at=None)  # `at`: when the editor is up
 
@@ -9381,7 +9395,7 @@ def _tray_menu_gives_the_front_back():
 
     def gui_info(thread, info):
         assert info._obj.cbSize == ctypes.sizeof(foreground._GuiThreadInfo)
-        info._obj.hwndFocus = focus.get(thread)
+        info._obj.hwndFocus, info._obj.flags = focus.get(thread), screen.flags
         return 1
 
     def attribute(_window, which, value, size):
@@ -9558,7 +9572,18 @@ def _tray_menu_gives_the_front_back():
                     assert told().startswith("The desktop has the focus")
                 focus[desktop] = 9  # a file is being renamed there
                 assert told() == ""
+                # A menu open in the user's window gets the keys instead of the
+                # text: the system menu, a menu of its own or a context menu.
+                # Not a caret that blinks or a window being moved.
                 screen.front = editor
+                for screen.flags in (0x04 | 0x08 | 0x10, 0x04, 0x10):
+                    message = told()
+                    assert message.startswith("An open menu has the focus"), message
+                    assert app.clipboard == ["These words."], app.clipboard
+                    live._flush_pending()
+                    assert live.pending == "and then", "live typing went to the menu"
+                for screen.flags in (0x01, 0x02, 0):
+                    assert told() == "", screen.flags
                 live._flush_pending()
                 assert app.inserted[-1] == "and then" and not live.pending
             assert foreground.textless_front(app) == "" or sys.platform == "win32"
@@ -9668,6 +9693,101 @@ def _typing_on_windows_sends_characters():
                 assert not app.messages and [said[1:] for said in told] == [(1, 6, 5)], told
     finally:
         injector.modifiers_down, unicode_input.log = down, log
+
+
+def _paste_on_windows_notices_a_prompt():
+    """While the lock screen or a UAC prompt has the keyboard, Windows takes no
+    Ctrl+V. pynput does not say so: the old clipboard came back, the log said
+    "inserted", and the text was gone (BACKLOG 116). It is a failed insertion
+    now, told and copied. "off" puts the old clipboard back, a paste that works
+    is unchanged, and so is one where the question itself fails."""
+    import ctypes
+    import types
+
+    from listen_to_me import injector, unicode_input
+    from listen_to_me.app import App
+    from listen_to_me.injector import Injector
+
+    events: list = []
+    clipboard = ["old"]
+    answers = types.SimpleNamespace(takes=True, broken=False)
+
+    def send_input(count, array, size):
+        assert size == ctypes.sizeof(unicode_input._Input)
+        if answers.broken:
+            raise OSError("no answer")
+        event = ctypes.cast(array, ctypes.POINTER(unicode_input._Input))[0]
+        events.append((event.type, event.value.ki.wVk, event.value.ki.dwFlags))
+        return count if answers.takes else 0
+
+    class _Controller:
+        @contextlib.contextmanager
+        def pressed(self, key):
+            yield events.append(key)
+
+        def press(self, key):
+            events.append(key)
+            if answers.takes:
+                pasted.append(clipboard[0])
+
+        def release(self, key):
+            pass
+
+    pasted: list[str] = []
+    keyboard = types.ModuleType("pynput.keyboard")
+    keyboard.Controller, keyboard.Key = _Controller, types.SimpleNamespace(ctrl="ctrl", cmd="cmd")
+    fakes = {
+        "pynput": types.ModuleType("pynput"),
+        "pynput.keyboard": keyboard,
+        "pyperclip": types.SimpleNamespace(
+            copy=lambda text: clipboard.__setitem__(0, text), paste=lambda: clipboard[0]
+        ),
+    }
+    saved = {name: sys.modules.get(name) for name in fakes}
+    real = injector.modifiers_down, injector.time
+    injector.modifiers_down = lambda: False
+    injector.time = types.SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _seconds: None)
+    sys.modules.update(fakes)
+    try:
+        with tempfile.TemporaryDirectory() as tmp, _win32(
+            user32=types.SimpleNamespace(SendInput=send_input)
+        ), _quiet("unicode_input", "foreground", "injector", "app"):
+            app = _StoringApp(Path(tmp))
+            app.injector = Injector(app.cfg)
+            app._insert_transcript = App._insert_transcript.__get__(app)
+
+            def take(policy: str) -> str:
+                app.cfg["clipboard_copy"], clipboard[0] = policy, "old"
+                for seen in (events, pasted, app.messages):
+                    seen.clear()
+                app.take("These words.")
+                return app.messages[0][0] if app.messages else ""
+
+            assert app.cfg["injection_mode"] == "paste" and app.cfg["restore_clipboard"]
+            for policy in ("on_failure", "off"):
+                assert take(policy) == "", app.messages
+                assert pasted == ["These words."] and clipboard == ["old"], (pasted, clipboard)
+                # Asked before the chord, with the release of an unused key.
+                assert events == [(1, 0xE8, 0x2), "ctrl", "v"], events
+            answers.broken = True
+            assert take("on_failure") == "" and pasted == ["These words."], app.messages
+            answers.broken, answers.takes = False, False
+            why = "Could not insert the text (Windows took no typing: the lock screen or a prompt "
+            message = take("on_failure")
+            assert message.startswith(why), message
+            assert message.endswith("it is on the clipboard, press Ctrl+V."), message
+            assert clipboard == ["These words."] and "ctrl" not in events, (clipboard, events)
+            message = take("off")
+            assert message.startswith(why) and "Settings → History" in message, message
+            assert clipboard == ["old"], clipboard
+        assert unicode_input.keyboard_refused() is False or sys.platform == "win32"
+    finally:
+        injector.modifiers_down, injector.time = real
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
 
 
 def _live_typing_that_raises_keeps_the_text():
@@ -11427,6 +11547,106 @@ def _hold_ends_with_the_first_key_up():
                 hk.stop()
 
 
+def _hold_press_of_a_shortcut_is_taken_back():
+    """Ctrl+Alt as a hold-mode hotkey goes down with every Ctrl+Alt+X (#300):
+    the press is taken back and its release reports nothing, so the few words
+    said meanwhile are not inserted. Not for the keys the app itself sends to
+    mute an app, the ones of the other hotkey or a key seconds later."""
+    from listen_to_me import hotkeys, integrations
+
+    combo, down, up = "<ctrl>+<alt>", ("+ctrl_l", "+alt_l"), ("-alt_l", "-ctrl_l")
+    patched = "_wait_for_quiet_modifiers", "_TAP_HOLD_S"
+    real = [getattr(integrations, name) for name in patched]
+    real_limit = hotkeys._SHORTCUT_WITHIN_S
+    integrations._wait_for_quiet_modifiers, integrations._TAP_HOLD_S = lambda: True, 0
+    with _fake_pynput() as send:
+        mute = integrations.MuteIntegrations(
+            {"hotkey": combo, "hotkey_mode": "hold", "system_audio": {"hotkey": ""}}
+        )
+        fired: list = []
+        hk = hotkeys.Hotkeys(
+            lambda: fired.append("+"), lambda: fired.append("-"), mute.holds,
+            mutes=True, on_shortcut=lambda: fired.append("x"),
+        )
+
+        def run(*events, registered=combo, other=""):
+            fired.clear()
+            hk.register(registered, "hold", other)
+            send(*events)
+            send.settle()
+            return "".join(fired)
+
+        try:
+            assert run(*down, *up) == "+-"
+            assert run(*down, "+x", "-x", "+x", "+alt_l", "-x", *up) == "+x", fired
+            send(*down, *up)
+            send.settle()
+            assert "".join(fired) == "+x+-", "the next press is a take"
+            assert run(*down, "+shift_r", "+x", *up) == "+x", fired  # Ctrl+Alt+Shift+X
+            assert run("+x", *down, "-x", *up) == "+-", "a key held before is no shortcut"
+            assert run(*down, "!+x", "!-x", *up) == "+-", "a synthesized key counted"
+            larger = "<ctrl>+<alt>+<shift>+<space>"
+            assert run(*down, "+shift_r", "+space", "-space", *up, other=larger) == "+-", fired
+            # A key of its own in the hotkey: whoever holds that one dictates.
+            keys = *down, "+space", "+x", "-x", "-space", *up
+            assert run(*keys, registered="<ctrl>+<alt>+<space>") == "+-", fired
+            hotkeys._SHORTCUT_WITHIN_S = 0.0
+            assert run(*down, "+x", *up) == "+-", "a late key cost the take"
+            hotkeys._SHORTCUT_WITHIN_S = real_limit
+            target = {"name": "OBS", "enabled": True, "mode": "hold", "hotkey": "<shift>+<f9>"}
+            for send.x11 in (False, True):
+                assert run(*down) == "+"
+                send.sent.clear()
+                mute._activate(0, [target])
+                assert len(send.sent) == 2, send.sent
+                mute._deactivate(0)
+                send(*up)
+                send.settle()
+                assert "".join(fired) == "+-", (send.x11, fired)
+        finally:
+            hk.stop()
+            hotkeys._SHORTCUT_WITHIN_S = real_limit
+            for name, value in zip(patched, real):
+                setattr(integrations, name, value)
+
+
+def _alt_counts_while_shift_is_down():
+    """X11 reports an Alt pressed or let go under Shift as Meta. The Shift of a
+    push-to-mute keybind is down for the whole take, so a hotkey with Alt could
+    not stop it (BACKLOG 98). Elsewhere Alt stays Alt, and that code is
+    another key."""
+    import types
+
+    from listen_to_me import hotkeys
+
+    real_sys = hotkeys.sys
+    with _fake_pynput() as send:
+        from pynput.keyboard import KeyCode
+
+        def alt(kind, vk):
+            for listener in list(send.started):
+                listener.deliver(kind, KeyCode(vk=vk), False)
+
+        try:
+            for platform, works in (("linux", True), ("win32", False)):
+                hotkeys.sys = types.SimpleNamespace(platform=platform)
+                for mode, vk in (("toggle", 0xFFE7), ("toggle", 0xFFE8), ("hold", 0xFFE7)):
+                    fired: list = []
+                    hk = hotkeys.Hotkeys(lambda: fired.append("+"), lambda: fired.append("-"))
+                    hk.register("<ctrl>+<alt>+<space>", mode)
+                    send("+ctrl_l")
+                    alt("+", vk)
+                    send("+space")
+                    assert fired == ["+"] * works, (platform, mode, vk, fired)
+                    alt("-", vk)
+                    send.settle()
+                    released = ["-"] * (works and mode == "hold")
+                    assert fired == ["+"] * works + released, (platform, mode, vk, fired)
+                    hk.stop()
+        finally:
+            hotkeys.sys = real_sys
+
+
 def _hotkey_change_waits_for_the_release():
     """Settings saved while a hold-mode hotkey is down leave its listener alone
     until the key is up and the take is over (B24): a new one never saw the key
@@ -11462,6 +11682,7 @@ def _hotkey_change_waits_for_the_release():
                 on_recording_start=lambda: None, on_recording_stop=lambda: None
             )
             self.takes: list = []
+            self._recording_id = 0
             self.hotkeys, self.system_hotkeys = (
                 Hotkeys(
                     lambda source=source: self._handle("hotkey_press", source),
@@ -12753,11 +12974,11 @@ def _manual_update_waits_for_a_running_take():
                         box.deleteLater()
                     return QMessageBox.StandardButton.No
 
-            settings_ui.QMessageBox = _Box
+            real_box, settings_ui.QMessageBox = settings_ui.QMessageBox, _Box
             try:
                 window.reject()
             finally:
-                settings_ui.QMessageBox = QMessageBox
+                settings_ui.QMessageBox = real_box
             assert len(asked) == 1 and "Cancel the update" in asked[0], asked
             assert waiting("the open dialog is closed"), "No on the question dropped the update"
             window._install_ready_update()
@@ -32938,6 +33159,9 @@ _LIGHT_CHECKS = [
      _hotkey_modifier_only_toggle),
     ("the larger of two hotkeys wins", _larger_hotkey_wins),
     ("a held hotkey ends with the first key up", _hold_ends_with_the_first_key_up),
+    ("a hold press that starts a shortcut is taken back",
+     _hold_press_of_a_shortcut_is_taken_back),
+    ("Alt counts while Shift is down", _alt_counts_while_shift_is_down),
     ("a hotkey change waits for the release", _hotkey_change_waits_for_the_release),
     ("hotkeys route to their own source", _hotkeys_route_to_their_own_source),
     ("an unknown source is logged, not answered silently",
@@ -32970,6 +33194,7 @@ _LIGHT_CHECKS = [
     ("own window gets no transcript", _own_window_gets_no_transcript),
     ("tray menu gives the front back", _tray_menu_gives_the_front_back),
     ("typing on Windows sends characters", _typing_on_windows_sends_characters),
+    ("a paste on Windows notices a prompt", _paste_on_windows_notices_a_prompt),
     ("live typing that raises keeps the text", _live_typing_that_raises_keeps_the_text),
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),
@@ -33106,6 +33331,7 @@ _LIGHT_CHECKS = [
     ("section opens and folds", _section_opens_and_folds),
     ("section header follows the color scheme", _section_header_follows_the_color_scheme),
     ("settings search reaches into folded sections", _search_reaches_into_folded_sections),
+    ("settings boxes show what the user typed", message_boxes_show_typed_text),
     ("settings pages step with Ctrl+Tab", _settings_pages_step_with_ctrl_tab),
     ("settings search takes Ctrl+F", _settings_search_takes_ctrl_f),
     ("page keys work from the sidebar", _page_keys_work_from_the_sidebar),

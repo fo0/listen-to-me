@@ -6,7 +6,9 @@ Two modes:
             only if no other key went down meanwhile: otherwise every
             Ctrl+Alt+X shortcut would start or stop a take unnoticed.
 - "hold":   true push-to-talk — on_press fires when the full combo goes down,
-            on_release fires as soon as any key of the combo comes back up.
+            on_release fires as soon as any key of the combo comes back up. A
+            modifier-only combo that turns out to be the start of a shortcut
+            (Ctrl+Alt+X) reports on_shortcut instead of the release.
 
 A combo is complete as soon as its own keys are down, whatever else is held.
 With two hotkeys that is ambiguous when one contains the other (Ctrl+Alt+Space
@@ -38,6 +40,11 @@ _RECHECK_AFTER_S = 1.0
 # wait before its first repeat is the long one: a fraction of a second unless
 # the user slowed it down (see Hotkeys.held).
 _REPEATS_WITHIN_S = 2.0
+# How long a hold-mode press of modifiers alone can turn out to be the start of
+# a shortcut. Later, a stray key must not cost what was dictated so far.
+_SHORTCUT_WITHIN_S = 3.0
+# What X11 calls the left and the right Alt while Shift is down (Meta_L, Meta_R).
+_X11_META_VKS = (0xFFE7, 0xFFE8)
 
 
 def _modifier_keys(keyboard) -> set:
@@ -72,6 +79,17 @@ def _chord_keys(combo: str) -> list:
     ]
 
 
+def _name_alt_under_shift(listener, alt) -> None:
+    """Have `listener` report an Alt pressed or let go while Shift is down as
+    `alt`. On X11 it is another symbol then, which pynput matches to no "<alt>":
+    with a push-to-mute keybind like Shift+F8, whose Shift the app holds during
+    the take, a hotkey with Alt could not stop that take any more."""
+    canonical = listener.canonical
+    listener.canonical = (
+        lambda key: alt if getattr(key, "vk", None) in _X11_META_VKS else canonical(key)
+    )
+
+
 class Hotkeys:
     def __init__(
         self,
@@ -79,11 +97,14 @@ class Hotkeys:
         on_release: Callable[[], None] | None = None,
         app_holds: Callable[[set], bool] = lambda keys: False,
         mutes: bool = False,
+        on_shortcut: Callable[[], None] | None = None,
     ):
         """`app_holds` tells whether the app itself has these keys down for a
-        mute target, `mutes` whether it does that during this source's takes."""
+        mute target, `mutes` whether it does that during this source's takes.
+        `on_shortcut` takes back a hold-mode press, see _modifiers_press."""
         self._on_press = on_press
         self._on_release = on_release or (lambda: None)
+        self._on_shortcut = on_shortcut or (lambda: None)
         self._app_holds, self._mutes = app_holds, mutes
         self._listener = None
         self._combo: set = set()
@@ -93,11 +114,13 @@ class Hotkeys:
         # The keys that tell the larger of two overlapping hotkeys from the
         # smaller one (empty: this one overlaps with no other), which of them
         # are down, and whether the press now running was left to the other
-        # hotkey (see register).
+        # hotkey (see register) or to a shortcut (see _modifiers_press).
         self._extra: set = set()
         self._extra_down: dict = {}
         self._yielded = False
         self._hold = False
+        # Modifier-only hold: until when another key makes it a shortcut.
+        self._shortcut_until = 0.0
         # Modifier-only toggle: armed while the combo is fully down, spoiled by
         # any other key pressed before every combo key is up again.
         self._armed = self._spoiled = False
@@ -124,7 +147,8 @@ class Hotkeys:
         combo_keys = set(keyboard.HotKey.parse(combo))  # parse before locking
         extra = self.extra_keys(other, combo) or self.extra_keys(combo, other) or set()
         hold = mode == "hold"
-        tap = not hold and combo_keys <= _modifier_keys(keyboard)
+        modifiers_only = combo_keys <= _modifier_keys(keyboard)
+        tap = modifiers_only and not hold
         if hold or tap or extra:
             with self._lock:
                 self._combo, self._extra, self._hold = combo_keys, extra, hold
@@ -132,11 +156,15 @@ class Hotkeys:
                 self._active = False
             if tap:
                 handlers = self._tap_press, self._tap_release
+            elif modifiers_only:
+                handlers = self._modifiers_press, self._handle_release
             else:
                 handlers = self._handle_press, self._handle_release
             self._listener = keyboard.Listener(on_press=handlers[0], on_release=handlers[1])
         else:
             self._listener = keyboard.GlobalHotKeys({combo: self._on_press})
+        if sys.platform not in ("win32", "darwin"):
+            _name_alt_under_shift(self._listener, keyboard.Key.alt)
         self._listener.start()
         log.info("hotkey registered: %s (mode=%s)", combo, mode)
 
@@ -215,6 +243,27 @@ class Hotkeys:
                 if vk not in held:
                     del book[name]
 
+    def _modifiers_press(self, key, injected: bool = False) -> None:
+        """A press while a hold combo of modifiers alone is registered. Another
+        key right after it is the X of Ctrl+Alt+X: the user wanted that
+        shortcut and not a take, so the press is taken back and its release
+        reports nothing. Not a key of the other hotkey, and none the app sends
+        for its mute targets as the take starts: Windows and macOS mark those,
+        X11 does not."""
+        name = self._canonical(key)
+        with self._lock:
+            shortcut = (
+                self._active
+                and not self._yielded
+                and name not in self._combo | self._extra
+                and not (injected or self._app_holds({name}))
+                and time.monotonic() < self._shortcut_until
+            )
+            self._yielded = self._yielded or shortcut
+        if shortcut:
+            self._on_shortcut()
+        self._handle_press(key, injected)
+
     def _handle_press(self, key, injected: bool = False) -> None:
         name = self._canonical(key)
         fire = False
@@ -237,6 +286,7 @@ class Hotkeys:
                 self._active = True
                 self._yielded = self._others_turn()
                 fire = not self._yielded
+                self._shortcut_until = time.monotonic() + _SHORTCUT_WITHIN_S
         if fire:
             self._on_press()
 

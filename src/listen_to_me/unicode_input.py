@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import sys
 
 log = logging.getLogger(__name__)
 
 _INPUT_KEYBOARD = 1
 _KEYEVENTF_KEYUP = 0x0002
 _KEYEVENTF_UNICODE = 0x0004
+# A virtual key that is assigned to nothing (winuser.h).
+_VK_NOTHING = 0xE8
 
 
 class _KeybdInput(ctypes.Structure):
@@ -73,13 +76,38 @@ def _events(character: str) -> list[_Input]:
     ]
 
 
+def _send_input():
+    """SendInput of user32, which answers how many events Windows took."""
+    send = ctypes.WinDLL("user32", use_last_error=True).SendInput
+    send.argtypes, send.restype = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int], ctypes.c_uint
+    return send
+
+
+def keyboard_refused() -> bool:
+    """Whether Windows takes no key right now because the lock screen or a UAC
+    prompt has the keyboard. For the Ctrl+V of a paste: pynput sends it and
+    does not look at the answer. Asked with the release of a key that is
+    assigned to nothing and was never down. False off Windows, and when the
+    question itself fails: that must not cost the paste."""
+    if sys.platform != "win32":
+        return False
+    key = _KeybdInput(wVk=_VK_NOTHING, dwFlags=_KEYEVENTF_KEYUP)
+    event = _Input(_INPUT_KEYBOARD, _InputUnion(ki=key))
+    try:
+        if _send_input()(1, ctypes.byref(event), ctypes.sizeof(_Input)):
+            return False
+        log.warning("Windows takes no keys (error %d)", ctypes.get_last_error())
+        return True
+    except Exception:
+        log.warning("could not ask whether Windows takes keys", exc_info=True)
+        return False
+
+
 def type_text(text: str) -> int:
     """Type `text` into the focused window. The number of characters Windows
     refused, which it does while the lock screen or a UAC prompt has the
     keyboard."""
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    send = user32.SendInput
-    send.argtypes, send.restype = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int], ctypes.c_uint
+    send = _send_input()
     refused = error = 0
     for character in text:
         events = _events(character)

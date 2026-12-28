@@ -114,6 +114,10 @@ are worth knowing:
   _not_ suppressed from the focused application on Linux/macOS, so a plain
   printable key would type into your document — a modifier chord avoids that.
   (Toggle mode only taps the combo, so this doesn't apply there.)
+- **A shortcut that shares a modifier-only chord is not a recording.** With
+  `Ctrl+Alt` as the hotkey, another key within the first three seconds
+  (`Ctrl+Alt+X`) cancels the recording that chord just started. A key pressed
+  later does not, so what you dictated so far is safe.
 - **If a key release is missed** (some window managers/IMEs grab combos such as
   `Cmd+Space`, or focus changes mid-hold), the recording can't see that you let
   go. It still stops when you click the floating icon or the tray _Stop

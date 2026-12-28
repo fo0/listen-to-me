@@ -1092,6 +1092,7 @@ class App:
             lambda: self.post("hotkey_release", SOURCE_MIC),
             self.integrations.holds,
             mutes=True,
+            on_shortcut=lambda: self.post("hotkey_shortcut", SOURCE_MIC),
         )
         # The second recording source (#191): what the computer plays, on its
         # own hotkey. Two pynput listeners coexist fine; this one is only
@@ -1101,6 +1102,7 @@ class App:
             lambda: self._hotkey_pressed(SOURCE_SYSTEM),
             lambda: self.post("hotkey_release", SOURCE_SYSTEM),
             self.integrations.holds,
+            on_shortcut=lambda: self.post("hotkey_shortcut", SOURCE_SYSTEM),
         )
         self.esc_cancel = EscCancel(lambda take: self.post("escape", take), self.integrations.holds)
         # Imported here (not at module top) so `--version`/`--selftest` don't
@@ -1118,6 +1120,7 @@ class App:
         self.settings_geometry = None
         self._poll_timer = None
         self._recording_id = 0  # invalidates live-preview workers of old takes
+        self._held_take = 0  # the last one a hold-mode press started
         self._recording_started = 0.0  # monotonic start of the running take
         self._processing_started = 0.0  # monotonic start of its transcription
         self._length_warned = False  # one max-length heads-up per take
@@ -1613,6 +1616,7 @@ class App:
                     # push-to-talk: start on press, stop on release
                     if self.state == STATE_IDLE:
                         self._start_recording(source)
+                        self._held_take = self._recording_id
                     elif self.state == STATE_RECORDING and _take_source(self) != source:
                         _notify_source_busy(self, source)
                     elif self.state == STATE_PROCESSING:
@@ -1635,6 +1639,12 @@ class App:
                 and _take_source(self) == source
             ):
                 self._finish_recording()
+        elif kind == "hotkey_shortcut":
+            # Ctrl+Alt was the start of Ctrl+Alt+X. Only the take that press
+            # started goes: one started with a click may hold minutes of speech.
+            same = event_source(payload) == _take_source(self)
+            if same and self._owns_take(self._held_take):
+                self._cancel_recording()
         elif kind == "preview_text":
             if self.overlay is not None and self.state == STATE_RECORDING:
                 self.overlay.show_live(str(payload))
