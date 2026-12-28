@@ -247,7 +247,8 @@ class EngineFallback:
         )
         log.warning("%s", message)
         self.app.notify(message)
-        self.app.post(EVENT, False)  # applied once the take is over
+        self.app.post(EVENT, False)
+        self._poke.set()  # refused while the take runs: the thread asks again
 
     def stand_in(self, exc: BaseException, transcriber):
         """A take failed on `transcriber` — on that take's thread. When that is
@@ -265,7 +266,9 @@ class EngineFallback:
         name = "the main engine"
         if other is not self.primary:
             name = f"the fallback engine ({describe_transcriber(other)})"
-        if exc.outage or exc.kind == KEY:
+        # A save during the take may have changed what the provider is reached
+        # with: the failure says nothing about the new settings then.
+        if (exc.outage or exc.kind == KEY) and transcriber.used == transcriber.settings():
             outage = self._outages.begin(transcriber, exc, retry_interval(self.app.cfg))
             until = "the key is changed in Settings" if exc.kind == KEY else "it answers again"
             message = f"{outage.reason()} — transcribing with {name} until {until}."
@@ -299,8 +302,7 @@ class EngineFallback:
 
     def take_worked(self, transcriber) -> None:
         """A take was transcribed by `transcriber` — any thread."""
-        if cloud_providers.is_cloud(getattr(transcriber, "backend", "")):
-            self._outages.worked()
+        self._outages.worked(transcriber)
 
     @property
     def waiting(self) -> bool:

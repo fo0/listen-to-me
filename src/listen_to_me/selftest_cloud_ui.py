@@ -63,7 +63,7 @@ def _litellm(cfg) -> None:
 
 _LISTED = [
     ("sonnet", "chat", "anthropic/claude-sonnet-5-6"),
-    ("dictation", "audio_transcription", "openai/whisper-1"),
+    ("dictation", "audio_transcription", "groq/whisper-large-v3-turbo"),
     ("best", "audio_transcription", "mistral/voxtral-mini-transcribe-3.1"),
 ]
 
@@ -204,6 +204,61 @@ def fallback_card_fits_the_main_engine() -> None:
         assert after["device"] == before["device"] == "cpu", after
 
 
+def looking_around_changes_nothing() -> None:
+    """Another main engine selected and the old one again: the fallback engine
+    is the one of before, and the window has nothing to save. A cloud model
+    picked by hand survives the change to an engine on this PC."""
+    from .cloud_providers import GOOGLE, OPENAI
+
+    def hosted(**fallback):
+        def change(cfg) -> None:
+            cfg["backend"], cfg["cloud_model"] = "openai", "gpt-transcribe"
+            for provider in (OPENAI, GOOGLE):
+                cfg["cloud"][provider]["api_key"] = "sk-secret"
+            cfg["vram_fallback"].update(fallback)
+
+        return change
+
+    for fallback, detour in (
+        ({"enabled": True, "backend": "faster-whisper", "device": "cuda"}, "faster-whisper"),
+        ({"enabled": True, "backend": "google", "cloud_model": "gemini-transcribe-1"}, "google"),
+        ({"enabled": False, "backend": "openvino", "openvino_device": "npu"}, "faster-whisper"),
+    ):
+        with _window(hosted(**fallback)) as window:
+            assert window._collect() == window._saved_snapshot, fallback
+            pick_backend(window, detour)
+            assert window.fallback_card.values()["device"] == "cpu" or detour == "google"
+            assert window.fallback_card.values()["backend"] != detour or detour != "google"
+            pick_backend(window, "openai")
+            assert window._collect() == window._saved_snapshot, (fallback, detour)
+
+    with _window(hosted()) as window:
+        combo = window.cloud_fields.model_combo
+        combo.setCurrentIndex(combo.count() - 1)
+        picked = window.cloud_fields.model()
+        assert picked != "gpt-transcribe"
+        pick_backend(window, "faster-whisper")
+        assert window._collect()["cloud_model"] == picked
+
+
+def server_text_is_never_html() -> None:
+    """What a server says is shown letter by letter: as HTML it could load a
+    picture from another machine or show a link."""
+    from PySide6.QtCore import Qt
+
+    said = "<img src='file:///x.png'><a href='https://example.com'>Renew your key</a>"
+    with _window(_litellm, error=said) as window:
+        window.cloud_fields.test_button.click()
+        assert window.cloud_fields.status.text() == said
+        labels = [
+            window.cloud_fields.status, window.diag_status, window.hw_runtime_label,
+            *(label for card in window.home.findChildren(type(window.home.card_model))
+              for label in (card.value, card.detail)),
+        ]
+        for label in labels:
+            assert label.textFormat() == Qt.TextFormat.PlainText, label.text()
+
+
 def model_dropdown_filters_and_recommends() -> None:
     """The list shows what can transcribe, best first; with the filter off the
     rest is there to see, but nothing to pick. A screen reader hears what the
@@ -250,5 +305,7 @@ LIGHT_CHECKS = [
     ("engine dropdown has groups", engine_dropdown_has_groups),
     ("hosted engine shows its own rows", hosted_engine_shows_its_own_rows),
     ("fallback card fits the main engine", fallback_card_fits_the_main_engine),
+    ("looking around changes nothing", looking_around_changes_nothing),
+    ("server text is never HTML", server_text_is_never_html),
     ("model dropdown filters and recommends", model_dropdown_filters_and_recommends),
 ]

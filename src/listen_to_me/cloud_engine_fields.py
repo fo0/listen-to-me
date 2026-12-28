@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import cloud_providers
+from . import cloud_providers, netutil
 from .cloud_connections import CONNECTED, FAILED, TESTING, CloudConnections
 from .cloud_model_combo import CloudModelCombo
 from .cloud_providers import LITELLM, STARS_TIP
@@ -153,6 +153,9 @@ class CloudEngineFields:
 
     def show(self, provider: str) -> None:
         """Show the rows of `provider`, or none for ""."""
+        if not provider:
+            # A model picked by hand is stored beside the engine on this PC.
+            self._stored = self._models.get(self._provider) or self._stored
         self._provider = provider
         shown = bool(provider)
         self._form.setRowVisible(self.server_edit, provider == LITELLM)
@@ -244,5 +247,7 @@ class CloudEngineFields:
         if self._prefix:
             text += " while it runs"
         if cloud_providers.travels_in_clear(provider, conn):
-            text += " over plain http, so they travel unencrypted"
+            text += " over plain http: they and the API key travel unencrypted"
+        elif not (netutil.verify() or cloud_providers.on_this_pc(provider, conn)):
+            text += " without checking its certificate (Settings → General)"
         self.destination.set_text(text)

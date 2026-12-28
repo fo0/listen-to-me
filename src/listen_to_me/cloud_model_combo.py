@@ -209,17 +209,22 @@ class _Popup(QFrame):
             shown += not hidden
         self.count.setText(combo.state_text or f"{shown} of {total} models")
         row_height = self.view.sizeHintForRow(0) if total else 0
-        self.view.setFixedHeight(max(1, min(shown, _MAX_ROWS)) * row_height + 2)
         self.view.setVisible(shown > 0)
-        self.layout().activate()
-        width = max(combo.width(), _MIN_POPUP_WIDTH)
-        height = self.layout().totalSizeHint().height()
         below = combo.mapToGlobal(QPoint(0, combo.height() + 2))
+        above = below.y() - combo.height() - 4
         screen = combo.screen().availableGeometry()
-        width = min(width, screen.width())
-        y = below.y()
-        if y + height > screen.bottom() and below.y() - combo.height() - 4 - height > screen.top():
-            y = below.y() - combo.height() - 4 - height
+        rooms = screen.bottom() - below.y(), above - screen.top()
+        rows = max(1, min(shown, _MAX_ROWS))
+        while True:
+            self.view.setFixedHeight(rows * row_height + 2)
+            self.layout().activate()
+            height = self.layout().totalSizeHint().height()
+            if height <= max(rooms) or rows == 1:
+                break
+            rows -= 1  # the rest scrolls
+        width = min(max(combo.width(), _MIN_POPUP_WIDTH), screen.width())
+        y = below.y() if height <= rooms[0] else above - height
+        y = max(screen.top(), min(y, screen.bottom() - height))
         x = max(screen.left(), min(below.x(), screen.right() - width))
         self.setGeometry(x, y, width, height)
 

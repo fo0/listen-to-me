@@ -12,6 +12,7 @@ beside the other engine keys.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -183,19 +184,31 @@ def server_name(provider: str, conn: dict) -> str:
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
+        host = f"[{host}]" if ":" in host else host  # an IPv6 address
         return f"{host}:{parts.port}" if host and parts.port else host
     except ValueError:  # a port that is none, a bracket that never closes
         return ""
 
 
+def on_this_pc(provider: str, conn: dict) -> bool:
+    """Whether the server of `conn` runs on this PC, going by its address."""
+    try:
+        host = urlsplit(base_url(provider, conn)).hostname or ""
+    except ValueError:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False  # a name, not an address
+
+
 def travels_in_clear(provider: str, conn: dict) -> bool:
     """Whether key and recordings leave this PC unencrypted: plain http to
     anything but the PC itself."""
-    url = base_url(provider, conn)
-    if not url.lower().startswith("http://"):
-        return False
-    host = server_name(provider, conn).rsplit(":", 1)[0]
-    return not (host == "localhost" or host.startswith("127.") or host == "::1")
+    plain = base_url(provider, conn).lower().startswith("http://")
+    return plain and not on_this_pc(provider, conn)
 
 
 def problem(provider: str, conn: dict, model: str) -> tuple[str, str] | None:

@@ -10,6 +10,9 @@ import copy
 import json
 import sys
 import tempfile
+import threading
+import time
+import traceback
 import types
 from datetime import date
 from pathlib import Path
@@ -99,7 +102,8 @@ def cloud_connections_are_checked() -> None:
     # OpenAI's address is fixed, whatever a config says.
     assert providers.server_name("openai", {"base_url": "https://llm"}) == "api.openai.com"
     for url, clear in (("http://llm:4000", True), ("https://llm", False),
-                       ("http://localhost:4000", False), ("http://127.0.0.1", False)):
+                       ("http://localhost:4000", False), ("http://127.0.0.1", False),
+                       ("http://[::1]:4000", False), ("http://127.example.com", True)):
         assert providers.travels_in_clear("litellm", {"base_url": url}) is clear, url
 
 
@@ -107,7 +111,7 @@ def cloud_connections_are_checked() -> None:
 
 
 @contextlib.contextmanager
-def _provider(answer):
+def _provider(answer, location="https://elsewhere.example.com/x"):
     """`requests` faked: `answer(method, url, body, headers)` returns the
     status and the body (bytes, or what becomes JSON), or raises. Yields the
     calls, each with the keyword arguments of the request."""
@@ -132,7 +136,7 @@ def _provider(answer):
         parts = iter((raw, b""))
         return types.SimpleNamespace(
             status_code=status,
-            headers={"location": "https://elsewhere.example.com/x"},
+            headers={"location": location},
             close=lambda: None,
             raw=types.SimpleNamespace(read1=lambda amt, decode_content=None: next(parts)),
         )
@@ -175,6 +179,12 @@ def cloud_requests_keep_their_promises() -> None:
     assert litellm.url == "https://llm.example.com/v1/audio/transcriptions", litellm.url
     assert openai.headers["Authorization"] == "Bearer sk-secret-value"
     assert openai.options["allow_redirects"] is False and openai.options["verify"] is True
+    # A server on this PC is no business of the system's proxy.
+    with _provider(lambda *call: (200, {"text": "a\ud800\x1bb\n"})) as calls:
+        here = {"base_url": "http://localhost:4000"}
+        assert cloud_client.transcribe("litellm", here, "m", b"RIFF", **limits) == "ab"
+    assert openai.options["proxies"] is None and "Authorization" not in calls[0].headers
+    assert calls[0].options["proxies"] == {"http": "", "https": ""}, calls[0].options
     # The newest model takes a list of languages and refuses the old field.
     assert ["languages[]", "de"] in json.loads(openai.body), openai.body
     assert ["language", "de"] in json.loads(litellm.body), litellm.body
@@ -225,16 +235,66 @@ def cloud_failures_say_what_they_mean() -> None:
             else:
                 raise AssertionError(f"HTTP {status} raised nothing")
 
-    def refuse(*_call):
-        raise sys.modules["requests"].exceptions.ConnectionError("refused")
+    def raising(error):
+        def answer(*_call):
+            raise error
 
-    with _provider(refuse):
-        try:
-            cloud_client.list_models("google", {"api_key": key}, 5)
-        except cloud_client.CloudError as exc:
-            assert exc.kind == UNREACHABLE and "Google Gemini" in str(exc), str(exc)
-        else:
-            raise AssertionError("a refused connection raised nothing")
+        return answer
+
+    def failure(answer, **provider) -> cloud_client.CloudError:
+        with _provider(answer, **provider):
+            try:
+                cloud_client.transcribe(
+                    "google", {"api_key": key}, "m", b"RIFF", within=5, seconds=1
+                )
+            except cloud_client.CloudError as exc:
+                return exc
+        raise AssertionError("a failure raised nothing")
+
+    # What is no exception of `requests`, too: a missing certificate bundle, an
+    # address with an empty label. A traceback in the log says no more.
+    for error, kind in ((OSError(f"no bundle for {key}"), UNREACHABLE),
+                        (ValueError(f"Invalid host in /{key}/v1"), REJECTED)):
+        exc = failure(raising(error))
+        written = "".join(traceback.format_exception(exc))
+        assert exc.kind == kind and "Google Gemini" in str(exc), str(exc)
+        assert key not in written, written
+
+    # Answers that are broken in themselves.
+    assert failure(lambda *call: (302, b""), location="http://[").kind == REJECTED
+    for status, kind in ((200, REJECTED), (503, UNREACHABLE)):
+        assert failure(lambda *call, status=status: (status, b"[" * 200_000)).kind == kind
+    exc = failure(lambda *call: (400, {"error": {"message": "one\x1b[31m\u202etwo\nthree"}}))
+    assert str(exc).endswith("one [31m two three"), str(exc)
+
+
+def cloud_provider_has_a_time_limit() -> None:
+    """A provider that never answers, not even with a refused connection: the
+    take is given up on after the time set, whatever `requests` waits for."""
+    from . import cloud_client
+
+    release, patience = threading.Event(), cloud_client._MIN_CONNECT_S
+    cloud_client._MIN_CONNECT_S = 0.05
+
+    def hang(*_call):
+        release.wait(20)
+        return 200, {"text": "too late"}
+
+    began = time.monotonic()
+    try:
+        with _provider(hang):
+            try:
+                cloud_client.transcribe(
+                    "openai", {"api_key": "sk-x"}, "m", b"RIFF", within=0.1, seconds=0
+                )
+            except cloud_client.CloudError as exc:
+                assert exc.kind == cloud_client.UNREACHABLE and "in time" in str(exc), str(exc)
+            else:
+                raise AssertionError("a request without an answer returned")
+    finally:
+        release.set()
+        cloud_client._MIN_CONNECT_S = patience
+    assert time.monotonic() - began < 10
 
 
 def cloud_model_lists_are_read() -> None:
@@ -247,7 +307,7 @@ def cloud_model_lists_are_read() -> None:
         "model_name": "dictation",
         "litellm_params": {"model": "openai/gpt-transcribe"},
         "model_info": {"mode": "audio_transcription"},
-    }, "nonsense", {"model_name": "bare", "model_info": None}]}
+    }, "nonsense", {"model_name": "bare", "model_info": None}, {"model_name": "a\u202eb"}]}
     with _provider(lambda *call: (200, info)):
         assert list_models("litellm", conn, 5) == [
             ("dictation", "audio_transcription", "openai/gpt-transcribe"), ("bare", None, ""),
@@ -290,6 +350,10 @@ def cloud_engine_makes_a_take() -> None:
     first, rest = transcriber_cloud.pieces(audio)
     assert 290 * SAMPLE_RATE < len(first) < 291 * SAMPLE_RATE, len(first) / SAMPLE_RATE
     assert first + rest == audio and len(transcriber_cloud.pieces(second)) == 1
+    # A recording at the default limit is a bit longer than that: no tail of a
+    # few samples, which OpenAI refuses.
+    at_limit = second * 299 + [0.0] * (SAMPLE_RATE + 1000)
+    assert transcriber_cloud.pieces(at_limit) == [at_limit]
 
     cfg = cloud_config("openai", enabled=True)
     cfg["language"], cfg["initial_prompt"] = "de", "Kubernetes"
@@ -347,6 +411,7 @@ LIGHT_CHECKS = [
     ("cloud connections are checked", cloud_connections_are_checked),
     ("cloud requests keep their promises", cloud_requests_keep_their_promises),
     ("cloud failures say what they mean", cloud_failures_say_what_they_mean),
+    ("cloud provider has a time limit", cloud_provider_has_a_time_limit),
     ("cloud model lists are read", cloud_model_lists_are_read),
     ("cloud engine makes a take", cloud_engine_makes_a_take),
     ("cloud config survives a restart", cloud_config_survives_a_restart),

@@ -1434,6 +1434,7 @@ class SettingsWindow(QDialog):
         lets the user copy an error into a search. Always elastic: every value on
         the card comes from a probe and can be a path or a driver error."""
         label = QLabel(text)
+        label.setTextFormat(Qt.TextFormat.PlainText)
         label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
             | Qt.TextInteractionFlag.TextSelectableByKeyboard
@@ -1718,8 +1719,8 @@ class SettingsWindow(QDialog):
         nv = QVBoxLayout(network)
         nv.setSpacing(4)
         ssl_tip = (
-            "Skip TLS certificate verification for every connection: model downloads, "
-            "the assistant and updates. Only enable behind a corporate proxy that "
+            "Skip TLS certificate verification for every connection: model downloads, cloud "
+            "engines, the assistant and updates. Only enable behind a corporate proxy that "
             "intercepts HTTPS with its own (self-signed) certificate — connections are "
             "then encrypted but no longer authenticated. Updates are included, and an "
             "update replaces the program file, so only enable this in a network you trust."
@@ -2169,6 +2170,7 @@ class SettingsWindow(QDialog):
         self.diag_progress.setAccessibleName("Model download and transcription test progress")
         tv.addWidget(self.diag_progress)
         self.diag_status = self._hint(_DIAG_STATUS_IDLE, elastic=True)
+        self.diag_status.setTextFormat(Qt.TextFormat.PlainText)  # a transcript, a server's error
         self.diag_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         tv.addWidget(self.diag_status)
         mform.addRow(tools)

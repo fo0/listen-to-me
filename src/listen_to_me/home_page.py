@@ -198,10 +198,12 @@ class _StatCard(QAbstractButton):
         box.addWidget(self.head)
         self.value = QLabel("")
         self.value.setProperty("role", "cardValue")
+        self.value.setTextFormat(Qt.TextFormat.PlainText)  # e.g. a server's model name
         self.value.setWordWrap(True)
         box.addWidget(self.value)
         self.detail = QLabel("")
         self.detail.setProperty("role", "hint")
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
         self.detail.setWordWrap(True)
         box.addWidget(self.detail)
         box.addStretch(1)

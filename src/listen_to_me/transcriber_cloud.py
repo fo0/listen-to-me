@@ -25,9 +25,12 @@ log = logging.getLogger(__name__)
 
 # The longest piece sent at once. OpenAI takes 25 MB, Google 20 MB as base64;
 # five minutes are 9.6 MB, or 12.8 MB in base64. Cut at the quietest tenth of a
-# second of the last 20 before that, so that no word is cut in two.
+# second of the last 20 before that, so that no word is cut in two. The last
+# piece may be a little longer: a rest of a few words is no recording, and
+# OpenAI refuses one below a tenth of a second.
 _PIECE_S = 300
 _CUT_WITHIN_S = 20
+_LAST_PIECE_S = 310
 _QUIET_FRAME = SAMPLE_RATE // 10
 # Seconds to wait for an answer when there is no fallback engine to go on with:
 # giving up early would gain nothing then.
@@ -44,9 +47,9 @@ def answer_within(cfg) -> float:
 
 
 def pieces(audio) -> list:
-    """`audio` in parts of `_PIECE_S` at the most."""
+    """`audio` in parts of about `_PIECE_S` at the most."""
     found, start = [], 0
-    while len(audio) - start > _PIECE_S * SAMPLE_RATE:
+    while len(audio) - start > _LAST_PIECE_S * SAMPLE_RATE:
         end = start + _PIECE_S * SAMPLE_RATE
         frames = range(end - _CUT_WITHIN_S * SAMPLE_RATE, end - _QUIET_FRAME + 1, _QUIET_FRAME)
         cut = min(frames, key=lambda at: _loudness(audio[at : at + _QUIET_FRAME]))
@@ -85,6 +88,7 @@ class CloudTranscriber:
         # The (server, model) that refused a request for its hints and took it
         # without them. Kept for the session, so only one take pays for it.
         self._no_hints: set[tuple[str, str]] = set()
+        self.used = self.settings()  # what the last take was sent with
         self._use_lock = threading.Lock()  # one take at a time, like the others
 
     @property
@@ -99,6 +103,11 @@ class CloudTranscriber:
         """No device and no precision to show."""
         return None
 
+    def settings(self) -> tuple:
+        """What the provider is reached with now, to tell whether it changed."""
+        conn = cloud_providers.connection(self.cfg, self.backend)
+        return (self.backend, conn, self._model())
+
     def unload(self) -> str:
         return "not_loaded"
 
@@ -110,12 +119,13 @@ class CloudTranscriber:
             field, reason = problem
             who = cloud_providers.provider_name(self.backend)
             kind = KEY if field == "api_key" else REJECTED
+            self.used = self.settings()
             raise CloudError(f"{who}: {reason} (Settings → Engine)", kind)
 
     def transcribe(self, audio, notify=None, progress=None) -> str:
         self.ensure_loaded()
         # Read once: a save in the middle of a long take changes the next one.
-        conn, model = cloud_providers.connection(self.cfg, self.backend), self._model()
+        self.used = _backend, conn, model = self.settings()
         with self._use_lock:
             texts = [self._piece(piece, conn, model) for piece in pieces(audio)]
         text = " ".join(filter(None, texts))

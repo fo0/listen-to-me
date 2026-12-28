@@ -38,7 +38,7 @@ class Outage:
 
     def __init__(self, transcriber, kind: str, wait: float):
         self.transcriber = transcriber
-        self.settings = _settings(transcriber)
+        self.settings = transcriber.used
         self.kind = kind
         self.since = time.time()
         self.wait = wait
@@ -68,7 +68,8 @@ class OutageWatch:
 
     def __init__(self):
         self.current: Outage | None = None
-        self._in_a_row = 0  # outages since the last take a hosted engine did
+        self._failed = None  # the engine of the last outage
+        self._in_a_row = 0  # its outages since the last take it did
         self._lock = threading.Lock()
 
     def begin(self, transcriber, exc: CloudError, wait: float) -> Outage:
@@ -77,14 +78,18 @@ class OutageWatch:
         with self._lock:
             wait = min(wait * 2 ** min(self._in_a_row, 10), max(wait, _LONGEST_WAIT_S))
             self._in_a_row += 1
+            self._failed = transcriber
             self.current = outage = Outage(transcriber, exc.kind, wait)
         log.warning("%s — asking again in %.0f s", exc, wait)
         return outage
 
-    def worked(self) -> None:
-        """A hosted engine did a take: the next outage starts from the front."""
+    def worked(self, transcriber) -> None:
+        """`transcriber` did a take. If it is the one that failed before, its
+        next outage starts from the front — a take of the other engine says
+        nothing about it."""
         with self._lock:
-            self._in_a_row = 0
+            if transcriber is self._failed:
+                self._in_a_row = 0
 
     def forget(self) -> None:
         with self._lock:
@@ -98,7 +103,7 @@ class OutageWatch:
         if outage is None:
             return
         known = any(engine is outage.transcriber for engine in engines)
-        if not known or _settings(outage.transcriber) != outage.settings:
+        if not known or outage.transcriber.settings() != outage.settings:
             self.forget()
 
     def ask_now(self) -> None:
@@ -112,6 +117,9 @@ class OutageWatch:
         outage = self.current
         if outage is None or outage.seconds_left() > 0:
             return
+        # First, so that nothing that goes wrong below makes this ask nonstop.
+        with self._lock:
+            outage.due = time.monotonic() + outage.wait
         try:
             outage.transcriber.ping()
         except CloudError as exc:
@@ -126,9 +134,3 @@ class OutageWatch:
         with self._lock:
             if self.current is outage:  # a save may have ended it meanwhile
                 self.current = None
-
-
-def _settings(transcriber) -> tuple:
-    """What a hosted engine is reached with."""
-    cfg, backend = transcriber.cfg, transcriber.backend
-    return (backend, cloud_providers.connection(cfg, backend), str(cfg["cloud_model"] or ""))

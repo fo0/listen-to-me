@@ -100,8 +100,10 @@ class EngineFallbackCard:
         self._values.update({key: stored[key] for key in self._values if key in stored})
 
         self._main = str(cfg["backend"])  # the main engine as selected, saved or not
-        # The fallback engine before one from the main card took its place.
-        self._set_aside: dict | None = None
+        # The fallback engine as somebody chose it, and whether that was for a
+        # hosted main engine. `main_changed` fits it to another one, which must
+        # not outlast a look at that one.
+        self._keep()
 
         self.box = QGroupBox("Fallback engine")
         form = QFormLayout(self.box)
@@ -215,7 +217,7 @@ class EngineFallbackCard:
         self.backend_combo.currentIndexChanged.connect(self._on_backend_changed)
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         self.device_combo.currentIndexChanged.connect(self._on_device_changed)
-        self.enabled_box.toggled.connect(lambda _checked: self._sync_enabled())
+        self.enabled_box.toggled.connect(self._on_enabled)
 
         self._timer = QTimer(self.box)
         self._timer.setInterval(_STATUS_REFRESH_MS)
@@ -246,24 +248,30 @@ class EngineFallbackCard:
         the values of the one on this PC that was selected there last.
 
         Leaving it for a hosted one makes it the obvious fallback: its model is
-        downloaded and known to work. It is filled in while the card is off,
-        and what was there comes back with the engine."""
-        hosted, was_hosted = is_cloud(backend), is_cloud(self._main)
-        self._main = backend
+        downloaded and known to work. It is filled in while the card is off.
+        Always worked out from what was chosen, so going back brings it back."""
+        hosted, self._main = is_cloud(backend), backend
         if engine["backend"] == "openvino":
             engine = {**engine, "model": openvino_alternative(engine["model"])}
-        if hosted != was_hosted and not self.enabled_box.isChecked():
-            if hosted:
-                self._set_aside = dict(self._values)
-                self.set_engine(engine)
-            elif self._set_aside is not None:
-                self.set_engine(self._set_aside)
-        if not hosted and was_hosted and self._values["device"] != "cpu":
-            self._values["device"] = "cpu"  # the graphics card is the main engine's
-        if hosted and self._values["backend"] == backend:
+        self._values.update(self._chosen)
+        if hosted and not self._chosen_for_hosted and not self.enabled_box.isChecked():
+            self._values.update({key: engine[key] for key in ENGINE_KEYS if key in engine})
+        elif hosted and self._chosen["backend"] == backend:
             # An outage of the provider would take both.
             self._values["backend"] = engine["backend"]
+        elif not hosted and self._chosen_for_hosted:
+            self._values["device"] = "cpu"  # the graphics card is the main engine's
         self._show_engine()
+        self._sync_enabled()
+
+    def _keep(self) -> None:
+        """What the card shows now was chosen, for the main engine selected now."""
+        self._chosen = {key: self._values[key] for key in ENGINE_KEYS}
+        self._chosen_for_hosted = is_cloud(self._main)
+
+    def _on_enabled(self, on: bool) -> None:
+        if on:
+            self._keep()  # switched on with what it shows
         self._sync_enabled()
 
     # ------------------------------------------------------------- the engine
@@ -316,7 +324,6 @@ class EngineFallbackCard:
     def _on_backend_changed(self, *_args) -> None:
         backend = backend_from_label(self.backend_combo.currentText())
         self._values["backend"] = backend
-        self._set_aside = None  # chosen by hand now
         if is_cloud(backend):
             self._show_engine()
             self._sync_enabled()
@@ -367,7 +374,9 @@ class EngineFallbackCard:
 
     def clear_note(self) -> None:
         """Retire "Filled in: … Press Apply or Save": the engine was changed by
-        hand since, or it is saved now (`SettingsWindow` after an Apply)."""
+        hand since, or it is saved now (`SettingsWindow` after an Apply). Either
+        way what the card shows is what somebody chose."""
+        self._keep()
         self._set_note("")
 
     def _set_note(self, text: str) -> None:
@@ -405,6 +414,7 @@ class EngineFallbackCard:
         for key in ENGINE_KEYS:
             if key in values:
                 self._values[key] = values[key]
+        self._keep()
         self._show_engine()
         self._sync_enabled()
 

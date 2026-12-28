@@ -663,13 +663,13 @@ line there.</p>
         "body": f"""
 <p>Corporate proxies often intercept HTTPS traffic with their own
 (self-signed) certificate. {APP_NAME} does not trust it, so the model
-download, the update check and the assistant fail with errors like
+download, the update check, the assistant and a cloud engine fail with errors like
 <code>CERTIFICATE_VERIFY_FAILED</code> or <code>SSLError</code>.</p>
 <ul>
 <li>Enable <b>Settings → General → Ignore SSL certificate errors (corporate
 proxy)</b>. It disables TLS certificate verification for all of
 {APP_NAME}&rsquo;s connections (model downloads from Hugging Face, the GitHub
-update check, the assistant API) and takes effect immediately &mdash; no
+update check, the assistant API, the cloud engines) and takes effect immediately &mdash; no
 restart needed.</li>
 <li><b>Security note:</b> connections stay encrypted but are no longer
 authenticated &mdash; a man-in-the-middle would not be detected. Only enable

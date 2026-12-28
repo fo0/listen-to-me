@@ -9,10 +9,12 @@ too) and Google's ``/v1beta/interactions``.
 Three rules hold for every request here:
 
 - The recording goes to the configured server and nowhere else: no redirect is
-  followed.
+  followed, and no proxy is asked for a server on this PC.
 - Google keeps an interaction for 55 days unless told otherwise, so
   ``"store": false`` is part of every request to it.
-- No error carries the API key, not even one the server quotes back.
+- No error carries the API key, not even one the server quotes back, and none
+  has the exception it came from attached: a traceback in the log would show
+  what that one says.
 
 Qt-free; `requests` is imported by the first request, not at startup.
 """
@@ -24,7 +26,9 @@ import io
 import json
 import logging
 import re
+import threading
 import time
+import unicodedata
 from urllib.parse import urlsplit
 
 from . import cloud_providers, netutil
@@ -45,6 +49,7 @@ REJECTED = "rejected"  # the server refused this request
 _MAX_ANSWER_BYTES = 16 * 1024 * 1024
 _MIN_CONNECT_S = 3.0
 _MAX_PAGES = 10  # of Google's model list, 1000 names each
+_MAX_NAME_CHARS = 200
 
 # Google wants a region with the language. Without an entry here the language
 # is left for the model to recognise.
@@ -81,14 +86,16 @@ class CloudError(RuntimeError):
 class _Upload(io.BytesIO):
     """A request body that gives up at `deadline`. Handed to `requests` as a
     stream, so that the timeout counts for each block and not for the whole
-    recording, which a slow line needs longer for."""
+    recording, which a slow line needs longer for. `begun` is set by the first
+    block, which goes out once the connection stands."""
 
-    def __init__(self, body: bytes, deadline: float, who: str):
+    def __init__(self, body: bytes, deadline: float, who: str, begun: threading.Event):
         super().__init__(body)
-        self._deadline, self._who = deadline, who
+        self.deadline, self._who, self._begun = deadline, who, begun
 
     def read(self, size: int | None = -1) -> bytes:
-        if time.monotonic() > self._deadline:
+        self._begun.set()
+        if time.monotonic() > self.deadline:
             raise CloudError(f"{self._who} took the recording too slowly", UNREACHABLE)
         return super().read(size)
 
@@ -98,7 +105,36 @@ class _Upload(io.BytesIO):
 
 def _secrets(provider: str, conn: dict) -> tuple[str, ...]:
     url = cloud_providers.base_url(provider, conn)
-    return netutil.secret_forms(url, conn.get("api_key") or "", *netutil.url_tokens(url))
+    typed = netutil.secret_forms(url, conn.get("api_key") or "", *netutil.url_tokens(url))
+    return (*typed, *netutil.netrc_secrets(url))
+
+
+def _in_time(work, who: str, begun: threading.Event, connect: float, total: float):
+    """What `work` returns or raises — or a `CloudError` when `begun` is not
+    set within `connect` seconds, or the whole takes longer than `total`.
+    `requests` limits single waits only: a name lookup, one address tried after
+    the other or headers that arrive byte by byte can take any time. What is
+    given up on ends on its own thread, and nobody hears of it."""
+    result: list = []
+
+    def run() -> None:
+        try:
+            result.append((work(), None))
+        except BaseException as exc:
+            result.append((None, exc))
+        begun.set()
+
+    thread = threading.Thread(target=run, name="cloud-request", daemon=True)
+    deadline = time.monotonic() + total
+    thread.start()
+    if begun.wait(connect):
+        thread.join(max(0.0, deadline - time.monotonic()))
+    if not result:
+        raise CloudError(f"{who} did not answer in time", UNREACHABLE)
+    answer, error = result[0]
+    if error is not None:
+        raise error
+    return answer
 
 
 def _request(
@@ -131,11 +167,16 @@ def _request(
     # An uncompressed answer: see http_body on why.
     headers = {"Accept-Encoding": "identity"}
     answer = within + seconds / 4
-    uploaded_by = time.monotonic() + within + seconds
+    connect = max(_MIN_CONNECT_S, within)
+    uploaded_by = time.monotonic() + connect + within + seconds
+    begun = threading.Event()
     if body is not None:
         headers["Content-Type"] = content_type
-        body = _Upload(body, uploaded_by, who)
-    try:
+        body = _Upload(body, uploaded_by, who, begun)
+    # A server on this PC is asked directly, whatever the system's proxy is.
+    direct = {"http": "", "https": ""} if cloud_providers.on_this_pc(provider, conn) else None
+
+    def exchange():
         response = requests.request(
             "GET" if body is None else "POST",
             cloud_providers.base_url(provider, conn) + path,
@@ -144,12 +185,13 @@ def _request(
             auth=sign if key else None,
             # Half, because a host often has two addresses, tried in turn.
             timeout=(max(_MIN_CONNECT_S, within / 2), answer),
+            proxies=direct,
             verify=netutil.verify(),
             stream=True,
             allow_redirects=False,
         )
         try:
-            raw = read_body(
+            return response, read_body(
                 response,
                 uploaded_by + answer,
                 _MAX_ANSWER_BYTES,
@@ -158,40 +200,59 @@ def _request(
             )
         finally:
             response.close()
-    except requests.RequestException as exc:
-        # The ones that are a ValueError, too, are about the address.
+
+    # A question without a body has no sign of life before its answer.
+    total = uploaded_by + answer - time.monotonic() if body is not None else 2 * connect
+    try:
+        response, raw = _in_time(
+            exchange, who, begun, connect if body is not None else total, total
+        )
+    except CloudError as exc:
+        if body is not None:
+            body.deadline = 0.0  # stop an upload that was given up on
+        raise exc from None
+    except Exception as exc:
+        # Not only what `requests` raises: an address it cannot take apart or
+        # a missing certificate bundle arrive as they are. The ones that are a
+        # ValueError are about the address.
         kind = REJECTED if isinstance(exc, ValueError) else UNREACHABLE
-        reason = netutil.describe_error(exc, secrets)
-        raise CloudError(f"{who}: {reason}", kind) from exc
+        log.debug("the request failed:\n%s", netutil.describe_traceback(exc, secrets))
+        raise CloudError(f"{who}: {netutil.describe_error(exc, secrets)}", kind) from None
     if response.status_code != 200:
         raise _refusal(who, response, raw, secrets)
-    try:
-        return json.loads(raw)
-    except ValueError as exc:
+    answered = _parsed(raw)
+    if answered is None:
         raise CloudError(
             f"{who} did not answer in the expected format. Check the server address", REJECTED
-        ) from exc
+        )
+    return answered
+
+
+def _parsed(raw: bytes):
+    """The JSON in `raw`, or None when it is none."""
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):  # the second: nested without end
+        return None
 
 
 def _refusal(who: str, response, raw: bytes, secrets: tuple[str, ...]) -> CloudError:
     """The `CloudError` for an answer with any other status than 200."""
     status = response.status_code
     if 300 <= status < 400:
-        other = urlsplit(response.headers.get("location", ""))
-        host = other.netloc.rpartition("@")[2] or "another address"
         return CloudError(
-            f"{who} redirects to {netutil.redact(f'{other.scheme}://{host}', secrets)}, which "
+            f"{who} redirects to {_origin(response.headers.get('location'), secrets)}, which "
             "was sent nothing. If that is the right one, enter it as the server address",
             REJECTED,
             status,
         )
     code, detail = _error_text(raw)
-    detail = re.sub(r"\s+", " ", netutil.redact(detail, secrets)).strip().rstrip(".")[:160]
+    detail = _printable(netutil.redact(detail, secrets)).strip().rstrip(".")[:160]
     more = f": {detail}" if detail else ""
     # Google answers a wrong key with a plain 400.
     if status in (401, 402, 403) or "API_KEY_INVALID" in code:
-        if "API_KEY_INVALID" in code or code == "invalid_api_key":
-            more = ""
+        if status == 401 or "API_KEY_INVALID" in code:
+            more = ""  # it says no more, and often quotes a part of the key
         return CloudError(f"{who} did not accept the API key{more}", KEY, status)
     if status == 429:
         return CloudError(f"{who} is at its limit for this key{more}", BUSY, status)
@@ -200,12 +261,29 @@ def _refusal(who: str, response, raw: bytes, secrets: tuple[str, ...]) -> CloudE
     return CloudError(f"{who} refused the request (HTTP {status}){more}", REJECTED, status)
 
 
-def _error_text(raw: bytes) -> tuple[str, str]:
-    """The error code and the message in an error body, as far as it has them."""
+def _origin(location, secrets: tuple[str, ...]) -> str:
+    """Scheme and host of a redirect, for the message that names it."""
     try:
-        data = json.loads(raw)
+        other = urlsplit(str(location or ""))
+        host = other.netloc.rpartition("@")[2]
     except ValueError:
-        return "", ""  # a proxy's HTML page says nothing the status does not
+        host = ""
+    if not host:
+        return "another address"
+    return _printable(netutil.redact(f"{other.scheme}://{host}", secrets))[:160]
+
+
+def _printable(text: str) -> str:
+    """`text` as one line without control characters, or those that turn the
+    direction of writing: it goes to notifications and the log."""
+    shown = "".join(char if char.isprintable() else " " for char in text)
+    return re.sub(r"\s+", " ", shown)
+
+
+def _error_text(raw: bytes) -> tuple[str, str]:
+    """The error code and the message in an error body, as far as it has them.
+    A proxy's HTML page says nothing the status does not."""
+    data = _parsed(raw)
     if isinstance(data, list) and data:  # Google wraps some errors in a list
         data = data[0]
     error = data.get("error", data) if isinstance(data, dict) else {}
@@ -230,6 +308,14 @@ def list_models(provider: str, conn: dict, within: float) -> list[tuple[str, str
     it)` for `cloud_providers.models` — the second None and the third "" where
     the server does not say. Costs nothing, so it is also the test of the
     connection."""
+    found = _listed_models(provider, conn, within)
+    # A name that cannot be shown or stored as it is belongs to no real model.
+    return [row for row in found if row[0].isprintable() and len(row[0]) <= _MAX_NAME_CHARS]
+
+
+def _listed_models(
+    provider: str, conn: dict, within: float
+) -> list[tuple[str, str | None, str]]:
     if provider == GOOGLE:
         return _google_models(conn, within)
     if provider == LITELLM:
@@ -324,7 +410,7 @@ def transcribe(
     if not isinstance(text, str):
         who = cloud_providers.provider_name(provider)
         raise CloudError(f"{who} answered without a transcript", REJECTED)
-    return text.strip()
+    return _spoken(text)
 
 
 def _google_transcribe(
@@ -362,5 +448,16 @@ def _google_transcribe(
             for item in step.get("content") or ():
                 if isinstance(item, dict) and item.get("type") == "text":
                     parts.append(str(item.get("text") or ""))
-    return "".join(parts).strip()
+    return _spoken("".join(parts))
+
+
+def _spoken(text: str) -> str:
+    """A transcript without the characters nobody can have said: control
+    characters but line breaks and tabs, and halves of a character, which no
+    file can store."""
+    kept = (
+        char for char in text
+        if char in "\n\t" or unicodedata.category(char) not in ("Cc", "Cs")
+    )
+    return "".join(kept).strip()
 

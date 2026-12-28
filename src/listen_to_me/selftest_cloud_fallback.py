@@ -34,14 +34,14 @@ class _Local:
 def _app(cfg, vram_percent: int = 10):
     """An app with its fallback engine and `app.provider`: the kind of failure
     the hosted engine meets for a take and for the question whether it is back,
-    None for an answer."""
+    None for an answer. `app.down` limits it to one provider."""
     from . import engine_fallback, transcriber_cloud, vram
     from .cloud_client import CloudError
     from .cloud_providers import is_cloud
 
     app = types.SimpleNamespace(
         cfg=cfg, state="idle", notes=[], posts=[], progress=None, takes=[], asked=[],
-        provider={"take": None, "list": None}, vram_percent=vram_percent,
+        provider={"take": None, "list": None}, down="", vram_percent=vram_percent,
     )
     app.notify = lambda message, force=False: app.notes.append(message)
     app.post = lambda *event: app.posts.append(event)
@@ -50,7 +50,9 @@ def _app(cfg, vram_percent: int = 10):
     def answer(what, log):
         def call(provider, *_args, **_limits):
             log.append(provider)
-            kind = app.provider[what]
+            kind = app.provider[what] if app.down in ("", provider) else None
+            if isinstance(kind, Exception):
+                raise kind
             if kind is not None:
                 raise CloudError(f"{provider} said {kind}", kind)
             return "from the provider"
@@ -174,6 +176,50 @@ def cloud_outage_waits_longer_each_time() -> None:
         assert not fallback.active, "one refused recording is no outage"
 
 
+def cloud_outage_is_about_one_engine() -> None:
+    """With a hosted fallback engine as well, its takes do not shorten the wait
+    for the main one. A key changed while a take fails is not blamed for it, and
+    a question that breaks in another way than expected is not asked nonstop."""
+    cfg = cloud_config("openai", enabled=True, backend="google")
+    with _app(cfg) as (app, fallback):
+        app.down, app.provider["take"] = "openai", "busy"
+        waits = []
+        for _round in range(3):
+            assert _take(app) == "from the provider"
+            waits.append(fallback._outages.current.wait)
+            _check(app)
+            assert _take(app) == "from the provider" and app.takes[-1] == "google"
+            fallback.ask_now()
+            _check(app)
+            assert not fallback.active
+        assert waits == [60, 120, 240], waits
+
+        app.provider.update(take="unreachable", list=OSError("no certificate bundle"))
+        _take(app)
+        _check(app)
+        fallback.ask_now()
+        try:
+            _check(app)
+        except OSError:
+            pass  # the thread logs it
+        assert fallback._outages.current.seconds_left() > 10 and fallback._pause() > 10
+
+        fallback._outages.forget()
+        fallback.sync()
+        engine = fallback.primary
+        engine.transcribe = lambda audio, **_kw: _saved_meanwhile(cfg, engine, audio)
+        assert _take(app) == "from the provider" and not fallback.waiting, app.notes
+        assert "This recording" in app.notes[-1], app.notes
+
+
+def _saved_meanwhile(cfg, engine, audio) -> str:
+    """The take of `engine`, with another key saved before it fails."""
+    try:
+        return type(engine).transcribe(engine, audio)
+    finally:
+        cfg["cloud"]["openai"]["api_key"] = "sk-new"
+
+
 def cloud_without_a_way_out_says_so() -> None:
     """Without a fallback engine, or with one that cannot load, the take fails
     with the provider's own reason; only a silent provider is asked twice."""
@@ -191,6 +237,22 @@ def cloud_without_a_way_out_says_so() -> None:
         assert "could not load" in app.notes[-1], app.notes
         _check(app)
         assert not fallback.active and _take(app) == "failed: openai said unreachable"
+
+    # The same with the fallback engine active already: the way back waits for
+    # the end of the take, and the thread must not sleep until the provider is
+    # asked again.
+    with _app(cloud_config("openai", enabled=True, backend="faster-whisper")) as (app, fallback):
+        app.provider.update(take="unreachable", list="unreachable")
+        _take(app)
+        _check(app)
+        assert fallback.active and fallback._pause() > 10
+        fallback.fallback.unload()
+        fallback.fallback.broken = True
+        fallback._poke.clear()
+        _take(app)
+        assert fallback._poke.is_set() and fallback._pause() <= 1
+        _check(app)
+        assert not fallback.active
 
 
 def cloud_stands_in_for_a_full_card() -> None:
@@ -212,6 +274,7 @@ def cloud_stands_in_for_a_full_card() -> None:
 LIGHT_CHECKS = [
     ("cloud outage brings the fallback engine", cloud_outage_brings_the_fallback_engine),
     ("cloud outage waits longer each time", cloud_outage_waits_longer_each_time),
+    ("cloud outage is about one engine", cloud_outage_is_about_one_engine),
     ("cloud without a way out says so", cloud_without_a_way_out_says_so),
     ("cloud stands in for a full card", cloud_stands_in_for_a_full_card),
 ]
