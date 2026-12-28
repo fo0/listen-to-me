@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__
+from . import __version__, cloud_providers
 from .choices import (
     SOURCE_MIC,
     SOURCE_SYSTEM,
@@ -800,6 +800,12 @@ class HomePage(QWidget):
 
     def _format_runtime_detail(self, backend: str) -> str:
         """Concise backend + runtime/device summary without duplicating language."""
+        if cloud_providers.is_cloud(backend):
+            # The provider is where a recording goes; for a proxy, that is its host.
+            name = cloud_providers.provider_name(backend)
+            conn = cloud_providers.connection(self.cfg, backend)
+            host = cloud_providers.server_name(backend, conn)
+            return f"{name} · {host}" if backend == cloud_providers.LITELLM and host else name
         short_backend = _BACKEND_SHORT.get(backend, backend)
         transcriber = getattr(self._app, "transcriber", None)
         runtime = getattr(transcriber, "runtime", None)
@@ -840,6 +846,8 @@ class HomePage(QWidget):
             self.card_model.detail.setText(self._format_runtime_detail(backend))
         else:
             model = str(cfg["model"])
+            if cloud_providers.is_cloud(backend):
+                model = cloud_providers.selected_model(cfg) or "No model"
             self.card_model.value.setText(model.rsplit("/", 1)[-1])
             self.card_model.detail.setText(self._format_runtime_detail(backend))
         if parakeet is not None and parakeet.language:

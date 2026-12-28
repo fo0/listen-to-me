@@ -17,6 +17,7 @@ from collections.abc import Callable
 
 from .audio import SAMPLE_RATE, Recorder
 from .choices import SOURCE_MIC, SOURCE_SYSTEM
+from .cloud_providers import is_cloud
 
 log = logging.getLogger(__name__)
 
@@ -155,6 +156,8 @@ def model_cache_status(snapshot: dict) -> dict:
     """
     model = str(snapshot.get("model") or "")
     model_dir = snapshot.get("model_dir")
+    if is_cloud(snapshot.get("backend")):
+        return {"target": "", "cached": True, "error": None}  # nothing to download
     try:
         if snapshot.get("backend") == "openvino":
             from .openvino_models import _model_is_cached, openvino_model_repo

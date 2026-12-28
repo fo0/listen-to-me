@@ -855,7 +855,7 @@ class Tray:
             if self.app.cfg["backend"] == "parakeet":
                 tip += "Switch the backend in Settings → Engine to pick a fixed language."
             else:
-                tip += "It is the fallback engine, running until the graphics memory frees up."
+                tip += "It is the fallback engine, running until the main one can be used again."
             note.setToolTip(tip)
             return
         for code, _name in LANGUAGES:

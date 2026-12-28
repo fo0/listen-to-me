@@ -1,21 +1,27 @@
-"""Transcribe with a second engine while the graphics card's memory is nearly
-full (#524).
+"""Transcribe with a second engine while the main one cannot be used.
 
 The engine on Settings → Engine is the *primary* one. With `vram_fallback`
-enabled a background check reads the card's VRAM usage every few seconds; at or
-above the threshold the app switches to the *fallback* engine — typically an
-Intel NPU or the CPU — and unloads the primary model, so its memory goes to
-whichever program filled the card. Below the threshold again, it returns.
+enabled the app switches to the *fallback* engine and back again by itself, for
+the reason that fits the primary one:
 
-Three parts, in the order they are used:
+- A local engine while the graphics card's memory is nearly full (#524). A
+  background check reads the usage every few seconds; at or above the threshold
+  the fallback engine — typically an Intel NPU or the CPU — takes over and the
+  primary model is unloaded, so its memory goes to whichever program filled the
+  card. Below the threshold again, the app returns.
+- A hosted one while its provider does not answer (#567). The take that finds
+  out is transcribed by the fallback engine right away (`stand_in`), and so is
+  every later one until the provider answers again.
 
-- `FallbackConfig` — the config as the fallback engine reads it.
-- `Switch` — the pure decision, with the hysteresis that keeps it from
-  flipping back and forth.
-- `EngineFallback` — owns both transcribers and the check thread, and swaps
-  `App.transcriber` on the main thread while the app is idle.
+The parts, each in its own module:
 
-Qt-free. The thread never touches the app beyond `App.post`.
+- `engine_fallback_config` — the config as the fallback engine reads it.
+- `vram_switch` — the decision for a full card.
+- `cloud_outage` — the wait for a provider that does not answer.
+- `EngineFallback` (here) — owns both transcribers and the check thread, and
+  swaps `App.transcriber` on the main thread while the app is idle.
+
+Qt-free. The thread never touches the app beyond `App.post` and `App.notify`.
 """
 
 from __future__ import annotations
@@ -23,9 +29,28 @@ from __future__ import annotations
 import logging
 import threading
 
-from . import netutil, vram
-from .config import clamp_setting
+from . import cloud_providers, netutil, vram
+from .cloud_client import KEY, CloudError
+from .cloud_outage import OutageWatch
+from .engine_fallback_config import (
+    ENGINE_KEYS,
+    FallbackConfig,
+    describe_engine,
+    describe_transcriber,
+    enabled,
+    interval,
+    retry_interval,
+    running_config,
+    threshold,
+)
 from .transcriber import create_transcriber
+from .vram_switch import FORGET_READINGS, RETURN_MARGIN, RETURN_READINGS, Switch
+
+__all__ = [
+    "ENGINE_KEYS", "EVENT", "FORGET_READINGS", "RETURN_MARGIN", "RETURN_READINGS",
+    "EngineFallback", "FallbackConfig", "Switch", "describe_engine",
+    "describe_transcriber", "enabled", "running_config", "threshold",
+]  # fmt: skip
 
 log = logging.getLogger(__name__)
 
@@ -33,169 +58,19 @@ log = logging.getLogger(__name__)
 # engine should be the active one.
 EVENT = "engine_fallback"
 
-# The keys that make an engine. The fallback engine reads these from the
-# `vram_fallback` section and everything else — language, prompt, beam size,
-# model folder, CPU threads — from the config proper.
-ENGINE_KEYS = (
-    "backend",
-    "model",
-    "device",
-    "compute_type",
-    "openvino_device",
-    "openvino_precision",
-    "parakeet_model",
-    "parakeet_quantization",
-)
-
-# Percentage points the usage must stay below the threshold before the app
-# returns to the primary engine, and for how many readings in a row. One
-# reading above the threshold is enough to leave: a full card fails a model
-# load, a late return only costs speed.
-RETURN_MARGIN = 5.0
-RETURN_READINGS = 3
-# Readings after which a learned `Switch.released` that alone blocks the way
-# back is halved (ten minutes at the default interval).
-FORGET_READINGS = 120
-
 _STATE_IDLE = "idle"  # app.STATE_IDLE — app.py imports this module
-
-
-class FallbackConfig:
-    """`cfg` as the fallback engine reads it: `ENGINE_KEYS` come from the
-    `vram_fallback` section, every other key from `cfg` itself. Read live, so
-    a saved change reaches the transcriber on its next use like any other."""
-
-    # For a transcriber whose message names a setting: the fallback engine's
-    # are fields of their own on the Engine page.
-    is_fallback = True
-
-    def __init__(self, cfg):
-        self._cfg = cfg
-
-    def __getitem__(self, key: str):
-        if key in ENGINE_KEYS:
-            return self._cfg["vram_fallback"][key]
-        return self._cfg[key]
-
-
-def running_config(app):
-    """The config as the engine transcribing right now reads it: `app.cfg`, or
-    its `FallbackConfig` while the fallback engine runs. Whatever names or
-    describes the *running* engine asks here — `app.cfg["backend"]` and
-    `app.cfg["model"]` are the main engine, running or not (#534). getattr:
-    the tray and the settings window run on stubs without a transcriber."""
-    cfg = getattr(getattr(app, "transcriber", None), "cfg", None)
-    return app.cfg if cfg is None else cfg
-
-
-def enabled(cfg) -> bool:
-    return bool(cfg["vram_fallback"]["enabled"])
-
-
-def threshold(cfg) -> float:
-    """The usage in percent at which the fallback engine takes over."""
-    value = cfg["vram_fallback"]["threshold_percent"]
-    return float(clamp_setting("vram_fallback.threshold_percent", value, 10, 99))
-
-
-def interval(cfg) -> float:
-    """Seconds between two readings."""
-    value = cfg["vram_fallback"]["interval_seconds"]
-    return float(clamp_setting("vram_fallback.interval_seconds", value, 1, 600))
-
-
-def describe_engine(cfg) -> str:
-    """One short line naming the engine `cfg` selects, e.g.
-    "openvino · small · npu" — for the notification and the status line."""
-    backend = cfg["backend"]
-    if backend == "openvino":
-        return f"openvino · {cfg['model']} · {cfg['openvino_device']}"
-    if backend == "parakeet":
-        return f"parakeet · {cfg['parakeet_model']} · {cfg['device']}"
-    return f"{backend} · {cfg['model']} · {cfg['device']}"
-
-
-def describe_transcriber(transcriber) -> str:
-    """`describe_engine` for an engine in use. One whose device failed runs on
-    the CPU for the rest of the session, but its notice comes only once, so
-    every later line has to say it too (#534)."""
-    text = describe_engine(transcriber.cfg)
-    if getattr(transcriber, "_forced_cpu", False):
-        text += " failed, running on the CPU"
-    return text
-
-
-class Switch:
-    """Decides which engine should run, one VRAM reading at a time.
-
-    The threshold applies to the card's total usage, the app's own model
-    included — that is the number that says whether the card runs full.
-
-    The way back needs the app's own share, though. Unloading the primary
-    model lowers the usage; returning as soon as the usage is below the
-    threshold would load it again, cross the threshold again and flip forever.
-    So `released` records how many percentage points the unload freed, and the
-    app only returns once `usage + released` — the usage with the primary
-    model back on the card — stays `RETURN_MARGIN` below the threshold for
-    `RETURN_READINGS` readings.
-
-    `released` is measured, so it can be wrong: another program that frees
-    memory in the same moment is counted as the app's own share. A value that
-    alone holds the way back shut — the card itself is free enough — is
-    therefore halved every `FORGET_READINGS` readings, so a wrong one costs
-    time on the fallback engine, never the main engine for good.
-    """
-
-    def __init__(self):
-        self.released = 0.0
-        self._peak: float | None = None
-        self._calm = 0
-        self._held = 0
-
-    def switched(self, percent: float | None, primary_loaded: bool) -> None:
-        """The fallback engine just became the active one, at the usage
-        `percent`. Only a loaded primary model can release anything; a switch
-        made before it was ever loaded keeps what was learned last."""
-        self._peak = percent if primary_loaded else None
-        self._calm = self._held = 0
-
-    def update(self, percent: float, limit: float, active: bool, primary_loaded: bool) -> bool:
-        """Take the reading `percent` against the threshold `limit`; returns
-        whether the fallback engine should be the active one. `active` is
-        whether it is right now, `primary_loaded` whether the primary model is
-        still on the card."""
-        if not active:
-            # Nothing is remembered here: a switch that is due but waits for a
-            # running take is simply not due any more once the usage drops.
-            self._calm = 0
-            return percent >= limit
-        if self._peak is not None:
-            if primary_loaded:
-                # Still unloading (a take is finishing on it): the usage says
-                # nothing about the way back yet.
-                return True
-            self.released = max(0.0, self._peak - percent)
-            self._peak = None
-        free = limit - RETURN_MARGIN
-        if percent + self.released <= free:
-            self._calm += 1
-            self._held = 0
-        else:
-            self._calm = 0
-            self._held = self._held + 1 if percent <= free else 0
-            if self._held >= FORGET_READINGS:
-                self.released /= 2
-                self._held = 0
-        return self._calm < RETURN_READINGS
+# Seconds until a switch that a running take holds up is asked for again.
+_PENDING_S = 1.0
 
 
 class EngineFallback:
     """Owns the primary and the fallback transcriber and keeps
     `app.transcriber` pointing at the one that should run.
 
-    `sync()` and `apply()` run on the main thread; the check thread only reads
-    the VRAM, feeds `Switch` and posts `EVENT`. `read` returns a
-    `vram.Reading` or raises `vram.Unavailable` — the self-test passes its own.
+    `sync()` and `apply()` run on the main thread, `stand_in()` on the worker
+    of a take; the check thread reads the VRAM or asks the provider, and posts
+    `EVENT`. `read` returns a `vram.Reading` or raises `vram.Unavailable` — the
+    self-test passes its own.
     """
 
     def __init__(self, app, read=vram.read):
@@ -206,6 +81,7 @@ class EngineFallback:
         self.reading: vram.Reading | None = None
         self.problem: str | None = None
         self._switch = Switch()
+        self._outages = OutageWatch()
         self._active = False  # whether app.transcriber is the fallback engine
         self._lock = threading.Lock()
         # Held around every swap and every unload of a replaced transcriber,
@@ -239,20 +115,20 @@ class EngineFallback:
         cfg = self.app.cfg
         if self.primary.backend != cfg["backend"]:
             self._retire(self.primary)
+            hosted = self._hosted
             self.primary = create_transcriber(cfg)
+            if hosted or self._hosted:
+                self._back_to_primary()  # what made it switch is no reason now
         if not enabled(cfg):
             self._stop_thread()
-            self._retire(self.fallback)
+            self._back_to_primary()
             self.fallback = None
-            self._active = False
             with self._lock:
                 # No thread is left to ask a busy one again: dropping the
                 # reference frees its model once the worker on it is done.
                 self._leftover = []
-                self._switch = Switch()
-                self.reading = None
-                self.problem = None
                 self._broken = None
+            self._outages.forget()
             self.app.transcriber = self.primary
             return
         with self._lock:
@@ -262,9 +138,27 @@ class EngineFallback:
         if self.fallback is None or self.fallback.backend != view["backend"]:
             self._retire(self.fallback)
             self.fallback = create_transcriber(view)
+        self._outages.forget_changed(self.primary, self.fallback)
+        if self._hosted and self._active and self._outages.current is None:
+            self._back_to_primary()  # a new key, say: tried by the next take
         self.app.transcriber = self.fallback if self._active else self.primary
         self._start_thread()
         self._poke.set()  # a changed interval or threshold counts from now
+
+    @property
+    def _hosted(self) -> bool:
+        """Whether a provider's outage is what the switch is about, and not
+        the graphics memory."""
+        return cloud_providers.is_cloud(self.primary.backend)
+
+    def _back_to_primary(self) -> None:
+        """Forget why the fallback engine ran, whatever the app is doing."""
+        self._retire(self.fallback)
+        self._active = False
+        with self._lock:
+            self._switch = Switch()
+            self.reading = None
+            self.problem = None
 
     def apply(self, want_fallback: bool) -> bool:
         """Make the fallback engine (or the primary one) the active engine —
@@ -279,11 +173,17 @@ class EngineFallback:
             return False
         if self.app.state != _STATE_IDLE:
             return False
+        outage = self._outages.current
         with self._lock:
             reading, broken = self.reading, self._broken is not None
         if want_fallback and broken:
             return False
-        if want_fallback and (reading is None or reading.percent < threshold(self.app.cfg)):
+        if self._hosted:
+            if not broken and want_fallback != (outage is not None):
+                return False  # asked for before the provider answered, or failed again
+        elif want_fallback and (
+            outage is not None or reading is None or reading.percent < threshold(self.app.cfg)
+        ):
             return False  # asked for at a usage that is gone by now
         old, new = (
             (self.primary, self.fallback) if want_fallback else (self.fallback, self.primary)
@@ -291,7 +191,7 @@ class EngineFallback:
         was_loaded = _is_loaded(old)
         self.app.transcriber = new
         self._active = want_fallback
-        if want_fallback:
+        if want_fallback and not self._hosted:
             # Settings' test copy of the main model takes as much of the card
             # as the model itself (#534). With both going at once the drop in
             # usage is no measure of the main model alone — the switch keeps
@@ -301,14 +201,20 @@ class EngineFallback:
             with self._lock:
                 self._switch.switched(reading.percent, was_loaded and not copy_leaves)
         self._retire(old)
-        if want_fallback:
+        if self._hosted:
+            if want_fallback or broken:
+                # `stand_in` or `take_failed` said why already.
+                log.info("switched to the %s engine", "fallback" if want_fallback else "main")
+                return True
+            message = f"{_provider(new)} answers again — back on the main engine."
+        elif want_fallback:
             message = (
                 f"Graphics memory is {reading.percent:.0f} % full — transcribing with the "
                 f"fallback engine ({describe_transcriber(self.fallback)}) "
                 "until it frees up."
             )
-        elif broken:
-            return True  # `take_failed` said why already
+        elif broken or outage is not None:
+            return True  # `take_failed` or `stand_in` said why already
         elif reading:
             message = "Graphics memory is free again — back on the main engine."
         else:
@@ -322,12 +228,12 @@ class EngineFallback:
     def take_failed(self, exc: BaseException, transcriber=None) -> None:
         """A take failed on `transcriber` (default: the active one, which a
         save may have replaced meanwhile) — any thread. A fallback engine
-        whose model did not load fails every take for as long as the card
-        stays full, so the app goes back to the main engine, says so once and
-        leaves the fallback engine off until it is changed in Settings. A
+        whose model did not load fails every take for as long as the main one
+        cannot be used, so the app goes back to the main engine, says so once
+        and leaves the fallback engine off until it is changed in Settings. A
         model that loaded and then failed one take is no reason to."""
         transcriber = self.app.transcriber if transcriber is None else transcriber
-        if not self._active or transcriber is not self.fallback:
+        if self.fallback is None or transcriber is not self.fallback:
             return
         if _is_loaded(self.fallback):
             return
@@ -343,6 +249,69 @@ class EngineFallback:
         self.app.notify(message)
         self.app.post(EVENT, False)  # applied once the take is over
 
+    def stand_in(self, exc: BaseException, transcriber):
+        """A take failed on `transcriber` — on that take's thread. When that is
+        a hosted engine, the engine that transcribes the take instead, with the
+        user told so; None when there is none, or the failure is another one.
+
+        A provider that does not answer, or does not accept the key, fails the
+        next take as well: the app stays off it until it answers again. One
+        that refused this recording is asked for the next one as usual. When
+        the hosted engine is the fallback of a local one, the main engine is
+        what stands in."""
+        other = self._other(transcriber) if isinstance(exc, CloudError) else None
+        if other is None:
+            return None
+        name = "the main engine"
+        if other is not self.primary:
+            name = f"the fallback engine ({describe_transcriber(other)})"
+        if exc.outage or exc.kind == KEY:
+            outage = self._outages.begin(transcriber, exc, retry_interval(self.app.cfg))
+            until = "the key is changed in Settings" if exc.kind == KEY else "it answers again"
+            message = f"{outage.reason()} — transcribing with {name} until {until}."
+            self._poke.set()  # the switch itself follows once the take is over
+        else:
+            message = f"{exc}. This recording is transcribed with {name}."
+            log.warning("%s", message)
+        self.app.notify(message)
+        return other
+
+    def engine_for_take(self, transcriber):
+        """The engine a take that is about to run on `transcriber` runs on: the
+        other one when that one is known not to answer. The switch waits for
+        the app to be idle, which a quick next recording can be ahead of."""
+        outage = self._outages.current
+        if outage is None or outage.transcriber is not transcriber:
+            return transcriber
+        return self._other(transcriber) or transcriber
+
+    def _other(self, transcriber):
+        """What stands in for the hosted engine `transcriber`, or None: the
+        fallback engine for the main one, and a local main engine for the
+        fallback one. Two hosted engines have nothing behind the second."""
+        with self._lock:
+            broken = self._broken is not None
+        if self.fallback is None:
+            return None
+        if transcriber is self.primary:
+            return None if broken else self.fallback
+        return self.primary if transcriber is self.fallback and not self._hosted else None
+
+    def take_worked(self, transcriber) -> None:
+        """A take was transcribed by `transcriber` — any thread."""
+        if cloud_providers.is_cloud(getattr(transcriber, "backend", "")):
+            self._outages.worked()
+
+    @property
+    def waiting(self) -> bool:
+        """Whether a provider is being waited for (`ask_now` has a use)."""
+        return self._outages.current is not None
+
+    def ask_now(self) -> None:
+        """Ask the provider that did not answer right away, not when due."""
+        self._outages.ask_now()
+        self._poke.set()
+
     def stop(self) -> None:
         """End the check thread — on quit."""
         self._stop_thread()
@@ -351,20 +320,27 @@ class EngineFallback:
         """What the Engine page shows under the fallback settings."""
         if not enabled(self.app.cfg):
             return "Off."
+        outage = self._outages.current
+        engine = "Fallback engine" if self._active else "Main engine"
+        broken = ""
+        if self._broken is not None:
+            broken = " The fallback engine could not load; change it to try again."
+        if self._hosted:
+            since = f"{outage.since_text()}. " if outage is not None else ""
+            return f"{since}{engine} active.{broken}"
         with self._lock:
             reading, problem = self.reading, self.problem
         if problem:
             return f"Cannot read the graphics memory: {problem}. The main engine stays active."
         if reading is None:
             return "Waiting for the first reading…"
-        engine = "fallback engine" if self._active else "main engine"
         total = reading.total / 1024**3
         text = (
             f"Graphics memory: {reading.percent:.0f} % of {total:.1f} GB in use — "
-            f"{engine} active."
+            f"{engine.lower()} active.{broken}"
         )
-        if self._broken is not None:
-            text += " The fallback engine could not load; change it to try again."
+        if outage is not None:
+            text += f" {outage.since_text()}."
         with self._lock:
             released = self._switch.released
         if self._active and released >= 1:
@@ -392,7 +368,7 @@ class EngineFallback:
             return
         self._stop, self._poke = threading.Event(), threading.Event()
         self._thread = threading.Thread(
-            target=self._run, args=(self._stop, self._poke), name="vram-check", daemon=True
+            target=self._run, args=(self._stop, self._poke), name="fallback-check", daemon=True
         )
         self._thread.start()
 
@@ -408,13 +384,31 @@ class EngineFallback:
             try:
                 self.tick()
             except Exception:
-                log.exception("the graphics memory check failed")
-            poke.wait(interval(self.app.cfg))
+                log.exception("the check for the fallback engine failed")
+            poke.wait(self._pause())
             poke.clear()
 
+    def _pause(self) -> float | None:
+        """Seconds until the next `tick`; None for "not before it is poked"."""
+        if not self._hosted:
+            return interval(self.app.cfg)
+        outage = self._outages.current
+        if self._leftover or self._active != (outage is not None and self._broken is None):
+            return _PENDING_S  # a running take holds something up
+        return None if outage is None else outage.seconds_left()
+
     def tick(self) -> None:
-        """One reading: decide, ask the main thread for a switch if one is
-        due, and retry the unloads that were refused."""
+        """One look: at the provider that did not answer, if it is time to ask
+        it again, and at the graphics memory if the main engine is a local one.
+        Asks the main thread for a switch if one is due, and retries the
+        unloads that were refused."""
+        self._outages.check()
+        if self._hosted:
+            want = self._outages.current is not None and self._broken is None
+            if want != self._active:
+                self.app.post(EVENT, want)
+            self._retry_unloads()
+            return
         cfg = self.app.cfg
         try:
             reading = self._read()
@@ -432,7 +426,7 @@ class EngineFallback:
             want = self._switch.update(
                 reading.percent, threshold(cfg), self._active, primary_loaded
             )
-        if self._broken is not None:
+        if self._broken is not None or self._outages.current is not None:
             want = False
         if want != self._active:
             self.app.post(EVENT, want)
@@ -472,7 +466,13 @@ class EngineFallback:
 
 def _engine_keys(cfg) -> tuple:
     """The fallback engine's settings, to tell whether they changed."""
-    return tuple(cfg["vram_fallback"][key] for key in ENGINE_KEYS)
+    view = FallbackConfig(cfg)
+    connection = cloud_providers.connection(cfg, view["backend"])
+    return (*(view[key] for key in ENGINE_KEYS), tuple(sorted(connection.items())))
+
+
+def _provider(transcriber) -> str:
+    return cloud_providers.provider_name(transcriber.backend)
 
 
 def _is_loaded(transcriber) -> bool:

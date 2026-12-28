@@ -628,6 +628,13 @@ def _qss(t: dict) -> str:
         border-radius: 10px;
     }}
     QFrame[card="row"] QLabel {{ background: transparent; }}
+    /* The open list of the hosted models (cloud_model_combo.py). */
+    QFrame[card="popup"] {{
+        background: {t["alt"]};
+        border: 1px solid {t["border"]};
+    }}
+    QFrame[card="popup"] QLabel {{ background: transparent; }}
+    QFrame[card="popup"] QListView {{ background: transparent; border: none; }}
 
     QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
         background: {t["base"]};

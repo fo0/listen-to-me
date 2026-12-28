@@ -1,0 +1,248 @@
+"""The rows of a hosted engine on Settings → Engine: server, API key with its
+test, model, and where the recordings go (ADR-0015).
+
+The main card and the fallback card each have a set. Both edit the window's one
+`CloudConnections`, so a key entered on one card is there on the other. Main
+thread only, like every widget.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import (
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QWidget,
+)
+
+from . import cloud_providers
+from .cloud_connections import CONNECTED, FAILED, TESTING, CloudConnections
+from .cloud_model_combo import CloudModelCombo
+from .cloud_providers import LITELLM, STARS_TIP
+from .mic_test_widget import StatusLabel
+from .qtutil import elastic_combo, let_shrink, pin_width, set_status_feedback
+from .widgets import InfoButton, make_label_with_info
+
+_SENT_TIP = (
+    "The recording and your initial prompt go to the provider, which bills your key. "
+    "Engines on this PC send nothing."
+)
+_KEY_TIPS = {
+    "openai": "An API key from platform.openai.com. A ChatGPT subscription has none.",
+    "google": "An API key from aistudio.google.com.",
+    LITELLM: "The master key or a virtual key of the proxy. Empty if it runs without one.",
+}
+
+
+class _Destination(QWidget):
+    """"Recordings are sent to …" with its info button behind it."""
+
+    def __init__(self, about: str):
+        super().__init__()
+        line = QHBoxLayout(self)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(4)
+        self._label = QLabel("")
+        self._label.setProperty("role", "hint")
+        self._label.setWordWrap(True)
+        self._info = InfoButton(_SENT_TIP, accessible_name=about)
+        self._info.follow_text(line, self._label)
+
+    def set_text(self, text: str) -> None:
+        self._label.setText(text)
+        self._info.fit_text(self._label)
+        self._fit()
+
+    def text(self) -> str:
+        return self._label.text()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        """As high as the text needs at this width: a form gives a row that can
+        wrap the height of its narrowest shape."""
+        width = min(self.width() - InfoButton.SIZE - 4, self._label.maximumWidth())
+        height = self._label.heightForWidth(max(width, self._label.minimumWidth()))
+        self.setFixedHeight(max(InfoButton.SIZE, height))
+
+
+class CloudEngineFields:
+    """The rows, added to `form` where it stands now by `add_rows` and
+    `add_destination`; `show` picks the provider, "" hides them all. `prefix`
+    goes in front of each label ("Fallback")."""
+
+    def __init__(self, form: QFormLayout, connections: CloudConnections, cfg, prefix: str = ""):
+        self._form = form
+        self._connections = connections
+        self._provider = ""
+        self._prefix = prefix
+        self._loading = False
+        # The model of each provider, so that a look at another one loses none.
+        self._stored = str(cfg["cloud_model"] or "").strip()
+        self._models: dict[str, str] = {}
+        if cloud_providers.is_cloud(cfg["backend"]):
+            self._models[cfg["backend"]] = self._stored
+
+        self.server_edit = QLineEdit()
+        self.server_edit.setPlaceholderText("e.g. https://litellm.example.com")
+        self.server_edit.setToolTip(
+            "The address of the LiteLLM proxy. Any other server with OpenAI's "
+            "/v1/audio/transcriptions works as well."
+        )
+        self.key_row = QWidget()
+        row = QHBoxLayout(self.key_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        self.key_edit = QLineEdit()
+        self.key_edit.setAccessibleName(self._label("API key").rstrip(":"))
+        row.addWidget(self.key_edit, 1)
+        self.show_button = QPushButton("Show")
+        self.show_button.setCheckable(True)
+        self.show_button.setAutoDefault(False)
+        pin_width(self.show_button, "Show", "Hide")
+        row.addWidget(self.show_button)
+        self.test_button = QPushButton("Test connection")
+        self.test_button.setAutoDefault(False)
+        self.test_button.setToolTip(
+            "Ask the provider for its models with the values above. Sends no recording "
+            "and costs nothing."
+        )
+        row.addWidget(self.test_button)
+        self.status = StatusLabel()
+        self.model_combo = CloudModelCombo()
+        elastic_combo(self.model_combo)
+        let_shrink(self.model_combo)
+        self.destination = _Destination(
+            "About recordings the fallback engine sends" if prefix else "About sent recordings"
+        )
+
+        self.mask_key()
+        self.server_edit.textEdited.connect(lambda text: self._edit("base_url", text))
+        self.key_edit.textEdited.connect(lambda text: self._edit("api_key", text))
+        self.show_button.toggled.connect(self._set_key_shown)
+        self.test_button.clicked.connect(self._test)
+        self.model_combo.currentIndexChanged.connect(self._on_model_changed)
+        self.model_combo.opened.connect(
+            lambda: self._connections.fetch_once(self._provider)
+        )
+        connections.changed.connect(self._on_connection_changed)
+
+    def _label(self, text: str) -> str:
+        return f"{self._prefix} {text}:" if self._prefix else f"{text[0].upper()}{text[1:]}:"
+
+    def add_rows(self) -> None:
+        form = self._form
+        form.addRow(self._label("server"), self.server_edit)
+        key_label = QLabel(self._label("API key"))
+        key_label.setBuddy(self.key_edit)
+        form.addRow(key_label, self.key_row)
+        self.status.add_to_form(form)
+        form.addRow(
+            make_label_with_info(self._label("model"), STARS_TIP, buddy=self.model_combo),
+            self.model_combo,
+        )
+
+    def add_destination(self) -> None:
+        self._form.addRow("", self.destination)
+
+    # ---------------------------------------------------------------- content
+
+    def show(self, provider: str) -> None:
+        """Show the rows of `provider`, or none for ""."""
+        self._provider = provider
+        shown = bool(provider)
+        self._form.setRowVisible(self.server_edit, provider == LITELLM)
+        for field in (self.key_row, self.model_combo, self.destination):
+            self._form.setRowVisible(field, shown)
+        if shown:
+            self.key_edit.setToolTip(_KEY_TIPS.get(provider, ""))
+            self.mask_key()
+            self._refresh()
+        else:
+            self.status.setText("")
+
+    def model(self) -> str:
+        """The `cloud_model` to store. Of an engine that is not a hosted one,
+        the one it had: switching back finds it again."""
+        if not self._provider:
+            return self._stored
+        return self._models.get(self._provider) or self.model_combo.model_id()
+
+    def problem(self) -> tuple[QWidget, str] | None:
+        """What Save has to refuse: the field to fill in, and why."""
+        if not self._provider:
+            return None
+        found = cloud_providers.problem(
+            self._provider, self._connections.get(self._provider), self.model()
+        )
+        if found is None:
+            return None
+        field, reason = found
+        widgets = {"base_url": self.server_edit, "api_key": self.key_edit}
+        who = cloud_providers.provider_name(self._provider)
+        return widgets.get(field, self.model_combo), f"{who}: {reason}"
+
+    def mask_key(self) -> None:
+        """Dots again: on another page, and for another provider's key."""
+        self.show_button.setChecked(False)
+        self._set_key_shown(False)
+
+    def _set_key_shown(self, shown: bool) -> None:
+        mode = QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password
+        self.key_edit.setEchoMode(mode)
+        self.show_button.setText("Hide" if shown else "Show")
+        self.show_button.setAccessibleName(f"{'Hide' if shown else 'Show'} the API key")
+
+    def _edit(self, key: str, text: str) -> None:
+        self._connections.set(self._provider, key, text)
+
+    def _test(self) -> None:
+        missing = self._connections.problem(self._provider)
+        if missing is not None:
+            field, reason = missing
+            set_status_feedback(self.status, f"Cannot test: {reason}.", error=True)
+            (self.server_edit if field == "base_url" else self.key_edit).setFocus()
+            return
+        self._connections.test(self._provider)
+
+    def _on_model_changed(self, _index: int) -> None:
+        if self._provider and not self._loading:
+            self._models[self._provider] = self.model_combo.model_id()
+
+    def _on_connection_changed(self, provider: str) -> None:
+        if provider == self._provider:
+            self._refresh()
+
+    def _refresh(self) -> None:
+        """Everything on screen, from what is entered and what was answered."""
+        provider, conn = self._provider, self._connections.get(self._provider)
+        for edit, key in ((self.server_edit, "base_url"), (self.key_edit, "api_key")):
+            value = conn.get(key, "")
+            if edit.text().strip() != value:
+                edit.setText(value)
+        state = self._connections.state(provider)
+        set_status_feedback(
+            self.status, state.text, error=state.kind == FAILED, success=state.kind == CONNECTED
+        )
+        self.test_button.setEnabled(state.kind != TESTING)
+        self.model_combo.set_state_text("Loading…" if state.kind == TESTING else "")
+        selected = self._models.get(provider, "")
+        rows = self._connections.models(provider, selected)
+        if not selected and any(row.id == self._stored for row in rows):
+            selected = self._stored  # from before a change to an engine on this PC
+        self._loading = True
+        try:
+            self.model_combo.set_models(rows, selected)
+        finally:
+            self._loading = False
+        host = cloud_providers.server_name(provider, conn)
+        text = f"Recordings are sent to {host or 'this server'}"
+        if self._prefix:
+            text += " while it runs"
+        if cloud_providers.travels_in_clear(provider, conn):
+            text += " over plain http, so they travel unencrypted"
+        self.destination.set_text(text)

@@ -11,6 +11,7 @@ import time
 
 from . import netutil
 from .audio import SAMPLE_RATE
+from .cloud_providers import is_cloud
 from .cpuinfo import resolve_cpu_threads
 from .hallucination import segment_drop_reason, strip_foreign_runs
 from .prompt_window import PROMPT_TOKEN_BUDGET, estimate_prompt_tokens, prompt_tail
@@ -260,7 +261,8 @@ def create_transcriber(cfg):
 
     "faster-whisper" (the default) covers NVIDIA CUDA and the CPU; "openvino"
     covers Intel CPUs/GPUs/NPUs via OpenVINO GenAI; "parakeet" runs NVIDIA's
-    Parakeet TDT model via onnx-asr (fastest, not a Whisper model). All classes
+    Parakeet TDT model via onnx-asr (fastest, not a Whisper model); the ids of
+    `cloud_providers` send the recording to a hosted one. All classes
     expose the same surface (ensure_loaded / transcribe / preview / loaded /
     backend), so App never needs to know which one it holds."""
     if cfg["backend"] == "openvino":
@@ -271,6 +273,10 @@ def create_transcriber(cfg):
         from .transcriber_parakeet import ParakeetTranscriber
 
         return ParakeetTranscriber(cfg)
+    if is_cloud(cfg["backend"]):
+        from .transcriber_cloud import CloudTranscriber
+
+        return CloudTranscriber(cfg)
     return Transcriber(cfg)
 
 
