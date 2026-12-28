@@ -1,15 +1,15 @@
 """Which window is in front, and handing the front back to the one the user
 worked in.
 
-Two things in front take no transcript: one of the app's own windows, unless a
+Three things in front take no transcript: one of the app's own windows, unless a
 text field in it has the focus (`App.own_window_focused`), and on Windows the
-taskbar or the desktop. A paste there goes nowhere, and nobody is told — which
-is what became of every take stopped from the tray menu (#534): the click on
-the icon puts the taskbar in front, and Windows leaves it there when the menu
-closes. So the app notes which window is in front ten times a second (`App._poll`),
-every entry of the menu that opens no window gives that one the front back, and
-where that fails `textless_front` says who has it, for the caller to use the
-clipboard instead.
+taskbar or the desktop and any window with a menu open. A paste there goes
+nowhere, and nobody is told — which is what became of every take stopped from
+the tray menu (#534): the click on the icon puts the taskbar in front, and
+Windows leaves it there when the menu closes. So the app notes which window is
+in front ten times a second (`App._poll`), every entry of the menu that opens no
+window gives that one the front back, and where that fails `textless_front` says
+who has it, for the caller to use the clipboard instead.
 
 By the time the menu opens it is too late to look: the click that opens it has
 already moved the front. Qt-free, stdlib only. Off Windows nothing is asked:
@@ -57,6 +57,10 @@ _OVERLAYS = frozenset(
 )
 
 _DWMWA_CLOAKED = 14
+# GUITHREADINFO.flags of a thread with a menu open: in menu mode, in that of a
+# system menu, with a pop-up menu. Letting go of Ctrl first after a take with
+# Ctrl+Alt+Space opens the system menu, as Alt+Space does.
+_MENU_OPEN = 0x04 | 0x08 | 0x10
 
 # How long a finished transcript waits for the taskbar to leave the front: it is
 # there from the click on a window's button until that window is up.
@@ -211,22 +215,19 @@ def give_back(user32) -> bool:
 
 @_guarded("")
 def _shell_in_front(user32) -> str | None:
-    """The taskbar or the desktop as a message names it, "" when neither is in
-    front, and None when no window is: the front is just being handed on."""
+    """The taskbar, the desktop or an open menu as a message names it, "" when
+    none has the front, and None when no window has: it is just being handed on."""
     window = user32.GetForegroundWindow()
     if not window:
         return None
     name = _class_name(user32, window)
-    if name not in _TASKBAR and name not in _DESKTOP:
-        return ""
-    # A file being renamed on the desktop, or a toolbar with an address field.
     info = _GuiThreadInfo(cbSize=ctypes.sizeof(_GuiThreadInfo))
     thread = user32.GetWindowThreadProcessId(window, None)
-    if (
-        user32.GetGUIThreadInfo(thread, ctypes.byref(info))
-        and info.hwndFocus
-        and _class_name(user32, info.hwndFocus) == "Edit"
-    ):
+    known = user32.GetGUIThreadInfo(thread, ctypes.byref(info))
+    if name not in _TASKBAR and name not in _DESKTOP:
+        return "An open menu" if known and info.flags & _MENU_OPEN else ""
+    # A file being renamed on the desktop, or a toolbar with an address field.
+    if known and info.hwndFocus and _class_name(user32, info.hwndFocus) == "Edit":
         return ""
     return "The taskbar" if name in _TASKBAR else "The desktop"
 
@@ -234,8 +235,8 @@ def _shell_in_front(user32) -> str | None:
 def textless_front(app, patience: float = 0.0) -> str:
     """Who has the focus where text inserted now would be lost, as a message
     names it; "" when there is nothing to say against inserting. Any thread —
-    but not Qt's with `patience`, the seconds to wait for the taskbar or the
-    desktop to give way. An own window stays, so nothing waits for it.
+    but not Qt's with `patience`, the seconds to wait for the taskbar, the
+    desktop or a menu to give way. An own window stays, so nothing waits for it.
     getattr for the self-test's stubs."""
     deadline = time.monotonic() + patience
     while True:

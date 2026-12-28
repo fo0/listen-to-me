@@ -9354,8 +9354,9 @@ def _tray_menu_gives_the_front_back():
     flyout, Start or Task View was open in between. Where that cannot be had —
     the window was closed, minimized or cloaked, Windows refuses, the user came
     from the desktop — the taskbar counts like an own window: clipboard and a
-    notification. Not while it is in front only for the click that changes to
-    another window."""
+    notification. So does a menu that is open in the window in front, the system
+    menu a hotkey with Alt and Space can open (BACKLOG 117). Not while it is in
+    front only for the click that changes to another window."""
     import ctypes
     import types
 
@@ -9369,7 +9370,7 @@ def _tray_menu_gives_the_front_back():
     taskbar, editor, desktop, closed, focus = 1, 2, 3, set(), {}
     classes = {taskbar: "Shell_TrayWnd", editor: "Notepad", desktop: "Progman", 9: "Edit"}
     screen = types.SimpleNamespace(
-        front=editor, minimized=False, refuses=False, owner=700, cloaked=0
+        front=editor, minimized=False, refuses=False, owner=700, cloaked=0, flags=0
     )
     clock = types.SimpleNamespace(now=0.0, at=None)  # `at`: when the editor is up
 
@@ -9394,7 +9395,7 @@ def _tray_menu_gives_the_front_back():
 
     def gui_info(thread, info):
         assert info._obj.cbSize == ctypes.sizeof(foreground._GuiThreadInfo)
-        info._obj.hwndFocus = focus.get(thread)
+        info._obj.hwndFocus, info._obj.flags = focus.get(thread), screen.flags
         return 1
 
     def attribute(_window, which, value, size):
@@ -9571,7 +9572,18 @@ def _tray_menu_gives_the_front_back():
                     assert told().startswith("The desktop has the focus")
                 focus[desktop] = 9  # a file is being renamed there
                 assert told() == ""
+                # A menu open in the user's window gets the keys instead of the
+                # text: the system menu, a menu of its own or a context menu.
+                # Not a caret that blinks or a window being moved.
                 screen.front = editor
+                for screen.flags in (0x04 | 0x08 | 0x10, 0x04, 0x10):
+                    message = told()
+                    assert message.startswith("An open menu has the focus"), message
+                    assert app.clipboard == ["These words."], app.clipboard
+                    live._flush_pending()
+                    assert live.pending == "and then", "live typing went to the menu"
+                for screen.flags in (0x01, 0x02, 0):
+                    assert told() == "", screen.flags
                 live._flush_pending()
                 assert app.inserted[-1] == "and then" and not live.pending
             assert foreground.textless_front(app) == "" or sys.platform == "win32"
