@@ -9695,6 +9695,101 @@ def _typing_on_windows_sends_characters():
         injector.modifiers_down, unicode_input.log = down, log
 
 
+def _paste_on_windows_notices_a_prompt():
+    """While the lock screen or a UAC prompt has the keyboard, Windows takes no
+    Ctrl+V. pynput does not say so: the old clipboard came back, the log said
+    "inserted", and the text was gone (BACKLOG 116). It is a failed insertion
+    now, told and copied. "off" puts the old clipboard back, a paste that works
+    is unchanged, and so is one where the question itself fails."""
+    import ctypes
+    import types
+
+    from listen_to_me import injector, unicode_input
+    from listen_to_me.app import App
+    from listen_to_me.injector import Injector
+
+    events: list = []
+    clipboard = ["old"]
+    answers = types.SimpleNamespace(takes=True, broken=False)
+
+    def send_input(count, array, size):
+        assert size == ctypes.sizeof(unicode_input._Input)
+        if answers.broken:
+            raise OSError("no answer")
+        event = ctypes.cast(array, ctypes.POINTER(unicode_input._Input))[0]
+        events.append((event.type, event.value.ki.wVk, event.value.ki.dwFlags))
+        return count if answers.takes else 0
+
+    class _Controller:
+        @contextlib.contextmanager
+        def pressed(self, key):
+            yield events.append(key)
+
+        def press(self, key):
+            events.append(key)
+            if answers.takes:
+                pasted.append(clipboard[0])
+
+        def release(self, key):
+            pass
+
+    pasted: list[str] = []
+    keyboard = types.ModuleType("pynput.keyboard")
+    keyboard.Controller, keyboard.Key = _Controller, types.SimpleNamespace(ctrl="ctrl", cmd="cmd")
+    fakes = {
+        "pynput": types.ModuleType("pynput"),
+        "pynput.keyboard": keyboard,
+        "pyperclip": types.SimpleNamespace(
+            copy=lambda text: clipboard.__setitem__(0, text), paste=lambda: clipboard[0]
+        ),
+    }
+    saved = {name: sys.modules.get(name) for name in fakes}
+    real = injector.modifiers_down, injector.time
+    injector.modifiers_down = lambda: False
+    injector.time = types.SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _seconds: None)
+    sys.modules.update(fakes)
+    try:
+        with tempfile.TemporaryDirectory() as tmp, _win32(
+            user32=types.SimpleNamespace(SendInput=send_input)
+        ), _quiet("unicode_input", "foreground", "injector", "app"):
+            app = _StoringApp(Path(tmp))
+            app.injector = Injector(app.cfg)
+            app._insert_transcript = App._insert_transcript.__get__(app)
+
+            def take(policy: str) -> str:
+                app.cfg["clipboard_copy"], clipboard[0] = policy, "old"
+                for seen in (events, pasted, app.messages):
+                    seen.clear()
+                app.take("These words.")
+                return app.messages[0][0] if app.messages else ""
+
+            assert app.cfg["injection_mode"] == "paste" and app.cfg["restore_clipboard"]
+            for policy in ("on_failure", "off"):
+                assert take(policy) == "", app.messages
+                assert pasted == ["These words."] and clipboard == ["old"], (pasted, clipboard)
+                # Asked before the chord, with the release of an unused key.
+                assert events == [(1, 0xE8, 0x2), "ctrl", "v"], events
+            answers.broken = True
+            assert take("on_failure") == "" and pasted == ["These words."], app.messages
+            answers.broken, answers.takes = False, False
+            why = "Could not insert the text (Windows took no typing: the lock screen or a prompt "
+            message = take("on_failure")
+            assert message.startswith(why), message
+            assert message.endswith("it is on the clipboard, press Ctrl+V."), message
+            assert clipboard == ["These words."] and "ctrl" not in events, (clipboard, events)
+            message = take("off")
+            assert message.startswith(why) and "Settings → History" in message, message
+            assert clipboard == ["old"], clipboard
+        assert unicode_input.keyboard_refused() is False or sys.platform == "win32"
+    finally:
+        injector.modifiers_down, injector.time = real
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
 def _live_typing_that_raises_keeps_the_text():
     """A keyboard controller that fails during the final flush of live typing
     is a failed insertion, not a failed transcription (BACKLOG 100): what was
@@ -33099,6 +33194,7 @@ _LIGHT_CHECKS = [
     ("own window gets no transcript", _own_window_gets_no_transcript),
     ("tray menu gives the front back", _tray_menu_gives_the_front_back),
     ("typing on Windows sends characters", _typing_on_windows_sends_characters),
+    ("a paste on Windows notices a prompt", _paste_on_windows_notices_a_prompt),
     ("live typing that raises keeps the text", _live_typing_that_raises_keeps_the_text),
     ("copy button reports a failure", _copy_button_reports_failure),
     ("theme scrollbar contrast", _theme_scrollbar_contrast),

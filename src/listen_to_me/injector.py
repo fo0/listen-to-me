@@ -374,12 +374,26 @@ class Injector:
         import pyperclip
         from pynput.keyboard import Controller, Key
 
+        from .unicode_input import keyboard_refused
+
         previous = None
         if self.cfg["restore_clipboard"] and not keep:
             try:
                 previous = pyperclip.paste()
             except Exception:
                 previous = None
+
+        def give_up() -> None:
+            """Before raising: nothing was pasted."""
+            if previous is not None and self.clipboard_mode() == "off":
+                # "off" promises that dictated text never lingers on the
+                # clipboard: put the old content back exactly as a completed
+                # paste would have. Every other policy leaves the transcript
+                # there — it is the recovery the caller points the user at.
+                try:
+                    pyperclip.copy(previous)
+                except Exception:
+                    log.debug("could not restore clipboard", exc_info=True)
 
         pyperclip.copy(text)
         time.sleep(0.15)  # give the clipboard time to settle
@@ -395,16 +409,15 @@ class Injector:
                 "transcript stays on the clipboard",
                 _INSERT_SETTLE_TIMEOUT_S,
             )
-            if previous is not None and self.clipboard_mode() == "off":
-                # "off" promises that dictated text never lingers on the
-                # clipboard: put the old content back exactly as a completed
-                # paste would have. Every other policy leaves the transcript
-                # there — it is the recovery the caller points the user at.
-                try:
-                    pyperclip.copy(previous)
-                except Exception:
-                    log.debug("could not restore clipboard", exc_info=True)
+            give_up()
             raise ModifierHeldError("a modifier key was held down")
+
+        # Behind the lock screen or a UAC prompt the chord goes nowhere, and
+        # what follows would put the old clipboard back over the transcript.
+        # insert() then tries to type: the prompt may be gone by now.
+        if keyboard_refused():
+            give_up()
+            raise RuntimeError(_REFUSED)
 
         keyboard = Controller()
         modifier = Key.cmd if sys.platform == "darwin" else Key.ctrl
