@@ -221,7 +221,7 @@ def nothing_is_cut_off_at_the_edge() -> None:
         assert max(alpha) > 250, (*what, "nothing is drawn")
         return data
 
-    sizes = ((48, 1.0), (64, 1.25), (64, 1.0), (96, 1.5), (96, 2.0), (48, 1.75))
+    sizes = ((48, 1.0), (64, 1.25), (64, 1.0), (96, 1.5), (96, 2.0), (48, 1.75), (64, 1.75))
     for style, shape in _layered():
         kind = f"{style}, {shape}"
         if shape == "round":  # small letters and lines do not shrink with a wide one

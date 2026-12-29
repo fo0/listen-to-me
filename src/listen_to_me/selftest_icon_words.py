@@ -37,7 +37,7 @@ def _bare(shape: str, size: int = 64):
     return widget
 
 
-def _frames(widget, seconds: float, tick: float = _TICK):
+def _frames(widget, seconds: float, tick: float = _TICK, level: float = 0.5):
     """Let the icon run for `seconds` on a clock of its own, frame by frame."""
     from . import icon_anim
 
@@ -47,15 +47,15 @@ def _frames(widget, seconds: float, tick: float = _TICK):
     try:
         for i in range(round(seconds / tick)):
             now += tick
-            widget.set_levels_full(0.5, 0.5, 0.5, 0.5)
+            widget.set_levels_full(level, level, level, level)
             widget._on_tick()
             yield i * tick
     finally:
         icon_anim.time = real
 
 
-def _wait(widget, seconds: float) -> None:
-    for _ in _frames(widget, seconds):
+def _wait(widget, seconds: float, level: float = 0.5) -> None:
+    for _ in _frames(widget, seconds, level=level):
         pass
 
 
@@ -295,7 +295,10 @@ def card_never_breaks_a_line_anew() -> None:
 
 def transcript_can_be_read_to_its_end() -> None:
     """It rests at its beginning, runs at a pace one can follow, and stays at its
-    end before the icon says that it is over."""
+    end before the icon says that it is over. While it runs the icon draws as
+    often as in a take, or it would stutter."""
+    from .voice_mic_widget import _TICK_MS_IDLE, _TICK_MS_RECORDING
+
     over = []
     for text in (_OFFER, f"{_OFFER} {_OFFER} {_OFFER}"):
         widget = _bare("line")
@@ -304,11 +307,12 @@ def transcript_can_be_read_to_its_end() -> None:
         _wait(widget, 0.1)
         over.clear()
         widget.set_transcript(text, 1)
-        way, seen = [], []
+        way, seen, ticks = [], [], []
         for _ in _frames(widget, 30):
             if over:
                 break
             seen.append(_columns(widget))
+            ticks.append(widget._timer.interval())
             # Over four frames, or rounding to whole pixels makes it faster.
             way.append(_moved(seen[max(0, len(seen) - 5)], seen[-1], 30) / 2)  # in units
             strong = _strength(widget)
@@ -320,6 +324,8 @@ def transcript_can_be_read_to_its_end() -> None:
         assert max(strong[-12:]) > 200, "its end was never seen"
         paces = [way[i] * 60 / 4 for i in range(runs[0] + 20, runs[-1] - 30)]
         assert 44 <= min(paces) <= max(paces) <= 116, (round(min(paces)), round(max(paces)))
+        assert set(ticks[runs[0] + 2 : runs[-1] - 4]) == {_TICK_MS_RECORDING}, set(ticks)
+        assert ticks[runs[0] - 8] == ticks[-1] == _TICK_MS_IDLE, "at rest it draws less often"
 
         widget = _bare("card")
         widget.show()
