@@ -447,7 +447,7 @@ def texts_reach_the_icon_or_the_bubble() -> None:
             assert bubble() == said, (case, bubble())
             anim = overlay.win.mic.anim
             shown = caption.wanted(anim, True).text
-            assert shown == "Please check the offer (still recording)", (case, shown)
+            assert shown == "Please check the offer (live text stopped)", (case, shown)
 
             overlay.set_state("processing")
             shown = caption.wanted(anim, True).text

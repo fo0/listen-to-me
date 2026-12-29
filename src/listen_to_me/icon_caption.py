@@ -22,6 +22,7 @@ _CLICK = "Click to record"
 _PAUSED = "Hotkey paused"
 _DOWNLOADING = "Downloading model"
 _NO_TIME = "0:00"  # until the first second of a take is over
+_STOPPED = "(live text stopped)"  # short enough to be read at rest
 
 # How much of a finished transcript runs through the icon, per line or card. It
 # says that something was understood; the whole text went to the cursor.
@@ -60,7 +61,8 @@ class Caption:
     def __init__(self) -> None:
         self.hotkey = ""  # as it is to be read, "" = none
         self.paused = False
-        self.live = self.note = ""  # what was understood, and what is to be known of it
+        self.live = ""  # what was understood so far
+        self.stopped = False  # nothing more comes of it, though the take goes on
         self.clock: str | None = None  # how long the take or its transcription runs
         self.seconds = 0.0  # how long the transcript is to be seen at least
         self._opening = ("", "")  # of the transcript, for a line and for a card
@@ -70,8 +72,8 @@ class Caption:
         self.clock = None
         self.drop_transcript()
 
-    def set_live(self, text: str, note: str = "") -> None:
-        self.live, self.note = _tail(_one_line(text)), note
+    def set_live(self, text: str, stopped: bool = False) -> None:
+        self.live, self.stopped = _tail(_one_line(text)), stopped
 
     def set_transcript(self, text: str, seconds: float) -> None:
         text = _one_line(text)
@@ -93,7 +95,7 @@ class Caption:
         if anim.mode == PROGRESS:
             return Words(LOAD, _DOWNLOADING, progress_label(anim.progress))
         if anim.mode == RECORDING:
-            live = f"{self.live} {self.note}".strip()
+            live = f"{self.live} {_STOPPED}".strip() if self.stopped else self.live
             return Words(LIVE, live) if live else None
         # The transcript arrives a moment before the app is done transcribing.
         if self.has_transcript:

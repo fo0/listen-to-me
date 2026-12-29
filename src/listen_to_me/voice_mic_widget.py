@@ -166,11 +166,12 @@ class VoiceMicWidget(QWidget):
         none), or that it is paused."""
         self.caption.hotkey, self.caption.paused = hotkey, bool(paused)
 
-    def set_live_text(self, text: str, note: str = "") -> None:
+    def set_live_text(self, text: str, stopped: bool = False) -> None:
         """All that was understood of the running take so far. It stays while
         the take is transcribed; without any the icon shows the voice and the
-        clock. `note` follows it for as long as the take runs."""
-        self.caption.set_live(text, note)
+        clock. `stopped`: nothing more comes, which the icon says behind it for
+        as long as the take runs."""
+        self.caption.set_live(text, stopped)
 
     def set_clock(self, text: str | None) -> None:
         """How long the take runs, or its transcription, as it is to be read."""
