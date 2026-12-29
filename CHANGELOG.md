@@ -24,8 +24,15 @@ changes at a glance.
   lines**, three times as wide as the icon and in every style. They show your
   hotkey at rest, your voice and the clock while you record, and the finished
   text, which runs through when it is long; the words appear while you speak
-  with the live transcript preview on. No bubble opens beside a wide icon. Point
-  at a style to see a whole take. Saved as `overlay.shape`. (#576)
+  with the live transcript preview on. No bubble opens beside a wide icon that
+  shows the text. Point at a style to see a whole take. Saved as `overlay.shape`.
+  (#576)
+- **A wide icon without the transcript, and a speed for its text.** Settings →
+  Overlay → **Icon text**: with **Show the transcript** off, One line and Two
+  lines show only the animation and the clock while you record, and the text
+  appears in the bubble, beside the icon or at the mouse pointer. **Speed** sets
+  how fast text runs through the icon, from 0.5× to 3×; the previews show it at
+  once. Saved as `overlay.icon_transcript` and `overlay.icon_text_speed`. (#581)
 - **Cloud engines (Beta).** Settings → Engine → **Backend** offers OpenAI, Google
   Gemini and LiteLLM beside the engines on this PC, each with your own API key.
   The model list hides what cannot transcribe, rates the rest with up to three
