@@ -750,6 +750,10 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   off, for example with 1920×1080 at 150 %. (#574)
 - **The microphone in the floating icon is drawn straight.** Its holder ran
   slanted to the foot. (#573)
+- **A long Japanese or Chinese transcript no longer shrinks to its first word**
+  in the history, on the Home page and in the transcript bubble. The preview
+  ended at the last space, and such a text may have only one, near its start.
+  (#576)
 - **A push-to-talk hotkey of modifiers alone no longer records your
   shortcuts.** With `Ctrl+Alt` in hold mode, every `Ctrl+Alt+X` started a
   recording, and its text was inserted wherever the cursor was. Another key

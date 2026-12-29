@@ -125,8 +125,9 @@ Everything Listen To Me does, in detail. The short version is in the
   **push-to-mute**).
 - **Floating status icon** — a small animated always-on-top icon you can drag
   anywhere, in one of three shapes, four styles and three sizes (Settings →
-  Overlay → _Icon shape_, _Icon style_, _Icon size_) and, if you like, faded while idle (_Fade the icon while
-  idle_ — solid again while recording, transcribing, showing a transcript or under the pointer).
+  Overlay → _Icon shape_, _Icon style_, _Icon size_) and, if you like, faded
+  while idle (_Fade the icon while idle_ — solid again while recording,
+  transcribing, showing a transcript or under the pointer).
   **Standard** is a wavy equalizer ring that shimmers gently while idle, pulses
   with your live microphone levels while recording, and shows an orange mic glyph
   while transcribing. **Classic** is a studio microphone in a ring of LEDs that
@@ -134,10 +135,10 @@ Everything Listen To Me does, in detail. The short version is in the
   microphone becomes a waveform while you speak, **Fancy** a glass ball that
   glows and swirls with your voice. Two of the shapes, **One line** and **Two
   lines**, [show the text in the icon itself](#a-wide-icon-with-the-text-in-it).
-  Click it to start/stop, right-click for a menu — whose
-  entries follow the state like the tray menu's do, so the first one says
-  whether it starts or stops the take and **Cancel recording** only appears
-  while there is one to cancel. **Record system audio** is in that menu too,
+  Click it to start/stop, right-click for a menu — whose entries follow the
+  state like the tray menu's do, so the first one says whether it starts or
+  stops the take and **Cancel recording** only appears while there is one to
+  cancel. **Record system audio** is in that menu too,
   so the second source can be used once without giving up a global hotkey for
   it. **Hide floating icon** in that menu says where the icon comes back from
   (Settings → Overlay, or **Show floating icon** in the tray menu), and a click
