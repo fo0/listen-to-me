@@ -81,6 +81,10 @@ class Talking(A.Recorder):
 TEXT = ("Could you send me the notes from this morning? I would like to go through them before lunch, "
         "and then we can talk about the plan for next week with everybody else.")
 
+GERMAN = ("Die Datenschutzgrundverordnung verpflichtet Verantwortliche außerdem, Verarbeitungstätigkeiten nachvollziehbar "
+          "aufzuzeichnen, technische Schutzmaßnahmen regelmäßig weiterzuentwickeln und Aufsichtsbehörden unverzüglich über "
+          "Sicherheitsverletzungen zu informieren, sobald es sie gibt.")
+
 
 class Slow:
     """A speech model that needs a while and understands two and a half words per second."""
@@ -362,6 +366,18 @@ def pace():
                 check(f"{style} {shape} {speed} %: ends by itself", span < 45, round(span, 1))
                 if frames:
                     sheet(frames, f"pace_{style}_{shape}", 6)
+    for shape in ("line", "card"):
+        use(style="modern", shape=shape, size="normal", preview_anchor="icon", icon_transcript=True, icon_text_speed=100)
+        ui(lambda: app.overlay.win.move(60, 130))
+        frames, box, began = [], ui(lambda: rect(app.overlay.win, 6)), time.perf_counter()
+        app.post("flash_text", GERMAN)
+        wait(lambda: mic.shows_transcript)
+        while mic.shows_transcript and time.perf_counter() - began < 60:
+            frames.append((None, grab(box)))
+            time.sleep(0.5)
+        span = time.perf_counter() - began
+        check(f"long German words, {shape}: over within about half a minute", 15 < span < 35, round(span, 1))
+        sheet(frames, f"german_{shape}", 6)
     use(icon_text_speed=100)
     ui(lambda: [w.close() for w in keep])
 
@@ -412,6 +428,46 @@ def live():
         wait(lambda: not mic.shows_transcript, 40)
     Slow.speaks = False
     use(icon_text_speed=100)
+    ui(lambda: [w.close() for w in keep])
+
+
+def late():
+    """Two long phrases of a hosted engine right after each other: the first one is
+    cut off at once, and the icon is not empty meanwhile."""
+    mic, keep = app.overlay.win.mic, ui(ground)
+    words = (TEXT + " " + GERMAN + " " + TEXT).split()
+    for shape in ("line", "card"):
+        use(style="modern", size="normal", shape=shape, preview_anchor="icon", icon_transcript=True, icon_text_speed=100)
+        ui(lambda: app.overlay.win.move(60, 130))
+        box = ui(lambda: rect(app.overlay.win))
+        wide, high = box[2] - box[0], box[3] - box[1]
+        area = [box[0] + round(0.32 * wide), box[1] + round(0.2 * high), box[2] - round(0.08 * wide), box[3] - round(0.2 * high)]
+
+        def ink(im):
+            return sum(im.convert("L").histogram()[170:])
+
+        app.post("toggle", "mic")
+        wait(lambda: app.state == "recording")
+        time.sleep(0.8)
+        ui(lambda: mic.set_live_text(" ".join(words[:30])))
+        time.sleep(0.5)
+        full, frames, seen = ink(grab(area)), [], []
+        ui(lambda: mic.set_live_text(" ".join(words[:78])))
+        began = time.perf_counter()
+        while time.perf_counter() - began < 2.4:
+            im = grab(area)
+            seen.append((time.perf_counter() - began, ink(im)))
+            if not frames or seen[-1][0] - frames[-1][0] >= 0.1:
+                frames.append((seen[-1][0], im))
+        longest = since = 0.0
+        for at, some in seen:
+            since = since if some < 0.3 * full else at
+            longest = max(longest, at - since)
+        check(f"late phrases, {shape}: never empty for long", longest < 0.6, (round(longest, 2), full, len(seen)))
+        sheet(frames, f"late_{shape}", 4)
+        app.post("toggle", "mic")
+        wait(lambda: app.state == "idle", 8)
+        time.sleep(0.3)
     ui(lambda: [w.close() for w in keep])
 
 
@@ -548,7 +604,7 @@ def run():
     try:
         wait(lambda: getattr(app, "overlay", None) is not None, 20)
         time.sleep(1.0)
-        for part in (quiet, flip, bubble, pace, live, settings):
+        for part in (quiet, flip, bubble, pace, live, late, settings):
             if part.__name__ in sys.argv or len(sys.argv) < 3:
                 part()
     except Exception:
