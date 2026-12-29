@@ -48,7 +48,7 @@ UNKNOWN = "unknown"  # a name of the user's own that nothing explains
 
 # How a model shows its words while the recording still runs (ADR-0016).
 STREAM = "stream"  # word by word, over one open connection (`cloud_stream`)
-PAUSES = "pauses"  # a phrase at a time: the app sends one whenever the speaker pauses
+PAUSES = "pauses"  # a phrase at a time: the app sends one in a pause of the speaker
 
 
 @dataclass(frozen=True)
@@ -98,8 +98,8 @@ RATING_TIP = (
     f"$ Cost per hour of speech: 1 = up to ${_CHEAP:.2f}, 2 = up to ${_MEDIUM:.2f}, "
     "3 = more.\n"
     "Full stream: with live text on, the words appear while you speak.\n"
-    "Partial stream: with live text on, a phrase appears whenever you pause. Each one is "
-    "sent for the preview and again with the whole recording, which doubles the cost."
+    "Partial stream: with live text on, they appear a phrase at a time, about five seconds "
+    "or longer. The price doubles only if the whole recording is sent again at the end."
 )
 
 # What the dropdown lists before the provider was asked, best first.
@@ -212,11 +212,18 @@ def base_url(provider: str, conn: dict) -> str:
     return re.sub(r"/v1$", "", url.rstrip("/"))
 
 
+def _is_broken(url: str) -> bool:
+    """Whether something stands in `url` that no address has: a line break or a
+    space from the clipboard, a character nobody sees. `urlsplit` drops some of
+    them silently and then names a host that was never entered."""
+    return any(char.isspace() or not char.isprintable() for char in url)
+
+
 def server_name(provider: str, conn: dict) -> str:
     """The host the recordings go to, for the line that names it. "" while no
     usable address is entered."""
     url = base_url(provider, conn)
-    if netutil.host_is_doubtful(url):
+    if _is_broken(url) or netutil.host_is_doubtful(url):
         return ""
     try:
         parts = urlsplit(url)
@@ -229,8 +236,9 @@ def server_name(provider: str, conn: dict) -> str:
 
 def on_this_pc(provider: str, conn: dict) -> bool:
     """Whether the server of `conn` runs on this PC, going by its address."""
+    url = base_url(provider, conn)
     try:
-        host = urlsplit(base_url(provider, conn)).hostname or ""
+        host = "" if _is_broken(url) else urlsplit(url).hostname or ""
     except ValueError:
         return False
     if host == "localhost" or host.endswith(".localhost"):
@@ -253,9 +261,11 @@ def problem(provider: str, conn: dict, model: str) -> tuple[str, str] | None:
     window asks on Save, the engine before every take, since a hand-edited
     config.json never passed the window. The reason never shows the value."""
     if provider == LITELLM:
-        url = conn.get("base_url") or ""
+        url = str(conn.get("base_url") or "").strip()
         if not url:
             return ("base_url", "no server address is set")
+        if _is_broken(url):
+            return ("base_url", "the server address contains a space or a line break")
         if not url.lower().startswith(("http://", "https://")):
             return ("base_url", "the server address must start with http:// or https://")
         if not server_name(provider, conn):
@@ -289,10 +299,10 @@ def _day(when: date) -> str:
     return f"{when.day} {when:%b %Y}"
 
 
-def _price(rating: Rating, live_text: bool) -> float:
-    """US dollars per hour of speech. Live text from a model without a stream
-    is paid for twice: phrase by phrase, and as a whole."""
-    return rating.price * (2 if live_text and rating.live == PAUSES else 1)
+def _price(rating: Rating, sent_again: bool) -> float:
+    """US dollars per hour of speech. A model without a stream is paid twice when
+    the recording goes out again (`cloud_final_pass`) after its phrases did."""
+    return rating.price * (2 if sent_again and rating.live == PAUSES else 1)
 
 
 def _cost(price: float) -> int:
@@ -300,7 +310,13 @@ def _cost(price: float) -> int:
 
 
 def _describe(
-    provider: str, model_id: str, mode, runs: str, today: date, live_text: bool
+    provider: str,
+    model_id: str,
+    mode,
+    runs: str,
+    today: date,
+    live_text: bool,
+    final_pass: bool,
 ) -> CloudModel:
     """`model_id` as a row. `mode` is what the server says the model does, or
     None; `runs` the model behind an alias of a proxy, or ""."""
@@ -313,7 +329,7 @@ def _describe(
             behind = base_model(runs)
             named = f"Name it {behind} to use it" if streams(provider, behind) else ""
             return CloudModel(model_id, OTHER, note=named or _MODE_NOTES["realtime"])
-        price = _price(rating, live_text)
+        price = _price(rating, live_text and final_pass)
         if rating.retires is not None:
             parts = [f"Retires {_day(rating.retires)}"]
         elif stream:
@@ -353,15 +369,17 @@ def models(
     listed: Iterable[tuple] | None = None,
     today: date | None = None,
     live_text: bool = False,
+    final_pass: bool = False,
 ) -> list[CloudModel]:
     """The rows for `provider`: speech-to-text first, best rated first, one of
     them marked as recommended. `listed` is what `cloud_client.list_models`
     returned — `(id, mode or None, model behind it or "")` — or None before the
     provider was asked, which leaves the built-in list.
 
-    `live_text` says whether the text is to appear while the recording runs. It
-    decides what a model costs, and between equal stars the cheaper one is
-    first then, and of two that cost the same the one with a stream."""
+    `live_text` says whether the text is to appear while the recording runs;
+    between equal stars the cheaper model is first then, and of two that cost the
+    same the one with a stream. `final_pass` is `cloud_final_pass` of the config,
+    which doubles the cost of live text for a model without one."""
     today = today or date.today()
     if listed is None:
         listed = [(name, None, "") for name in _BUILT_IN.get(provider, ())]
@@ -370,7 +388,9 @@ def models(
     for model_id, mode, runs in listed:
         # A proxy lists one name once per deployment behind it.
         if model_id and model_id not in rows:
-            rows[model_id] = _describe(provider, model_id, mode, runs, today, live_text)
+            rows[model_id] = _describe(
+                provider, model_id, mode, runs, today, live_text, final_pass
+            )
             behind[model_id] = runs
     order = list(RATINGS)
 

@@ -282,7 +282,7 @@ class _Popup(QFrame):
 class CloudModelCombo(QComboBox):
     """See the module docstring. Read with `model_id()`, filled with
     `set_models()`; `opened` fires before the list shows, for whoever has a
-    fresher one to fetch."""
+    fresher one."""
 
     opened = Signal()
 
@@ -306,9 +306,9 @@ class CloudModelCombo(QComboBox):
         try:
             self.clear()
             for model in models:
-                self.addItem(model.id, model)
+                self.addItem(model.id)
                 row = self.count() - 1
-                self.setItemData(row, _spoken(model), Qt.ItemDataRole.AccessibleTextRole)
+                self._describe_row(row, model)
                 if model.kind == OTHER:
                     self.model().item(row).setEnabled(False)
             wanted = selected or next(
@@ -321,6 +321,20 @@ class CloudModelCombo(QComboBox):
             self.currentIndexChanged.emit(self.currentIndex())
         self.update()
         self._refresh_popup()
+
+    def renew_models(self, models: list[CloudModel]) -> None:
+        """What is said about the listed models has changed, not which they are:
+        each stays in its place until the next `set_models`."""
+        by_id = {model.id: model for model in models}
+        for row in range(self.count()):
+            model = by_id.get(self.itemText(row))
+            if model is not None:
+                self._describe_row(row, model)
+        self.update()
+
+    def _describe_row(self, row: int, model: CloudModel) -> None:
+        self.setItemData(row, model, _MODEL_ROLE)
+        self.setItemData(row, _spoken(model), Qt.ItemDataRole.AccessibleTextRole)
 
     def set_state_text(self, text: str) -> None:
         """Say `text` where the open list has its count; "" for the count."""

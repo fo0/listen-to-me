@@ -82,35 +82,39 @@ def cloud_models_are_told_apart() -> None:
 
 
 def cloud_live_models_are_priced_and_ranked() -> None:
-    """Live text doubles what a model without a stream costs and leaves the
-    price of one with a stream alone; the recommendation follows. A stream
-    model counts only where the app can talk to it."""
+    """Only live text and the final pass together double what a model without a
+    stream costs, and never what one with a stream does; the recommendation
+    follows. A stream model counts only where the app can talk to it."""
     from .cloud_providers import OTHER, PAUSES, SPEECH, STREAM, default_model, models, streams
 
     today = date(2026, 12, 29)
 
-    def table(provider, live_text, listed=None) -> dict:
-        return {row.id: row for row in models(provider, listed, today, live_text)}
+    def table(provider, live_text, final_pass=False, listed=None) -> dict:
+        return {row.id: row for row in models(provider, listed, today, live_text, final_pass)}
 
-    def recommended(provider, live_text) -> str:
-        (name,) = [row.id for row in table(provider, live_text).values() if row.recommended]
+    def recommended(provider, *state) -> str:
+        (name,) = [row.id for row in table(provider, *state).values() if row.recommended]
         return name
 
-    off, on = table("openai", False), table("openai", True)
     batch, stream = "gpt-transcribe", "gpt-live-transcribe"
-    assert (off[batch].cost, on[batch].cost, on[stream].cost) == (1, 2, 3)
-    assert "$0.27" in off[batch].note and "$0.54" in on[batch].note, on[batch]
-    assert off[stream].note == on[stream].note == "Full stream, about $1.02 / h"
-    assert "Partial stream" in on[batch].note and "stream" not in off[batch].note
-    assert (on[batch].live, on[stream].live) == (PAUSES, STREAM)
-    # Four times the price for no better a rating is no recommendation; the
-    # same price and rating with a stream is one, but only for live text.
-    assert recommended("openai", False) == recommended("openai", True) == batch
-    assert recommended("google", False) == default_model("google") == "gemini-transcribe-1"
-    assert recommended("google", True) == "gemini-transcribe-live-1"
+    for state, note, cost, google in (
+        ((False, False), "About $0.27 / h", 1, "gemini-transcribe-1"),
+        ((False, True), "About $0.27 / h", 1, "gemini-transcribe-1"),
+        ((True, False), "Partial stream, about $0.27 / h", 1, "gemini-transcribe-1"),
+        # The same price and rating with a stream is the better one then.
+        ((True, True), "Partial stream, about $0.54 / h", 2, "gemini-transcribe-live-1"),
+    ):
+        rows = table("openai", *state)
+        assert (rows[batch].note, rows[batch].cost) == (note, cost), (state, rows[batch])
+        assert rows[stream].note == "Full stream, about $1.02 / h" and rows[stream].cost == 3
+        assert (rows[batch].live, rows[stream].live) == (PAUSES, STREAM)
+        # Twice the price and more for no better a rating is no recommendation.
+        assert recommended("openai", *state) == batch, state
+        assert recommended("google", *state) == google, state
+    assert default_model("google") == "gemini-transcribe-1"
 
     assert streams("litellm", "openai/gpt-live-transcribe") and not streams("google", stream)
-    rows = table("litellm", True, [
+    rows = table("litellm", True, listed=[
         (stream, "realtime", "openai/gpt-live-transcribe"),
         ("captions", "audio_transcription", "openai/gpt-live-transcribe"),
         ("gemini-transcribe-live-1", "audio_transcription", "gemini/gemini-transcribe-live-1"),
@@ -134,6 +138,15 @@ def cloud_connections_are_checked() -> None:
     for url in ("", "llm.example.com", "https://", "ftp://llm", "http://[::1", "http://a:b:c"):
         field, _reason = providers.problem("litellm", {"base_url": url}, "m")
         assert field == "base_url", url
+    # A line break from the clipboard: `urlsplit` drops it and names another host.
+    for url in ("http://192.168.1.\n5", "http://127.0.0.\t1", "https://llm .example.com",
+                "https://llm\u200b.example.com", "https://llm\x7f.example.com"):
+        conn = {"base_url": f" {url}\n"}
+        field, reason = providers.problem("litellm", conn, "m")
+        assert field == "base_url" and "line break" in reason, (url, reason)
+        assert providers.server_name("litellm", conn) == "", url
+        assert not providers.on_this_pc("litellm", conn), url
+    assert providers.problem("litellm", {"base_url": " https://llm\n"}, "m") is None
     field, reason = providers.problem("openai", {"api_key": "sk-se\ncret"}, "m")
     assert field == "api_key" and "cret" not in reason, reason
 

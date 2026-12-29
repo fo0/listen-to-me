@@ -23,11 +23,13 @@ changes at a glance.
   `cloud_model`. (#567)
 - **Live text while you speak, with a cloud engine too.** OpenAI's
   `gpt-live-transcribe` and Google's `gemini-transcribe-live-1` show every word
-  as you say it; with the other models a phrase appears whenever you pause, which
-  about doubles their cost. One switch, the live transcript preview, now also
-  below the model on Settings → Engine; while it is on, audio is sent before the
-  recording ends. The model list shows the cost with up to three `$`, and its
-  prices and recommendation follow the switch. (#569)
+  as you say it; with the other models a phrase at a time appears, and the phrases
+  joined are the final text, at no extra cost. **Send the whole recording again at
+  the end** trades twice the cost for better text where two phrases meet; saved as
+  `cloud_final_pass`, off by default. One switch, the live transcript preview, now
+  also below the model on Settings → Engine; while it is on, audio is sent before the
+  recording ends. The model list shows the cost with up to three `$`. If the live transcript preview was
+  already on beside a cloud engine, a notification says so once. (#569)
 - **The fallback engine covers a cloud provider that does not answer.** The
   recording that ran into it is transcribed with the fallback engine, and the
   app returns to the provider by itself. The card on the Engine page is now

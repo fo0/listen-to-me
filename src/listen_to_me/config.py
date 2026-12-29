@@ -146,6 +146,11 @@ DEFAULTS: dict = {
     # The model of a hosted engine (`backend` openai / google / litellm); empty =
     # the provider's recommended one (cloud_providers.default_model).
     "cloud_model": "",
+    # Live text with a model that has no stream: the joined phrases are the final
+    # text. True sends the whole recording again at the end instead, which gives
+    # better text where two phrases meet and doubles the cost. Nothing without
+    # overlay.live_preview, or with a model that has a stream.
+    "cloud_final_pass": False,
     # The connections to the hosted providers (ADR-0015), shared by the main and
     # the fallback engine. A recording is sent to the provider a `backend` key
     # names, and to nobody else. The keys are stored in plain text, like
@@ -340,8 +345,12 @@ DEFAULTS: dict = {
         "show_preview": True,
         # Experimental: transcribe in the background *while* recording and show
         # a rolling live preview of what was understood so far, in the same
-        # bubble. Costs CPU.
+        # bubble. Costs CPU; a hosted engine is sent the audio for it (ADR-0016).
         "live_preview": False,
+        # Whether the user knows that: from the one notification
+        # (engine_fallback_config.say_live_text_is_sent) or the Engine page, saved
+        # with the box ticked. Until #569 the box did nothing with a hosted engine.
+        "live_preview_cloud_told": False,
         # How long the finished transcript stays visible (seconds).
         "preview_seconds": 6,
         # Where both previews above are drawn: "icon" (default) next to the

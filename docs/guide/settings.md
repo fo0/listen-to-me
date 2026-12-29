@@ -89,15 +89,25 @@ one replaces the model, device and folder rows with what a provider needs:
   speech: one up to $0.30, two up to $0.60, three above that. A model without an
   entry there is _not rated_.
 - **Live text while you speak** — off by default, see
-  [below](#live-text-while-you-speak). Prices and the recommendation in the model
-  list follow this switch.
+  [below](#live-text-while-you-speak).
+- **Send the whole recording again at the end** — only with live text on and a model
+  without a full stream; off by default, since it doubles the cost. Prices and the
+  recommendation in the model list follow it.
 
 **What is sent:** the recording, the spoken language and your initial prompt, to
 the server named under the model. Google is told not to store it, except on its
-[live connection](#live-text-while-you-speak), which has no such setting. Nothing
-is sent while you are still speaking, unless you switch live text on. Live typing
-at the cursor stays off. Every take is billed to your key by the provider;
-recordings of more than about five minutes are sent in parts.
+[live connection](#live-text-while-you-speak), which has no such setting; what
+Google may do with it depends on your key, see below. Nothing is sent while you
+are still speaking, unless you switch live text on. Live typing at the cursor stays
+off. Every take is billed to your key by the provider; recordings of more than about
+five minutes are sent in parts.
+
+**Google and your data**
+([terms](https://aistudio.google.com/docs/terms), read on 2026-12-29): with a key
+of a project without active billing, Google may use what is sent and the text to
+improve its products, and human reviewers may read both. With active billing it does
+not, but logs both for a limited time against abuse. In the European Economic Area,
+Switzerland and the United Kingdom the rules for paid keys also hold for unpaid ones.
 
 **How it travels:** encrypted, except to a LiteLLM address that starts with
 `http://` on another computer; the line under the model then says that the
@@ -114,19 +124,24 @@ pointer. The model decides how it works:
 
 - **Full stream** — the audio is sent while you speak and the words appear as you
   say them. That transcript is the final text, so the recording is paid for once.
-  Selecting such a model ticks the switch, and selecting one without a stream next
-  takes that back. With the switch off it still works, but the audio is sent only
-  after the recording.
-- **Partial stream** — every other model. A phrase is sent and appears whenever
-  you pause. At the end the whole recording is sent again for the final text, so
-  it costs about twice as much.
+  Selecting such a model for the main engine ticks the switch; once the main engine
+  has no such model any more, the app takes that back. With the switch off it still
+  works, but the audio is sent only after the recording.
+- **Partial stream** — every other model. A phrase at a time is sent and appears: at
+  least about five seconds of speech, up to a clear pause. The phrases joined are the
+  final text, so live text costs the same as without. Each phrase counts towards the
+  provider's request limit, which is low on a free plan.
 
-| Model                      | Provider | Word error rate | Live text      | Per hour, live text off | Per hour, live text on |
-| -------------------------- | -------- | --------------- | -------------- | ----------------------- | ---------------------- |
-| `gemini-transcribe-1`      | Google   | 2.1 % (★★★)     | Partial stream | $0.19 (`$`)             | about $0.38 (`$$`)     |
-| `gemini-transcribe-live-1` | Google   | 2.4 % (★★★)     | Full stream    | about $0.38 (`$$`)      | about $0.38 (`$$`)     |
-| `gpt-transcribe`           | OpenAI   | 3.2 % (★★)      | Partial stream | $0.27 (`$`)             | about $0.54 (`$$`)     |
-| `gpt-live-transcribe`      | OpenAI   | 3.8 % (★★)      | Full stream    | $1.02 (`$$$`)           | $1.02 (`$$$`)          |
+The model hears each phrase on its own, so a word or a comma where two of them meet
+can come out worse than in one piece. **Send the whole recording again at the end**
+avoids that and doubles the cost; a model with a full stream has no such seams.
+
+| Model                      | Provider | Word error rate | Live text      | Per hour, live text on or off | Per hour, recording sent again |
+| -------------------------- | -------- | --------------- | -------------- | ----------------------------- | ------------------------------ |
+| `gemini-transcribe-1`      | Google   | 2.1 % (★★★)     | Partial stream | $0.19 (`$`)                   | about $0.38 (`$$`)             |
+| `gemini-transcribe-live-1` | Google   | 2.4 % (★★★)     | Full stream    | about $0.38 (`$$`)            | –                              |
+| `gpt-transcribe`           | OpenAI   | 3.2 % (★★)      | Partial stream | $0.27 (`$`)                   | about $0.54 (`$$`)             |
+| `gpt-live-transcribe`      | OpenAI   | 3.8 % (★★)      | Full stream    | $1.02 (`$$$`)                 | –                              |
 
 Read on 2026-12-29; the word error rates are from Artificial Analysis, for the two
 full-stream models from its streaming benchmark. `gpt-live-transcribe` also works
@@ -328,6 +343,7 @@ processor count and `64`, a negative value counting as `0`.
 | `autoconfig_target`                             | `"auto"`                      | Device class _Auto-configure for this PC_ optimizes for (_Optimize for_): `auto` (its full recommendation order) / `cpu` / `gpu` / `npu`; only steers the next recommendation, an unknown value counts as `auto`. The setup wizard always uses `auto`                                                                                                                                      |
 | `autoconfig_focus`                              | `"balanced"`                  | How _Auto-configure for this PC_ weighs accuracy against speed (_Focus_): `quality` / `balanced` / `speed`; only steers the next recommendation, an unknown value counts as `balanced`. The setup wizard always uses `balanced`                                                                                                                                                            |
 | `cloud_model`                                   | `""`                          | Model of a hosted engine; empty = the provider's recommended one (LiteLLM has none and needs a name)                                                                                                                                                                                                                                                                                       |
+| `cloud_final_pass`                              | `false`                       | Only with live text and a model without a full stream: send the whole recording again at the end instead of joining the phrases. Better text where two phrases meet, twice the cost                                                                                                                                                                                                        |
 | `cloud.openai.api_key` / `cloud.google.api_key` | `""`                          | API key of the provider, shared by the main and the fallback engine. Plain text                                                                                                                                                                                                                                                                                                            |
 | `cloud.litellm.base_url` / `api_key`            | `""`                          | Address of the LiteLLM proxy (or another server with `/v1/audio/transcriptions`), with or without `/v1`, and its key                                                                                                                                                                                                                                                                       |
 | `vram_fallback.enabled`                         | `false`                       | Use the fallback engine below while the main one cannot be used: a hosted one that does not answer, or a local one while the first NVIDIA card's VRAM is nearly full, which also unloads its model. Off = neither is checked                                                                                                                                                               |
@@ -385,7 +401,8 @@ processor count and `64`, a negative value counting as `0`.
 | `overlay.size`                                  | `"normal"`                    | How big the floating icon is drawn: `"small"` (48 px), `"normal"` (64 px) or `"large"` (96 px). Any other value degrades to `"normal"`                                                                                                                                                                                                                                                     |
 | `overlay.fade_when_idle`                        | `false`                       | Paint the floating icon see-through (40 %) while the app is idle; solid while recording, transcribing, downloading and under the pointer                                                                                                                                                                                                                                                   |
 | `overlay.show_preview`                          | `true`                        | Show the transcript in a bubble after a recording                                                                                                                                                                                                                                                                                                                                          |
-| `overlay.live_preview`                          | `false`                       | Experimental live text in the bubble while you speak. An engine on this PC spends computing time on it; a cloud engine sends audio while you speak and may cost more, see [Live text while you speak](#live-text-while-you-speak)                                                                                                                                                          |
+| `overlay.live_preview`                          | `false`                       | Experimental live text in the bubble while you speak. An engine on this PC spends computing time on it; a cloud engine sends audio while you speak, see [Live text while you speak](#live-text-while-you-speak)                                                                                                                                                                            |
+| `overlay.live_preview_cloud_told`               | `false`                       | Set by the app: whether you were told that live text is sent to a cloud engine, by the one notification at the first such recording or by saving Settings with both selected                                                                                                                                                                                                               |
 | `overlay.preview_seconds`                       | `6`                           | How long the finished transcript stays visible. Settings range: `2`–`60`                                                                                                                                                                                                                                                                                                                   |
 | `overlay.preview_anchor`                        | `"icon"`                      | Where **both** previews above are drawn. `"icon"` = beside the floating icon, wherever you dragged it; `"cursor"` = below-right of the mouse pointer, on whichever monitor it is on, following it while you speak — and it works with the icon switched off. Any other value degrades to `"icon"`                                                                                          |
 | `overlay.x` / `overlay.y`                       | `null`                        | Saved icon position as desktop coordinates; `null` = bottom right                                                                                                                                                                                                                                                                                                                          |
