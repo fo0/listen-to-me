@@ -322,7 +322,13 @@ def window():
     app.post("settings")
     check("Settings opens", wait(lambda: getattr(app, "_settings_window", None) is not None, 10))
     time.sleep(1.5)
-    measured("settings", app._settings_window, QPushButton, ("Close", "Apply", "Save"))
+    first = app._settings_window
+    measured("settings", first, QPushButton, ("Close", "Apply", "Save"))
+    ui(lambda: first.done(0))
+    app.post("settings")
+    check("Settings opens again", wait(lambda: getattr(app, "_settings_window", None) not in (None, first), 10))
+    time.sleep(1.5)
+    measured("reopened", app._settings_window, QPushButton, ("Close", "Apply", "Save"))
 
 
 def wizard():
@@ -354,7 +360,8 @@ def measured(name, win, kind, labels):
         r = Rect()
         u32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)
         area = [r.left, r.top, r.right, r.bottom]
-        u32.GetWindowRect(ctypes.c_void_p(handle), ctypes.byref(r))
+        # What is seen of it: GetWindowRect adds the invisible border to resize it by.
+        ctypes.WinDLL("dwmapi").DwmGetWindowAttribute(ctypes.c_void_p(handle), 9, ctypes.byref(r), 16)
         frame = [r.left, r.top, r.right, r.bottom]
     print(f"   {tag}: free area {area}, window {frame}, content {size}, least {least}, ratio {ratio}, buttons {row}", flush=True)
     check(f"{tag}: the window ends above the taskbar", frame[3] <= area[3] and frame[1] >= area[1], f"{area[3] - frame[3]} px to spare")
