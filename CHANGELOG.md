@@ -19,6 +19,13 @@ changes at a glance.
   LEDs, **Modern** as a flat tile and **Fancy** as a glowing glass ball. Each
   tile shows the running icon; point at one to see it record. Saved as
   `overlay.style`. (#573)
+- **Two wide shapes for the floating icon, with the text in it.** Settings →
+  Overlay → **Icon shape**: **Round** (as before), **One line** and **Two
+  lines**, three times as wide as the icon and in every style. They show your
+  hotkey at rest, your voice and the clock while you record, and the finished
+  text, which runs through when it is long; the words appear while you speak
+  with the live transcript preview on. No bubble opens beside a wide icon. Point
+  at a style to see a whole take. Saved as `overlay.shape`. (#576)
 - **Cloud engines (Beta).** Settings → Engine → **Backend** offers OpenAI, Google
   Gemini and LiteLLM beside the engines on this PC, each with your own API key.
   The model list hides what cannot transcribe, rates the rest with up to three
