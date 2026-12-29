@@ -119,14 +119,14 @@ def cloud_outage_brings_the_fallback_engine() -> None:
         assert app.asked == [], "a provider that works is not asked whether it does"
 
         cfg["overlay"]["live_preview"] = True
-        assert not live_preview(app), "every look would be a paid request"
+        assert live_preview(app), "a hosted engine shows the words of a take, too"
         app.provider.update(take="unreachable", list="unreachable")
         assert _take(app) == "from this PC", app.notes
         # The next recording can be done before the switch is.
         assert _take(app) == "from this PC" and len(app.takes) == 2, app.takes
         _check(app)
         assert fallback.active and app.transcriber is fallback.fallback
-        assert live_preview(app), "the engine on this PC can"
+        assert live_preview(app), "as does the engine on this PC"
         (note,) = app.notes
         assert "OpenAI does not answer" in note and "until it answers again" in note, note
         assert "OpenAI has not answered since" in fallback.status_text(), fallback.status_text()

@@ -52,11 +52,11 @@ def running_config(app):
 
 
 def live_preview(app) -> bool:
-    """Whether a take shows its words while it runs: switched on, and the
-    running engine does it. A hosted one does not — every look at the recording
-    would be another paid request (`CloudTranscriber.preview`)."""
-    wanted = app.cfg["overlay"]["live_preview"]
-    return bool(wanted) and not cloud_providers.is_cloud(running_config(app)["backend"])
+    """Whether a take shows its words while it runs. Every engine can: one on
+    this PC looks at the recording again and again (`App._live_preview_loop`),
+    a hosted one gets it once, as it is spoken (`cloud_live`). The one condition
+    for the bubble and for what fills it."""
+    return bool(app.cfg["overlay"]["live_preview"])
 
 
 def enabled(cfg) -> bool:

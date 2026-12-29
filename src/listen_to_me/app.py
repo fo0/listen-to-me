@@ -33,6 +33,8 @@ from . import (
     assistant,
     audio_file,
     autostart,
+    cloud_live,
+    cloud_stream,
     device_picks,
     device_scan,
     foreground,
@@ -1996,8 +1998,9 @@ class App:
         # bubble up on `live_preview` alone, so with the cursor anchor and the
         # floating icon switched off it came up at the pointer reading
         # "● Listening…" and nothing ever replaced that: neither
-        # `_live_preview_loop` nor a `post_preview=True` LiveTyper had been
-        # started. Any change to either condition has to be made to both.
+        # `_live_preview_loop` (`cloud_live` for a hosted engine) nor a
+        # `post_preview=True` LiveTyper had been started. Any change to either
+        # condition has to be made to both.
         #
         # `enabled` still counts for the icon anchor: there `_show_bubble`
         # refuses to draw beside an icon that is not on screen, so a decode
@@ -2038,12 +2041,14 @@ class App:
                 log.info("live typing stays off for this take: %s", reason)
         if self._live_typer is None:
             if want_preview:
-                threading.Thread(
-                    target=self._live_preview_loop,
-                    args=(self._recording_id,),
-                    name="live-preview",
-                    daemon=True,
-                ).start()
+                # False from an engine on this PC.
+                if not cloud_live.start(self, self._recording_id):
+                    threading.Thread(
+                        target=self._live_preview_loop,
+                        args=(self._recording_id,),
+                        name="live-preview",
+                        daemon=True,
+                    ).start()
             else:
                 # Neither the live typer nor the preview loop will load the
                 # model for this take, so nothing else would — and the load
@@ -3971,6 +3976,7 @@ class App:
                 log.debug("error closing the setup wizard during shutdown", exc_info=True)
         _stop_hotkeys(self)
         self.engine_fallback.stop()
+        cloud_stream.shut_down()  # its sockets are Qt's, on threads of their own
         if not writer.idle(QUIT_PATIENCE_S):
             log.warning("quitting while the last take is still being written")
         self.tray.stop()

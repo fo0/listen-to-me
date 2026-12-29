@@ -103,7 +103,8 @@ class _Upload(io.BytesIO):
 # ------------------------------------------------------------------- requests
 
 
-def _secrets(provider: str, conn: dict) -> tuple[str, ...]:
+def secrets_of(provider: str, conn: dict) -> tuple[str, ...]:
+    """What no message about `conn` may show."""
     url = cloud_providers.base_url(provider, conn)
     typed = netutil.secret_forms(url, conn.get("api_key") or "", *netutil.url_tokens(url))
     return (*typed, *netutil.netrc_secrets(url))
@@ -154,7 +155,7 @@ def _request(
 
     who = cloud_providers.provider_name(provider)
     key = conn.get("api_key") or ""
-    secrets = _secrets(provider, conn)
+    secrets = secrets_of(provider, conn)
 
     def sign(request):
         # As `auth`, so that an entry in ~/.netrc cannot take the key's place.
@@ -222,13 +223,11 @@ def _request(
         raise _refusal(who, response, raw, secrets)
     answered = _parsed(raw)
     if answered is None:
-        raise CloudError(
-            f"{who} did not answer in the expected format. Check the server address", REJECTED
-        )
+        raise unexpected(who)
     return answered
 
 
-def _parsed(raw: bytes):
+def _parsed(raw: bytes | str):
     """The JSON in `raw`, or None when it is none."""
     try:
         return json.loads(raw)
@@ -239,26 +238,57 @@ def _parsed(raw: bytes):
 def _refusal(who: str, response, raw: bytes, secrets: tuple[str, ...]) -> CloudError:
     """The `CloudError` for an answer with any other status than 200."""
     status = response.status_code
+    code, detail = _error_text(raw)
+    # Google answers a wrong key with a plain 400.
+    if "API_KEY_INVALID" in code:
+        return refusal(who, KEY, "", secrets, status)
+    return refused_status(who, status, detail, secrets, response.headers.get("location"))
+
+
+def refused_status(
+    who: str, status: int, detail: str, secrets: tuple[str, ...], location=None
+) -> CloudError:
+    """The `CloudError` for an answer with the HTTP `status`, to a request or
+    to the handshake of a connection (`cloud_stream`)."""
     if 300 <= status < 400:
         return CloudError(
-            f"{who} redirects to {_origin(response.headers.get('location'), secrets)}, which "
+            f"{who} redirects to {_origin(location, secrets)}, which "
             "was sent nothing. If that is the right one, enter it as the server address",
             REJECTED,
             status,
         )
-    code, detail = _error_text(raw)
+    if status == 401:  # it says no more, and often quotes a part of the key
+        return refusal(who, KEY, "", secrets, status)
+    kind = REJECTED
+    if status in (402, 403):
+        kind = KEY
+    elif status == 429:
+        kind = BUSY
+    elif status == 408 or status >= 500:
+        kind = UNREACHABLE
+    return refusal(who, kind, detail, secrets, status)
+
+
+def refusal(
+    who: str, kind: str, detail: str, secrets: tuple[str, ...], status: int | None = None
+) -> CloudError:
+    """The `CloudError` for a server that said no, `detail` being its reason."""
+    http = f" (HTTP {status})" if status else ""
+    said = {
+        KEY: "did not accept the API key",
+        BUSY: "is at its limit for this key",
+        UNREACHABLE: f"has a problem{http}",
+        REJECTED: f"refused the request{http}",
+    }[kind]
     detail = _printable(netutil.redact(detail, secrets)).strip().rstrip(".")[:160]
-    more = f": {detail}" if detail else ""
-    # Google answers a wrong key with a plain 400.
-    if status in (401, 402, 403) or "API_KEY_INVALID" in code:
-        if status == 401 or "API_KEY_INVALID" in code:
-            more = ""  # it says no more, and often quotes a part of the key
-        return CloudError(f"{who} did not accept the API key{more}", KEY, status)
-    if status == 429:
-        return CloudError(f"{who} is at its limit for this key{more}", BUSY, status)
-    if status == 408 or status >= 500:
-        return CloudError(f"{who} has a problem (HTTP {status}){more}", UNREACHABLE, status)
-    return CloudError(f"{who} refused the request (HTTP {status}){more}", REJECTED, status)
+    return CloudError(f"{who} {said}{f': {detail}' if detail else ''}", kind, status)
+
+
+def unexpected(who: str) -> CloudError:
+    """The `CloudError` for an answer that is none of a speech-to-text server."""
+    return CloudError(
+        f"{who} did not answer in the expected format. Check the server address", REJECTED
+    )
 
 
 def _origin(location, secrets: tuple[str, ...]) -> str:

@@ -3,8 +3,10 @@ proxy (ADR-0015).
 
 The same surface as the local engines, so `App` need not know which one it
 holds — with nothing to download, to load or to unload. The requests are in
-`cloud_client`; here is what makes a take out of them: the WAV, the cut of a
-long recording and the hints a server turned out not to take.
+`cloud_client`, the connections of the models that stream in `cloud_stream`;
+here is what makes a take out of them: the WAV, the cut of a long recording and
+the hints a server turned out not to take. The live text of a running take is
+`cloud_live`'s, which hands the connection it fed over to the take.
 """
 
 from __future__ import annotations
@@ -16,7 +18,8 @@ import wave
 
 from . import cloud_providers
 from .audio import SAMPLE_RATE
-from .cloud_client import KEY, REJECTED, CloudError, list_models, transcribe
+from .cloud_client import KEY, REJECTED, UNREACHABLE, CloudError, list_models, transcribe
+from .cloud_stream import GivenUp, Stream
 from .config import clamp_setting
 from .failed_takes_wav import pcm16
 from .prompt_window import prompt_tail
@@ -51,11 +54,17 @@ def pieces(audio) -> list:
     found, start = [], 0
     while len(audio) - start > _LAST_PIECE_S * SAMPLE_RATE:
         end = start + _PIECE_S * SAMPLE_RATE
-        frames = range(end - _CUT_WITHIN_S * SAMPLE_RATE, end - _QUIET_FRAME + 1, _QUIET_FRAME)
-        cut = min(frames, key=lambda at: _loudness(audio[at : at + _QUIET_FRAME]))
-        found.append(audio[start : cut + _QUIET_FRAME // 2])
-        start = cut + _QUIET_FRAME // 2
+        cut = quiet_spot(audio, end - _CUT_WITHIN_S * SAMPLE_RATE, end)
+        found.append(audio[start:cut])
+        start = cut
     return [*found, audio[start:]]
+
+
+def quiet_spot(audio, start: int, end: int) -> int:
+    """The middle of the quietest tenth of a second between two frames."""
+    frames = range(start, end - _QUIET_FRAME + 1, _QUIET_FRAME)
+    quietest = min(frames, key=lambda at: _loudness(audio[at : at + _QUIET_FRAME]))
+    return quietest + _QUIET_FRAME // 2
 
 
 def _loudness(frame) -> float:
@@ -90,6 +99,9 @@ class CloudTranscriber:
         self._no_hints: set[tuple[str, str]] = set()
         self.used = self.settings()  # what the last take was sent with
         self._use_lock = threading.Lock()  # one take at a time, like the others
+        # The connection that is fed while a take is recorded (`cloud_live`).
+        self._live = None
+        self._live_lock = threading.Lock()
 
     @property
     def loaded(self) -> bool:
@@ -124,15 +136,53 @@ class CloudTranscriber:
 
     def transcribe(self, audio, notify=None, progress=None) -> str:
         self.ensure_loaded()
-        # Read once: a save in the middle of a long take changes the next one.
-        self.used = _backend, conn, model = self.settings()
         with self._use_lock:
-            texts = [self._piece(piece, conn, model) for piece in pieces(audio)]
-        text = " ".join(filter(None, texts))
+            text = self._heard_live(audio)
+            if text is None:
+                # Read once: a save in the middle of a long take changes the next one.
+                self.used = _backend, conn, model = self.settings()
+                streams = cloud_providers.streams(self.backend, model)
+                send = self._streamed if streams else self._piece
+                sent = [send(piece, conn, model) for piece in pieces(audio)]
+                self.last_prompt = sent[-1][1].get("prompt", "")
+                text = " ".join(filter(None, (part for part, _hints in sent)))
         log.info(
             "transcribed %.1fs -> %d chars (%s)", len(audio) / SAMPLE_RATE, len(text), self.backend
         )
         return text
+
+    def _heard_live(self, audio) -> str | None:
+        """The text of the connection that was fed while `audio` was recorded.
+        None without one, or when it broke: the whole recording is sent then."""
+        with self._live_lock:
+            live = self._live
+            if live is None or not live.recorded(audio):
+                return None
+            self._live = None
+        try:
+            text = live.finish(audio)
+        except CloudError as exc:
+            # A refusal would only be repeated, unless it was about the hints
+            # or what the provider is reached with has been changed since.
+            final = exc.kind == KEY or (exc.kind == REJECTED and not any(live.hints.values()))
+            if final and live.used == self.settings():
+                self.used = live.used
+                raise
+            log.info("%s — sending the whole recording", exc)
+            return None
+        if text is not None:
+            self.used, self.last_prompt = live.used, live.hints.get("prompt", "")
+        return text
+
+    def attach_live(self, live) -> None:
+        """`live` is fed with the take that begins now."""
+        with self._live_lock:
+            self._live = live
+
+    def detach_live(self, live) -> None:
+        with self._live_lock:
+            if self._live is live:
+                self._live = None
 
     def ping(self) -> None:
         """Ask the provider for its models: raises `CloudError` when it cannot
@@ -142,9 +192,30 @@ class CloudTranscriber:
         list_models(self.backend, conn, answer_within(self.cfg))
 
     def preview(self, audio) -> None:
-        """Nothing while the recording runs: every look at it would be another
-        paid request."""
+        """Nothing: looking at the same words again and again, as the preview
+        of a local engine does, would be paid for each time. `cloud_live` sends
+        every word once."""
         return None
+
+    def phrase(self, audio, conn: dict, model: str) -> str:
+        """The text of a few seconds of a take that is still being recorded.
+        For the preview alone: it neither holds up the take nor counts as it."""
+        return self._piece(audio, conn, model)[0]
+
+    def open_stream(self, conn: dict, model: str, wanted=lambda: True) -> tuple[Stream, dict]:
+        """An open connection, and the hints it was opened with."""
+
+        def connect(**hints) -> Stream:
+            within = answer_within(self.cfg)
+            stream = Stream(self.backend, conn, model, within=within, wanted=wanted, **hints)
+            try:
+                stream.open()
+            except BaseException:
+                stream.close()
+                raise
+            return stream
+
+        return self._with_hints(conn, model, connect)
 
     def _problem(self) -> tuple[str, str] | None:
         conn = cloud_providers.connection(self.cfg, self.backend)
@@ -154,7 +225,37 @@ class CloudTranscriber:
         name = str(self.cfg["cloud_model"] or "").strip()
         return name or cloud_providers.default_model(self.backend)
 
-    def _piece(self, audio, conn: dict, model: str) -> str:
+    def _streamed(self, audio, conn: dict, model: str) -> tuple[str, dict]:
+        """`_piece` for a model that only takes a connection."""
+
+        def send(**hints) -> str:
+            within = answer_within(self.cfg)
+            stream = Stream(self.backend, conn, model, within=within, **hints)
+            try:
+                stream.open()
+                stream.send(audio)
+                return stream.finish()
+            except GivenUp:
+                who = cloud_providers.provider_name(self.backend)
+                raise CloudError(f"{who}: the app is closing", UNREACHABLE) from None
+            finally:
+                stream.close()
+
+        return self._with_hints(conn, model, send)
+
+    def _piece(self, audio, conn: dict, model: str) -> tuple[str, dict]:
+        """The text of `audio`, and the hints it was sent with."""
+        wav = wav_bytes(audio)
+        limits = {"within": answer_within(self.cfg), "seconds": len(audio) / SAMPLE_RATE}
+        return self._with_hints(
+            conn,
+            model,
+            lambda **hints: transcribe(self.backend, conn, model, wav, **limits, **hints),
+        )
+
+    def _with_hints(self, conn: dict, model: str, send):
+        """What `send` answers to the language and the prompt, and which of
+        them it was given: a server that refuses them is asked without."""
         where = (cloud_providers.base_url(self.backend, conn), model)
         language = self.cfg["language"]
         hints = {
@@ -163,18 +264,14 @@ class CloudTranscriber:
         }
         if where in self._no_hints:
             hints = {}
-        wav = wav_bytes(audio)
-        limits = {"within": answer_within(self.cfg), "seconds": len(audio) / SAMPLE_RATE}
-        self.last_prompt = hints.get("prompt", "")
         try:
-            return transcribe(self.backend, conn, model, wav, **limits, **hints)
+            return send(**hints), hints
         except CloudError as exc:
             if not any(hints.values()) or exc.status not in (400, 422):
                 raise
             # A model without a language or a prompt refuses the whole request
             # for it, each server in words of its own.
             log.info("%s — asking again without language and prompt", exc)
-            self.last_prompt = ""
-            text = transcribe(self.backend, conn, model, wav, **limits)
+            answer = send()
             self._no_hints.add(where)
-            return text
+            return answer, {}
