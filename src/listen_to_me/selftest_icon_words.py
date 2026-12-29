@@ -516,7 +516,7 @@ def words_keep_their_place_on_another_screen() -> None:
             for now in (flow._page.grid.scale, ratio):
                 _picture(widget, now)
                 assert flow._page.grid.scale == now, "not laid out for the new screen"
-                lines = [(line[0], row - flow._top) for row, line in enumerate(_lines(widget))]
+                lines = [(line[0], len(flow._page.lines)) for line in _lines(widget)]
                 places.append([
                     (*(way / now for way in flow._seen_at(word)), lines[word.line],
                      flow._page.edge(word) / now) for word in flow._page.words

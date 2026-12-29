@@ -414,12 +414,14 @@ class _FloatingIcon(QWidget):
         if self.isVisible():
             self.mic.grab()  # the first picture takes longest, so it is made before
         self.setWindowOpacity(0.0)
-        self.setMinimumSize(0, 0)
-        self.setMaximumSize(_NO_LIMIT, _NO_LIMIT)
-        self.setGeometry(box)
-        self.setFixedSize(box.size())
-        self.repaint()
-        self.setWindowOpacity(1.0)
+        try:
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(_NO_LIMIT, _NO_LIMIT)
+            self.setGeometry(box)
+            self.setFixedSize(box.size())
+            self.repaint()
+        finally:  # nothing else would bring back an icon that stays invisible
+            self.setWindowOpacity(1.0)
 
     def enterEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().enterEvent(event)
@@ -788,9 +790,9 @@ class Overlay:
         at `IDLE_OPACITY` while nothing is happening and solid whenever it has
         something to say — a take, a transcription, a download, a transcript
         to be read on it — or the pointer is on it. Painted by the animation,
-        never a window opacity: the icon's native window is what the watchdog
-        probes and repairs, and a fade must not give it anything new to
-        misread."""
+        never a window opacity, which only `take_place` uses for a moment: the
+        icon's native window is what the watchdog probes and repairs, and a
+        fade must not give it anything new to misread."""
         faded = (
             bool(self.app.cfg["overlay"].get("fade_when_idle", False))
             and self.state == "idle"

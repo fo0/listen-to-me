@@ -280,6 +280,12 @@ def size_and_shape_change_in_one_move() -> None:
                 drawn.append((event.type().name, win.windowOpacity()))
             return False
 
+    class _Fails(QObject):
+        def eventFilter(self, mic, event):  # noqa: N802 (Qt naming)
+            if event.type() == QEvent.Type.Paint and not mic.window().windowOpacity():
+                raise RuntimeError("the self-test lets one picture fail")
+            return False
+
     seen: list[tuple] = []
     drawn: list[tuple] = []
     with _screens(_DESKS[1]) as (main, left), _overlay() as (overlay, stub, saved):
@@ -319,6 +325,12 @@ def size_and_shape_change_in_one_move() -> None:
             assert geo.x() + geo.width() == corner[0], (size, shape, geo)
             assert abs(geo.y() + geo.height() / 2 - corner[1]) <= 1, (size, shape, geo)
         assert not saved and ocfg["x"] is None
+        # A picture that fails does not leave an icon behind that nobody sees.
+        fails = _Fails()
+        overlay.win.mic.installEventFilter(fails)
+        with contextlib.suppress(RuntimeError):
+            _become(overlay, stub, "round", "normal")
+        assert overlay.win.windowOpacity() == 1.0, "invisible for good"
 
 
 def wide_icon_finds_its_way_back() -> None:
