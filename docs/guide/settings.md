@@ -114,8 +114,9 @@ pointer. The model decides how it works:
 
 - **Full stream** — the audio is sent while you speak and the words appear as you
   say them. That transcript is the final text, so the recording is paid for once.
-  Selecting such a model ticks the switch. With the switch off it still works, but
-  is sent only after the recording.
+  Selecting such a model ticks the switch, and selecting one without a stream next
+  takes that back. With the switch off it still works, but the audio is sent only
+  after the recording.
 - **Partial stream** — every other model. A phrase is sent and appears whenever
   you pause. At the end the whole recording is sent again for the final text, so
   it costs about twice as much.
