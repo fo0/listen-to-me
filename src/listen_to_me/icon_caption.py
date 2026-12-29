@@ -6,6 +6,7 @@ words get in, move and fit is up to `icon_words.py`.
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 from .history import preview_text
@@ -24,10 +25,12 @@ _DOWNLOADING = "Downloading"
 _NO_TIME = "0:00"  # until the first second of a take is over
 _STOPPED = "(live text stopped)"  # short enough to be read at rest
 
-# How much of a finished transcript runs through the icon, per line or card. It
-# says that something was understood; the whole text went to the cursor.
+# How much of a finished transcript runs through the icon, per line or card, for
+# about half a minute at most: long words, as in German, leave the lines of a
+# card half empty. It says that something was understood; the whole text went to
+# the cursor.
 _LINE_CHARS = 160
-_CARD_CHARS = 240
+_CARD_CHARS = 180
 _LIVE_CHARS = 240  # more than any icon shows: the rest is long out of sight
 
 
@@ -55,10 +58,20 @@ def _tail(text: str) -> str:
     return rest if rest and len(cut) < _LIVE_CHARS // 4 else tail
 
 
+def _opening(text: str, chars: float) -> str:
+    """The beginning of `text`, as long as `chars` letters: the signs of Chinese,
+    Japanese and Korean are twice as wide."""
+    start = text[:round(chars)]
+    wide = sum(unicodedata.east_asian_width(sign) in "FW" for sign in start)
+    return preview_text(text, round(chars / (1.0 + wide / max(1, len(start)))), 1)[0]
+
+
 class Caption:
     """What one icon was told. `begin_take` forgets the last take."""
 
     def __init__(self) -> None:
+        self.tells = True  # whether the icon shows what was said, else only that it was
+        self.speed = 1.0  # of text that runs, against the usual pace
         self.hotkey = ""  # as it is to be read, "" = none
         self.paused = False
         self.loads = _DOWNLOADING  # what is downloaded, in two words
@@ -79,13 +92,15 @@ class Caption:
         self.loads = " ".join(label.split()[:2]) or _DOWNLOADING
 
     def set_live(self, text: str, stopped: bool = False) -> None:
-        self.live, self.stopped = _tail(_one_line(text)), stopped
+        if self.tells:
+            self.live, self.stopped = _tail(_one_line(text)), stopped
+        else:
+            self.live, self.stopped = "", False
 
     def set_transcript(self, text: str, seconds: float) -> None:
-        text = _one_line(text)
-        self._opening = tuple(
-            preview_text(text, chars, 1)[0] for chars in (_LINE_CHARS, _CARD_CHARS)
-        )
+        text = _one_line(text) if self.tells else ""
+        slower = min(1.0, self.speed)  # a slower one would run on and on
+        self._opening = (_opening(text, slower * _LINE_CHARS), _opening(text, slower * _CARD_CHARS))
         self.seconds = max(0.0, float(seconds))
 
     def drop_transcript(self) -> None:

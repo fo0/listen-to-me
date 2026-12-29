@@ -10,16 +10,23 @@ from difflib import SequenceMatcher
 SOFT_START, SOFT_END = 0.15, 0.35  # s: how long a movement takes to get going and to stop
 _RAMPS = (SOFT_START + SOFT_END) / 2.0
 
-# One line, in units per second: the pace of what is added, and a transcript's.
-_PACE = 110.0
-_READ_PACE = (48.0, 110.0)
-_CATCH_UP = 2.0  # s: what a round of the recogniser adds has run in before the next
-_CATCH_UP_AHEAD = 0.4  # s more than the last addition took to come, where words come singly
-# Two lines, in seconds per line that goes up.
-ROW_SECONDS = 0.5
-_ROW_BEAT = (0.3, 0.7)
-_READ_BEAT = (1.1, 2.0)
-_READ_ALL = 5.6  # s a transcript takes to run through, within these limits
+# All of these are for the usual speed, and nothing runs faster because there is
+# more to run.
+_PACE = 40.0  # one line: units per second
+_READ_BEAT, _LIVE_BEAT = 3.0, 1.5  # two lines: s from one that goes up to the next
+_ROW_SECONDS = 0.5  # … which takes so long, at every speed
+
+_BEFORE_READING = 1.2  # s the only line of a finished text rests at its beginning …
+_AFTER_READING = 2.0  # … and at its end …
+_LEAST_REST = 1.2  # … but no text less than this
+
+# Live text can fall behind what is said. Then the newest words take the place
+# of those in sight, but what came in stays at least that long before. Only when
+# it is taken back or cut off do others come at once: an empty icon is worse.
+CHANGE_SECONDS = 1.5
+_UNTIL_NEXT = 2.0  # s until more words come: from a recogniser that sends rounds …
+_NEXT_AHEAD = 0.4  # … or that much more than the last ones took, where they come singly
+_SOON = 2.5  # s in which the lines that have not gone up yet are to follow
 
 
 def _smooth(k: float) -> float:
@@ -66,31 +73,54 @@ class Slide:
             return self._speed + (self._pace - self._speed) * _smooth(gone / SOFT_START)
         return self._pace * (1.0 - _smooth(max(0.0, 1.0 - rest / SOFT_END)))
 
-    def again(self, ratio: float, now: float, way: float | None = None) -> Slide:
-        """The rest of it in larger or smaller pixels, over `way` if that is
-        known."""
-        way = self.left(now) * ratio if way is None else way
-        return Slide(way, self.speed(now) * ratio, self.end - now, now)
+    def again(self, ratio: float, now: float) -> Slide:
+        """The rest of it in larger or smaller pixels."""
+        return Slide(self.left(now) * ratio, self.speed(now) * ratio, self.end - now, now)
 
 
-def _between(value: float, limits: tuple[float, float]) -> float:
-    return max(limits[0], min(limits[1], value))
+def run(way: float, speed: float, pace: float, now: float) -> Slide:
+    """A `Slide` that takes as long as it needs at `pace`."""
+    along = math.copysign(1.0, way) * speed
+    return Slide(way, speed, _RAMPS + (abs(way) - along * SOFT_START / 2.0) / pace, now)
 
 
-def run_seconds(units: float, since: float | None) -> float:
-    """How long the only line takes to run on by `units`. `since`: how long ago
-    the last words were added, None for a transcript that is read."""
-    if since is None:
-        return _RAMPS + units / _between(units / _READ_ALL, _READ_PACE)
-    most = min(_CATCH_UP, since + _CATCH_UP_AHEAD)
-    return max(SOFT_START + SOFT_END, min(most, _RAMPS + units / _PACE))
+def go_up(way: float, speed: float, now: float) -> Slide:
+    """A `Slide` of the lines to their next place."""
+    return Slide(way, speed, _ROW_SECONDS, now)
 
 
-def row_beat(rows: int, reads: bool) -> float:
-    """How long after one line the next one goes up, when there are `rows` in
-    all to go. `reads`: they belong to a transcript."""
-    everything, limits = (_READ_ALL, _READ_BEAT) if reads else (_CATCH_UP, _ROW_BEAT)
-    return _between(everything / max(1, rows), limits)
+def line_pace(speed: float) -> float:
+    """How many units the only line runs in a second."""
+    return _PACE * speed
+
+
+def row_beat(reads: bool, speed: float) -> float:
+    """How long after one line the next one goes up. `reads`: they belong to a
+    finished text."""
+    return max(_ROW_SECONDS, (_READ_BEAT if reads else _LIVE_BEAT) / speed)
+
+
+def first_rest(rows: int, speed: float) -> float:
+    """How long a finished text rests at its beginning. The first of two lines is
+    out of sight after one move, so it stands as long as the last."""
+    return end_rest(rows, speed) if rows > 1 else _BEFORE_READING
+
+
+def end_rest(rows: int, speed: float) -> float:
+    """How long the last words of a finished text stand."""
+    return max(_LEAST_REST, row_beat(True, speed) if rows > 1 else _AFTER_READING / speed)
+
+
+def in_reach(since: float, speed: float) -> float:
+    """How many units of live text run by before the next words are expected,
+    when the last ones took `since` to come."""
+    return line_pace(speed) * min(_UNTIL_NEXT, since + _NEXT_AHEAD)
+
+
+def rows_at_once(waiting: int, speed: float) -> int:
+    """How many of the lines `waiting` below a card with live text have to go up
+    at once, so that the others follow soon enough one by one."""
+    return max(1, waiting - int(_SOON / row_beat(False, speed)))
 
 
 def _core(word: str) -> str:

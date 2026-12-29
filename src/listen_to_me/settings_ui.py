@@ -146,6 +146,7 @@ from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .icon_shape_row import IconShapeRow
 from .icon_style_row import IconStyleRow
+from .icon_text_row import IconTextRow
 from .integrations import modifier_hold_target, own_hotkey_fired
 from .keymap import readable_keys
 from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, StatusLabel, app_busy
@@ -2827,8 +2828,10 @@ class SettingsWindow(QDialog):
         )
         self.icon_shape_row = IconShapeRow(ocfg.get("shape"))
         self.icon_shape_row.add_to_form(form)
+        self.icon_text_row = IconTextRow(ocfg, self.icon_shape_row)
+        self.icon_text_row.add_to_form(form)
         self.icon_style_row = IconStyleRow(
-            ocfg.get("style"), self.icon_size_combo, self.icon_shape_row
+            ocfg.get("style"), self.icon_size_combo, self.icon_shape_row, self.icon_text_row
         )
         self.icon_style_row.add_to_form(form)
         size_label = QLabel("Icon size:")
@@ -2845,7 +2848,7 @@ class SettingsWindow(QDialog):
             ocfg["show_preview"],
             "After a recording, the text pops up in a small bubble for the display time — "
             "“Show the transcript at” below decides where. With “The floating icon” there, "
-            "a wide icon shows the text itself and no bubble opens.",
+            "a wide icon that shows the transcript has the text itself and no bubble opens.",
         )
         form.addRow(self.chk_o_preview)
         self.preview_seconds_spin = QSpinBox()
@@ -2883,9 +2886,10 @@ class SettingsWindow(QDialog):
         self._update_live_preview_hint()
         anchor_tip = (
             "Where both transcript previews above are drawn. “The floating icon” keeps "
-            "them beside the icon, or inside a wide one. “The mouse pointer” follows your "
-            "pointer across monitors, works even with the floating icon switched off, lets "
-            "clicks pass straight through, and obeys “Keep the icon above all other windows”."
+            "them inside a wide icon that shows the transcript, and beside any other. “The "
+            "mouse pointer” follows your pointer across monitors, works even with the floating "
+            "icon switched off, lets clicks pass straight through, and obeys “Keep the icon "
+            "above all other windows”."
         )
         self.preview_anchor_combo = QComboBox()
         for value, label in PREVIEW_ANCHORS:
@@ -8277,13 +8281,13 @@ class SettingsWindow(QDialog):
         self.beep_play_button.setToolTip("Play the selected sound's start and stop cue.")
         self.beep_play_button.setAccessibleName("Play the selected start and stop sound")
         self.beep_play_button.clicked.connect(self._preview_beep)
-        volume_label = QLabel("Volume:")
+        self.beep_volume_label = QLabel("Volume:")
         self.beep_volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.beep_volume_slider.setRange(0, 100)
         self.beep_volume_slider.setPageStep(10)
         self.beep_volume_slider.setValue(volume)
         self.beep_volume_slider.setAccessibleName("Start and stop sound volume, in percent")
-        volume_label.setBuddy(self.beep_volume_slider)
+        self.beep_volume_label.setBuddy(self.beep_volume_slider)
         self.beep_volume_value = QLabel()
         # Room for "100 %" up front, so the slider does not jump as the value grows.
         self.beep_volume_value.setMinimumWidth(
@@ -8294,7 +8298,9 @@ class SettingsWindow(QDialog):
         )
         self.beep_volume_value.setText(f"{volume} %")
         self.beep_sound_combo.currentIndexChanged.connect(self._sync_beep_controls)
-        for widget in (sound_label, self.beep_sound_combo, self.beep_play_button, volume_label):
+        for widget in (
+            sound_label, self.beep_sound_combo, self.beep_play_button, self.beep_volume_label
+        ):
             lay.addWidget(widget)
         lay.addWidget(self.beep_volume_slider, 1)
         lay.addWidget(self.beep_volume_value)
@@ -8331,8 +8337,8 @@ class SettingsWindow(QDialog):
         self.beep_sound_combo.setEnabled(on)
         self.beep_play_button.setEnabled(on)
         self.beep_stop_combo.setEnabled(on)
-        self.beep_volume_slider.setEnabled(on and not classic)
-        self.beep_volume_value.setEnabled(on and not classic)
+        for part in (self.beep_volume_label, self.beep_volume_slider, self.beep_volume_value):
+            part.setEnabled(on and not classic)
         self.beep_volume_slider.setToolTip(
             "The classic beep has a fixed volume."
             if classic
@@ -8829,6 +8835,7 @@ class SettingsWindow(QDialog):
                 "always_on_top": self.chk_o_on_top.isChecked(),
                 "style": self.icon_style_row.value(),
                 "shape": self.icon_shape_row.value(),
+                **self.icon_text_row.values(),
                 "size": self.icon_size_combo.currentData() or "normal",
                 "fade_when_idle": self.chk_o_fade.isChecked(),
                 "show_preview": self.chk_o_preview.isChecked(),

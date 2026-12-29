@@ -15,6 +15,8 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src \
 
 `gui_smoke()` is the dependency-light subset of `selftest.py` that CI can run from source. The full packaging self-test — `python -m listen_to_me --selftest` — needs every runtime dependency installed and is what verifies the built exe in `desktop-release.yml`.
 
+**A passing run logs about 200 tracebacks.** They belong to errors the checks provoke on purpose; the result is the `RESULT:` line and the exit code, not the absence of tracebacks. CI removes `setup-python`'s problem matcher before the smoke test; otherwise one of them shows up as an error annotation on a green run (#579).
+
 **On a bare Linux container the smoke test fails before it checks anything.** `overlay.py`'s `from PySide6.QtGui import ...` dies with `ImportError: libEGL.so.1: cannot open shared object file` — the Qt libraries link those `.so` files at load time, so it happens on import and `QT_QPA_PLATFORM=offscreen` does not avoid it. Installing PySide6 from pip does not bring them; they are OS packages. That is a **missing system library, not a failing check**: read it as an unrun gate, never as a red one, and never "fix" it by editing code. CI installs them in its own step before the smoke test, `docs/guide/development.md` (_Run from source_) carries the same `apt-get` line for humans, and the reasoning is ADR-0007. A cloud or routine session always starts from a fresh container, so this is the expected first result there.
 
 ## Structure

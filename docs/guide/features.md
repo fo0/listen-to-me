@@ -125,7 +125,7 @@ Everything Listen To Me does, in detail. The short version is in the
   **push-to-mute**).
 - **Floating status icon** — a small animated always-on-top icon you can drag
   anywhere, in [four styles and three shapes](#the-floating-icon-styles-and-shapes),
-  two of them with the text in the icon itself, and in three sizes (Settings →
+  two of them with room for the text in the icon itself, and in three sizes (Settings →
   Overlay → _Icon size_). If you like, it is faded while idle (_Fade the icon
   while idle_ — solid again while recording, transcribing, showing a transcript
   or under the pointer).
@@ -454,8 +454,14 @@ shows:
 | After the recording              | The finished text for the display time, if **Show the transcribed text after each recording** is on. A long one runs through; of a very long one, the opening |
 | Downloading a model or an update | How far it is and, if there is room for it, which of the two                                                                                                  |
 
-No bubble opens beside a wide icon. With **Show the transcript at** set to **The
-mouse pointer** the bubble there stays as well.
+With **Icon text → Show the transcript** off, only the words you spoke leave the
+icon: they appear in the bubble, as with the round one. **Speed** is how fast text
+runs through the icon, from 0.5× to 3×; when you speak faster than that, your
+newest words take the place of the old ones. While you point at that row, the
+selected style shows what is set there.
+
+No bubble opens beside a wide icon that shows the transcript. With **Show the
+transcript at** set to **The mouse pointer** the bubble there stays as well.
 
 ## Automatic updates
 

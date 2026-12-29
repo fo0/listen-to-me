@@ -40,7 +40,7 @@ def _window(show: bool = True, **overlay):
         try:
             # On a real desktop the pointer may rest where the window opens. The
             # events that the checks send themselves still arrive.
-            for row in (window.icon_shape_row, window.icon_style_row):
+            for row in (window.icon_shape_row, window.icon_text_row, window.icon_style_row):
                 row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             if show:
                 window.show()
@@ -336,14 +336,16 @@ def previews_follow_the_size_at_once() -> None:
 
 
 def keyboard_moves_the_selection() -> str | None:
-    """Tab stops once in either row, at the chosen option; the arrow keys choose
-    its neighbour. A style then plays, a shape changes the previews."""
+    """Tab stops once in either row, at the chosen option, and at both controls of
+    the row between them; the arrow keys choose its neighbour. A style then
+    plays, a shape changes the previews."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
     with _window(style="classic", shape="line") as (window, _stub):
         row, shapes = window.icon_style_row, window.icon_shape_row
+        text = window.icon_text_row
         window.activateWindow()
         window.icon_size_combo.setFocus()
         QApplication.processEvents()
@@ -356,16 +358,19 @@ def keyboard_moves_the_selection() -> str | None:
 
         # Backwards first: Qt puts that right itself once a tile had the focus.
         assert press("Backtab") is row.tiles[1], "not entered at the selected tile"
+        assert press("Backtab") is text.slider and press("Backtab") is text.box
+        assert row.preview.icon is row.tiles[1].icon, "the text does not play"
         assert press("Backtab") is shapes.tiles[1], "not to the chosen shape"
         assert shapes.tiles[1].keyed and row.preview.icon is None, "no focus ring"
         assert press("Backtab") is window.chk_o_fade, "a second stop"
         assert press("Tab") is shapes.tiles[1], "Tab does not enter at the chosen shape"
         # Two tiles a line for a wide icon: the arrow keys go up and down as well.
+        assert press("Tab") is text.box and press("Tab") is text.slider
         assert press("Tab") is row.tiles[1]
         for key, style in (("Down", "fancy"), ("Left", "modern"), ("Up", "standard"),
                            ("Right", "classic")):
             assert press(key).value == style == row.value(), (key, row.value())
-        assert press("Backtab") is shapes.tiles[1]
+        assert [press("Backtab") for _ in range(3)] == [text.slider, text.box, shapes.tiles[1]]
         for key, shape in (("Right", "card"), ("Right", "card"), ("Left", "line"),
                            ("Left", "round"), ("Left", "round")):
             assert press(key).value == shape == shapes.value(), (key, shapes.value())

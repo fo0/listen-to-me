@@ -13,7 +13,7 @@ from .option_tile import OptionRow, OptionTile
 from .settings_search import SEARCH_TERMS
 
 _TOOLTIP = (
-    "One line and Two lines show the text in the icon itself: when a recording is "
+    "One line and Two lines can show the text in the icon itself: when a recording is "
     "transcribed, and while you speak only with “Live transcript preview while "
     "recording” below."
 )

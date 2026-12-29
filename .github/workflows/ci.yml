@@ -68,4 +68,13 @@ jobs:
       - name: Qt UI smoke test (offscreen)
         env:
           QT_QPA_PLATFORM: offscreen
-        run: PYTHONPATH=src python -c "import sys; from listen_to_me.selftest import gui_smoke; sys.exit(gui_smoke())"
+        # The checks provoke errors on purpose, and the app logs them with their
+        # tracebacks, about 200 in a passing run. setup-python registers a
+        # problem matcher that turns such a traceback into an error annotation
+        # when its `raise` line carries a text in single quotes, so every green
+        # run showed one (#579). It is dropped here and not earlier: up to this
+        # step a traceback is a real error. A failing check needs no matcher, it
+        # fails the step through the exit code.
+        run: |
+          echo "::remove-matcher owner=python::"
+          PYTHONPATH=src python -c "import sys; from listen_to_me.selftest import gui_smoke; sys.exit(gui_smoke())"

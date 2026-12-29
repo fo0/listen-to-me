@@ -18,6 +18,26 @@ _RING = 4  # px the keyboard outline and the space inside it take
 _NOT_MOVED = (Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason)
 
 
+class KeyFocus:
+    """Whether the keyboard brought the focus. A click leaves it behind too, and
+    what a preview shows then must come to rest when the pointer goes."""
+
+    def __init__(self) -> None:
+        self.on = self._by_key = False
+
+    def came(self, reason: Qt.FocusReason) -> None:
+        if reason not in _NOT_MOVED:
+            self._by_key = reason != Qt.FocusReason.MouseFocusReason
+        self.on = self._by_key
+
+    def went(self) -> None:
+        self.on = False
+
+    def pressed(self) -> None:
+        """A key arrived: from here on it is the keyboard's, clicked or not."""
+        self.on = self._by_key = True
+
+
 class OptionTile(QAbstractButton):
     """One option. Checkable and exclusive, which is what makes it a radio button."""
 
@@ -28,15 +48,18 @@ class OptionTile(QAbstractButton):
         self.value = value
         self._row = row
         self.pointed = False
-        # Focused by the keyboard: a click leaves the focus here too, and that
-        # tile must come to rest when the pointer goes.
-        self.keyed = self._came_by_key = False
+        self._focus = KeyFocus()
         self.setText(name)
         self.setToolTip(tooltip)
         self.setCheckable(True)
         self.setAutoExclusive(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    @property
+    def keyed(self) -> bool:
+        """Whether it has the focus, by the keyboard."""
+        return self._focus.on
 
     def paint_option(self, painter: QPainter, colors: dict) -> None:
         """Draw what the option is, on top of its frame."""
@@ -70,14 +93,12 @@ class OptionTile(QAbstractButton):
 
     def focusInEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().focusInEvent(event)
-        if event.reason() not in _NOT_MOVED:
-            self._came_by_key = event.reason() != Qt.FocusReason.MouseFocusReason
-        self.keyed = self._came_by_key
+        self._focus.came(event.reason())
         self._row.looked_at(self if self.keyed else None)
 
     def focusOutEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().focusOutEvent(event)
-        self.keyed = False
+        self._focus.went()
         self._row.looked_at()
 
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt naming)

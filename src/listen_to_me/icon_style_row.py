@@ -3,7 +3,8 @@
 A name says little about a look, so each tile runs the real `VoiceMicWidget`, in
 the shape picked above it and at the size picked below it, as far as that fits.
 The one under the pointer or the keyboard focus shows a take, on made-up speech
-(`icon_style_preview.py`).
+(`icon_style_preview.py`). While either is on the "Icon text" row, the selected
+one shows what is set there.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from .icon_shape_row import IconShapeRow
 from .icon_shapes import ROUND, icon_box
 from .icon_style_preview import Shown, TakePreview
 from .icon_styles import ICON_STYLES, icon_style
+from .icon_text_row import IconTextRow
 from .keymap import hotkey_label
 from .option_tile import OptionRow, OptionTile
 from .overlay import ICON_SIZES, icon_size
@@ -73,11 +75,13 @@ class StyleTile(OptionTile):
 class IconStyleRow(OptionRow):
     """The row; `value()` is the selected style, `add_to_form` puts it in place."""
 
-    def __init__(self, style, size_combo: QComboBox, shape_row: IconShapeRow):
+    def __init__(
+        self, style, size_combo: QComboBox, shape_row: IconShapeRow, text_row: IconTextRow
+    ):
         """`style` is `overlay.style` as stored; the previews follow the "Icon
-        size" dropdown and the "Icon shape" row at once."""
+        size" dropdown and the rows "Icon shape" and "Icon text" at once."""
         super().__init__()
-        self._size_combo, self._shape_row = size_combo, shape_row
+        self._size_combo, self._shape_row, self._text_row = size_combo, shape_row, text_row
         self.columns = 0
         self.preview = TakePreview(self)
         self.setAccessibleName("Icon style")
@@ -90,6 +94,9 @@ class IconStyleRow(OptionRow):
         )
         size_combo.currentIndexChanged.connect(self.arrange)
         shape_row.changed.connect(self._reshape)
+        text_row.changed.connect(self._retext)
+        text_row.looked_at.connect(self._text_looked_at)
+        self._retext()
         self._reshape()
 
     def add_to_form(self, form: QFormLayout) -> None:
@@ -174,7 +181,27 @@ class IconStyleRow(OptionRow):
         it. Without one, whichever the two still rest on, or none."""
         super().looked_at(tile)
         if tile is None:
-            tile = next((t for t in self.tiles if t.pointed), None) or next(
-                (t for t in self.tiles if t.keyed), None
-            )
+            tile = next((t for t in self.tiles if t.pointed), None)
+            if tile is None and self._text_row.in_use:
+                self._play_text()
+                return
+            tile = tile or next((t for t in self.tiles if t.keyed), None)
         self.preview.play(tile.icon if tile else None)
+
+    def _text_looked_at(self) -> None:
+        if self._text_row.in_use:
+            self._play_text()
+        else:
+            self.looked_at()
+
+    def _play_text(self) -> None:
+        """What the "Icon text" row does shows on the selected style: with the
+        text on, only that, or one would wait for it through a whole take."""
+        self.preview.play(self.current().icon, only_text=self._text_row.box.isChecked())
+
+    def _retext(self) -> None:
+        values = self._text_row.values()
+        for tile in self.tiles:
+            tile.icon.set_tells_text(values["icon_transcript"])
+            tile.icon.set_text_speed(values["icon_text_speed"] / 100)
+        self._text_looked_at()

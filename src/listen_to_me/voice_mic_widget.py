@@ -164,6 +164,23 @@ class VoiceMicWidget(QWidget):
 
     # ------------------------------------------------- words of the wide shapes
 
+    @property
+    def tells_text(self) -> bool:
+        """Whether the icon shows live text and transcript itself."""
+        return self.icon_shape != ROUND and self.caption.tells
+
+    def set_tells_text(self, tells: bool) -> None:
+        """Whether a wide icon shows what was said. Else it has only the voice
+        and the clock, and words of its own such as "Transcribing…"."""
+        self.caption.tells = tells
+        if not tells:
+            self.caption.set_live("")
+            self.drop_transcript()
+
+    def set_text_speed(self, speed: float) -> None:
+        """How fast text runs through a wide icon, against the usual pace."""
+        self.caption.speed = speed
+
     def set_idle_words(self, hotkey: str, paused: bool = False) -> None:
         """What an icon at rest says: the hotkey as it is to be read ("" for
         none), or that it is paused."""
@@ -182,8 +199,8 @@ class VoiceMicWidget(QWidget):
 
     def set_transcript(self, text: str, seconds: float) -> None:
         """Show the finished transcript for `seconds`, longer if it takes longer
-        to run through. The round icon has no room for it and ignores it, a
-        hidden one too."""
+        to run through. The round icon has no room for it and ignores it, like a
+        hidden one and one that does not tell what was said."""
         if self.icon_shape != ROUND and self._timer.isActive():
             self.caption.set_transcript(text, seconds)
 

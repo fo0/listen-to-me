@@ -86,10 +86,10 @@ class _Layer:
         return (self.out or self.strength < 1.0 or 0.0 < self.waiting < 1.0
                 or 0.0 < self.number_strength < 1.0 or any(flow.moving for flow in self.flows))
 
-    def step(self, seconds: float, transcribing: bool, may_come: bool) -> None:
+    def step(self, seconds: float, speed: float, transcribing: bool, may_come: bool) -> None:
         if self.strength or may_come:  # it has not begun while it waits for its turn
             for flow in self.flows:
-                flow.step(seconds)
+                flow.step(seconds, speed)
         if self.out:
             self.strength = _toward(self.strength, 0.0, seconds, _OUT_SECONDS)
             return  # else it would light up while it goes
@@ -144,7 +144,7 @@ class RunningWords:
         for layer in self._layers:
             free = layer.out or all(other.strength <= _IN_THE_WAY for other in self._layers
                                     if other.out)
-            layer.step(seconds, transcribing, free or layer.strength > 0.0)
+            layer.step(seconds, self._caption.speed, transcribing, free or layer.strength > 0.0)
         self._layers = [layer for layer in self._layers if layer.strength or not layer.out]
         self._end_transcript(seconds)
         self._follow(anim, settled=False)

@@ -128,9 +128,19 @@ def another_shape_or_size_keeps_the_page() -> None:
 
         watch = _Watch()
         row.installEventFilter(watch)
-        area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
+        bar = area.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        hidden = 8 - top(shapes)
+        if hidden > 0:  # a larger font makes the page longer: as much more of it, then
+            high = window.height() + hidden
+            window.setMaximumSize(2000, 2000)  # else Windows cuts it to a small screen
+            window.resize(window.width(), high)
+            deadline = time.monotonic() + 2  # a real window system answers later
+            while time.monotonic() < deadline and (window.height() != high or top(shapes) < 8):
+                QApplication.processEvents()
+                bar.setValue(bar.maximum())
         at = top(shapes)
-        assert at > 0, "the row is out of sight here"
+        assert at >= 8 and bar.value() == bar.maximum() > 0, (at, "out of sight", bar.value())
         for index in (1, 2, 0, 2, 1, 0):
             shapes.tiles[index].click()
             for _ in range(3):
