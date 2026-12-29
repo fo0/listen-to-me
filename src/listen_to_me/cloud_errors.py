@@ -26,12 +26,14 @@ _MAX_DETAIL_CHARS = 160
 
 class CloudError(RuntimeError):
     """A request that brought no answer to work with. The message names the
-    provider and is worded for the user; it carries no secret."""
+    provider and is worded for the user; it carries no secret. `detail` is the
+    reason in the words of the server, `brief` the message without it."""
 
-    def __init__(self, message: str, kind: str, status: int | None = None):
-        super().__init__(message)
+    def __init__(self, message: str, kind: str, status: int | None = None, detail: str = ""):
+        super().__init__(f"{message}: {detail}" if detail else message)
         self.kind = kind
         self.status = status
+        self.brief = message
 
     @property
     def outage(self) -> bool:
@@ -95,7 +97,7 @@ def refusal(
         REJECTED: f"refused the request{http}",
     }[kind]
     detail = one_line(detail, secrets).strip().rstrip(".")[:_MAX_DETAIL_CHARS]
-    return CloudError(f"{who} {said}{f': {detail}' if detail else ''}", kind, status)
+    return CloudError(f"{who} {said}", kind, status, detail)
 
 
 def unexpected(who: str) -> CloudError:

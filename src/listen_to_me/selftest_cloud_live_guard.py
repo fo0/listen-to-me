@@ -30,8 +30,8 @@ def cloud_live_address_is_read_once() -> None:
     with provider(listens) as server:
         host, _, port = server.url.rpartition(":")
         for address in (
-            f"{host[:-1]}\n{host[-1]}:{port}", f"{host}\t:{port}", f"{host}:{port[:-1]}\r\n{port[-1]}",
-            f"{server.url}/a b", f"{host}\x00:{port}", "http://", "http://[::1",
+            f"{host[:-1]}\n{host[-1]}:{port}", f"{host}\t:{port}",
+            f"{host}:{port[:-1]}\r\n{port[-1]}", f"{server.url}/a b", f"{host}\x00:{port}", "http://", "http://[::1",
         ):  # fmt: skip
             stream = Stream("litellm", {"base_url": address, "api_key": SECRET}, "m", within=3)
             exc = failure(stream.open)

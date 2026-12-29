@@ -9,13 +9,9 @@ import importlib.util
 import os
 import subprocess
 import sys
-import threading
-import time
 import types
 from array import array
-from unittest import mock
 
-from .audio import SAMPLE_RATE
 from .selftest_cloud_fakes import (
     SECRET,
     FakeApp,
@@ -213,10 +209,13 @@ def cloud_stream_survives_a_broken_connection() -> None:
         app, before = FakeApp(backend, server), len(server.calls)
         app.record(sound(1.0))
         until(lambda: any(call.over for call in server.calls[before:]), "the connection to break")
+        until(lambda: app.shown[-1:] and app.shown[-1].endswith("still recording)"), "the note")
         return app
 
     with provider(breaks, listens) as server:
         app = take(server)
+        note = "(live text stopped: OpenAI closed the connection — still recording)"
+        assert app.shown[-1].endswith(note), app.shown
         app.record(sound(1.0))
         assert app.end() == "Heard 2.0 s." and len(server.calls) == 2
     with provider(breaks) as server:
@@ -245,6 +244,7 @@ def cloud_stream_ends_with_its_take() -> None:
     def is_gone(app, call) -> None:
         until(lambda: call.over and not workers(), "the connection to be closed")
         assert app.transcriber._live is None and not cloud_stream._open
+        assert "stopped" not in app.shown[-1], app.shown
         assert call.audio == 0.5 and call.received[-1]["type"].endswith("append"), call.audio
 
     with provider(listens) as server:
@@ -365,89 +365,6 @@ def cloud_stream_is_ready_for_this_pc() -> None:
         os.environ.update(saved)
 
 
-# ------------------------------------------------------------------- phrases
-
-
-def cloud_phrases_end_in_a_pause() -> None:
-    """What is sent as a phrase: from just before the first word to just behind
-    the last, at a pause, with a quiet microphone and in a noisy room, too."""
-    from .cloud_live import next_phrase
-
-    def seconds(*parts) -> tuple | None:
-        audio = sum(parts, array("f"))
-        found = next_phrase(audio)
-        return found and tuple(round(frames / SAMPLE_RATE, 1) for frames in found)
-
-    def scaled(audio, factor) -> array:
-        return array("f", (sample * factor for sample in audio))
-
-    with provider(listens):  # for the stand-ins
-        speech = sound(1.5)
-        assert seconds(silence(1), speech) is None, "somebody is still speaking"
-        assert seconds(silence(1), speech, silence(0.4)) is None, "a breath is no pause"
-        assert seconds(silence(1), speech, silence(0.6)) == (0.7, 2.8, 2.8)
-        # A quiet microphone, and a room as loud as that one's speech.
-        quiet = scaled(speech, 0.04)
-        assert seconds(silence(1), quiet, silence(0.6)) == (0.7, 2.8, 2.8)
-        fan = scaled(sound(1), 0.04)
-        assert seconds(fan, speech, fan) == (0.7, 2.8, 2.8)
-        # Never without speech, and never too short to be sent.
-        assert seconds(silence(2)) is None and seconds(silence(4)) == (0, 0, 3.0)
-        assert seconds(scaled(sound(4), 0.04)) == (0, 0, 3.0)
-        assert seconds(sound(0.3), silence(0.6)) is None
-        assert seconds(sound(0.3), silence(0.7)) == (0, 1.0, 1.0)
-        # Nor for a key click or a knock, wherever in a tenth of a second it falls.
-        click = sound(0.1)
-        assert seconds(silence(0.95), click, silence(1.5)) is None
-        assert seconds(silence(0.95), click, silence(0.95), click, silence(1)) == (0, 0, 2.1)
-        # Nobody pauses: at the quietest spot of the last seconds.
-        begin, end, behind = seconds(sound(12), silence(0.1), sound(2.9))
-        assert begin == 0 and end == behind and 12.0 <= end <= 12.1, end
-
-
-def cloud_phrases_are_only_a_preview() -> None:
-    """A model without a stream shows a phrase per pause. A request that fails
-    ends that, and the final text always comes from the whole recording. The
-    phrases keep a distance, so that this one request is not one too many."""
-    from . import cloud_live, transcriber_cloud
-    from .cloud_client import BUSY, CloudError
-
-    assert cloud_live._APART_S >= 5, "too many requests for a free account"
-    sent: list[float] = []
-    begun: list[float] = []
-    fails = threading.Event()
-
-    def answer(_provider_name, _conn, _model, wav, **_kw) -> str:
-        begun.append(time.monotonic())
-        sent.append(round((len(wav) - 44) / 2 / SAMPLE_RATE, 1))
-        if fails.is_set():
-            raise CloudError("OpenAI is at its limit", BUSY)
-        return f"{len(sent)}: {sent[-1]} s"
-
-    with (
-        provider(listens) as server,
-        mock.patch.object(transcriber_cloud, "transcribe", answer),
-        mock.patch.object(cloud_live, "_APART_S", 0.6),
-    ):
-        app = FakeApp("openai", server, "gpt-transcribe")
-        before = app.transcriber.used
-        app.record(sound(1.5), silence(0.6))
-        until(lambda: app.shown == ["1: 1.8 s"], "the first phrase")
-        app.record(silence(1), sound(1), silence(0.6))
-        until(lambda: app.shown[-1] == "1: 1.8 s 2: 1.6 s", "the second phrase")
-        assert app.transcriber.used is before and app.transcriber.last_prompt == ""
-        fails.set()
-        app.record(sound(1), silence(0.6))
-        until(lambda: not workers(), "the preview to end")
-        apart = [later - earlier for earlier, later in zip(begun, begun[1:])]
-        assert min(apart) > 0.4, apart
-        fails.clear()
-        app.record(sound(2), silence(1))
-        assert app.end() == "4: 9.3 s", sent
-        assert len(app.shown) == 2 and len(sent) == 4, (app.shown, sent)
-        assert not server.calls, "a model without a stream was connected to"
-
-
 LIGHT_CHECKS = [
     ("cloud stream shows a running take", cloud_stream_shows_a_running_take),
     ("cloud stream speaks Google's dialect", cloud_stream_speaks_googles_dialect),
@@ -459,6 +376,4 @@ LIGHT_CHECKS = [
     ("cloud stream belongs to one take", cloud_stream_belongs_to_one_take),
     ("cloud stream changes over in a pause", cloud_stream_changes_over_in_a_pause),
     ("cloud stream is ready for this PC", cloud_stream_is_ready_for_this_pc),
-    ("cloud phrases end in a pause", cloud_phrases_end_in_a_pause),
-    ("cloud phrases are only a preview", cloud_phrases_are_only_a_preview),
 ]

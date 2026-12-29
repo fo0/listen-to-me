@@ -6,7 +6,7 @@ holds — with nothing to download, to load or to unload. The requests are in
 `cloud_client`, the connections of the models that stream in `cloud_stream`;
 here is what makes a take out of them: the WAV, the cut of a long recording and
 the hints a server turned out not to take. The live text of a running take is
-`cloud_live`'s, which hands the connection it fed over to the take.
+`cloud_live`'s, whose words are the beginning of the final text.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import threading
 import wave
 from collections.abc import Callable
 
-from . import cloud_providers
+from . import cloud_providers, speech_pauses
 from .audio import SAMPLE_RATE
 from .cloud_client import list_models, transcribe
 from .cloud_dialects import joined
@@ -25,6 +25,8 @@ from .cloud_errors import KEY, REJECTED, UNREACHABLE, CloudError, GivenUp
 from .cloud_stream import Stream
 from .config import clamp_setting
 from .failed_takes_wav import pcm16
+from .fillers import EMPTY_TRANSCRIPT, is_filler
+from .hallucination import implausible_reason
 from .prompt_window import prompt_tail
 
 log = logging.getLogger(__name__)
@@ -102,7 +104,7 @@ class CloudTranscriber:
         self._no_hints: set[tuple[str, str]] = set()
         self.used = self.settings()  # what the last take was sent with
         self._use_lock = threading.Lock()  # one take at a time, like the others
-        # The connection that is fed while a take is recorded (`cloud_live`).
+        # The live text of the take that is being recorded (`cloud_live`).
         self._live = None
         self._live_lock = threading.Lock()
 
@@ -140,44 +142,47 @@ class CloudTranscriber:
     def transcribe(self, audio, notify=None, progress=None) -> str:
         self.ensure_loaded()
         with self._use_lock:
-            text = self._heard_live(audio)
-            if text is None:
+            heard = self._heard_live(audio)
+            if heard is not None:
+                parts, reached = heard
+                parts += self._rest(audio[reached:])
+            else:
                 # Read once: a save in the middle of a long take changes the next one.
                 self.used = _backend, conn, model = self.settings()
                 streams = cloud_providers.streams(self.backend, model)
                 send = self._streamed if streams else self._piece
-                sent = [send(piece, conn, model) for piece in pieces(audio)]
-                self.last_prompt = sent[-1][1].get("prompt", "")
-                text = joined(part for part, _hints in sent)
+                parts = [send(piece, conn, model) for piece in pieces(audio)]
+            self.last_prompt = parts[-1][1].get("prompt", "") if parts else ""
+            text = joined(part for part, _hints in parts)
         log.info(
             "transcribed %.1fs -> %d chars (%s)", len(audio) / SAMPLE_RATE, len(text), self.backend
         )
         return text
 
-    def _heard_live(self, audio) -> str | None:
-        """The text of the connection that was fed while `audio` was recorded.
-        None without one, or when it broke: the whole recording is sent then,
-        unless that could only end the same way (`LiveStream.final`)."""
+    def _heard_live(self, audio) -> tuple[list[tuple[str, dict]], int] | None:
+        """What was understood of `audio` while it was recorded, in parts, and
+        up to which frame. None for nothing: the whole recording is sent then,
+        unless that could only end the same way (`LiveTake.final`)."""
         with self._live_lock:
             live = self._live
             if live is None or live.used != self.settings() or not live.recorded(audio):
                 return None
             self._live = None
-        try:
-            text = live.finish(audio)
-        except CloudError as exc:
-            # What the provider is reached with may have been changed since.
-            if live.final and live.used == self.settings():
-                self.used = live.used
-                raise
-            log.info("%s — sending the whole recording", exc)
-            return None
-        if text is not None:
-            self.used, self.last_prompt = live.used, live.hints.get("prompt", "")
-        return text
+        self.used = live.used
+        return live.finish(audio)
+
+    def _rest(self, audio) -> list[tuple[str, dict]]:
+        """The end of a take, behind what was understood while it was
+        recorded, without the silence around it."""
+        bounds = speech_pauses.audible(speech_pauses.measure(audio)) if len(audio) else None
+        if bounds is None:
+            return []
+        begin, end = (at * speech_pauses.BLOCK for at in bounds)
+        _backend, conn, model = self.used
+        return [self.phrase(piece, conn, model) for piece in pieces(audio[begin:end])]
 
     def attach_live(self, live) -> None:
-        """`live` is fed with the take that begins now."""
+        """`live` is the live text of the take that begins now."""
         with self._live_lock:
             self._live = live
 
@@ -199,11 +204,22 @@ class CloudTranscriber:
         every word once."""
         return None
 
-    def phrase(self, audio, conn: dict, model: str, wanted: Callable[[], bool]) -> str:
-        """The text of a few seconds of a take that is still being recorded.
-        For the preview alone: it neither holds up the take nor counts as it.
+    def phrase(
+        self, audio, conn: dict, model: str, wanted: Callable[[], bool] = lambda: True
+    ) -> tuple[str, dict]:
+        """`_piece` for a few seconds of a take: "" for what the model makes up
+        when it hears no speech. The app looks for that only in the whole text.
         `GivenUp` once `wanted` says no."""
-        return self._piece(audio, conn, model, wanted)[0]
+        text, hints = self._piece(audio, conn, model, wanted)
+        filler = self.cfg["filler_filter"] and is_filler(text, self.cfg["filler_phrases"])
+        if filler == EMPTY_TRANSCRIPT:
+            return "", hints
+        if not speech_pauses.somebody_speaks(speech_pauses.measure(audio)) and (
+            filler or implausible_reason(text, None, hints.get("prompt", ""))
+        ):
+            log.info("left out a phrase without speech: %d chars", len(text))
+            return "", hints
+        return text, hints
 
     def open_stream(self, conn: dict, model: str, wanted=lambda: True) -> tuple[Stream, dict]:
         """An open connection, and the hints it was opened with."""

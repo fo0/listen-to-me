@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import importlib.util
 import json
+import math
 import socket
 import struct
 import threading
@@ -64,7 +65,8 @@ class Call:
 
     def refuse(self, answer: str) -> None:
         self._sock.sendall(f"HTTP/1.1 {answer}\r\nContent-Length: 0\r\n\r\n".encode())
-        self.behind = self._file.read()  # what the app has to say to that
+        while (more := self._file.read1()):  # what the app has to say to that
+            self.behind += more
 
     def accept(self) -> None:
         seed = self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -155,7 +157,7 @@ def provider(*behaviour):
     """A server that meets each connection with the next of `behaviour`, the
     last one again and again: the status line of a refusal, a function, or None
     for one that never answers the handshake."""
-    from . import cloud_live, cloud_providers, cloud_stream, resample
+    from . import cloud_providers, cloud_stream, resample, speech_pauses
     from .selftest import _ensure_qapp
 
     _ensure_qapp()
@@ -194,10 +196,10 @@ def provider(*behaviour):
     accepting = threading.Thread(target=listen, daemon=True)
     accepting.start()
     urls = dict(cloud_providers._BASE_URLS)
-    saved = (cloud_live.block_peaks, resample.Resampler)
+    saved = (speech_pauses.measure, resample.Resampler)
     cloud_providers._BASE_URLS.update(dict.fromkeys(urls, server.url))
     if importlib.util.find_spec("numpy") is None:
-        cloud_live.block_peaks, resample.Resampler = _peaks, _Resampler
+        speech_pauses.measure, resample.Resampler = _measure, _Resampler
     cloud_stream._closing.clear()  # a check that quits an app leaves it set
     try:
         yield server
@@ -206,7 +208,7 @@ def provider(*behaviour):
         cloud_stream.shut_down(20)  # for a check that failed: they must not outlive Qt
         cloud_stream._closing.clear()
         cloud_providers._BASE_URLS.update(urls)
-        cloud_live.block_peaks, resample.Resampler = saved
+        speech_pauses.measure, resample.Resampler = saved
         stop.set()
         accepting.join(10)
         listener.close()
@@ -216,10 +218,10 @@ def workers() -> list:
     return [t for t in threading.enumerate() if t.name in ("live-stream", "live-phrases")]
 
 
-def _peaks(audio) -> list[tuple[float, float]]:
+def _measure(audio) -> list[tuple[float, float]]:
     size = SAMPLE_RATE // 10
     blocks = [audio[at : at + size] for at in range(0, len(audio), size)]
-    return [(max(map(abs, block)), len(block) / SAMPLE_RATE) for block in blocks]
+    return [(math.sqrt(sum(x * x for x in block) / size), max(map(abs, block))) for block in blocks]
 
 
 class _Resampler:

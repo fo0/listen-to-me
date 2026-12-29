@@ -100,7 +100,6 @@ def cloud_hanging_provider_is_waited_for_once() -> None:
 def cloud_save_in_mid_take_ends_its_live_text() -> None:
     """Live text switched off, another engine selected or another key entered
     while a take runs: nothing more of it is sent before its end."""
-    from . import transcriber_cloud
 
     def switched_off(app) -> None:
         app.cfg["overlay"]["live_preview"] = False
@@ -125,16 +124,6 @@ def cloud_save_in_mid_take_ends_its_live_text() -> None:
                 assert app.end() == "Heard 1.5 s." and len(server.calls) == 2
                 key = app.cfg["cloud"]["openai"]["api_key"]
                 assert server.calls[1].headers["authorization"] == f"Bearer {key}"
-
-        with (
-            provider(listens) as server,
-            mock.patch.object(transcriber_cloud, "transcribe", lambda *_args, **_kw: "words"),
-        ):
-            app = FakeApp("openai", server, "gpt-transcribe")
-            app.record(sound(1.0), silence(0.6))
-            until(lambda: app.shown, "the first phrase")
-            change(app)
-            until(lambda: not workers(), "the phrases to end")
 
 
 def cloud_google_is_given_time_for_the_last_words() -> None:
@@ -181,7 +170,7 @@ def cloud_google_is_given_time_for_the_last_words() -> None:
 def cloud_parts_are_joined_as_they_are_written() -> None:
     """No space between two parts of a text whose script has none, wherever a
     text comes in parts: segments, phrases and pieces of a recording."""
-    from . import cloud_live, transcriber_cloud
+    from . import transcriber_cloud
     from .cloud_dialects import dialect, joined
 
     for parts, text in (
@@ -196,7 +185,6 @@ def cloud_parts_are_joined_as_they_are_written() -> None:
 
     with (
         provider(listens) as server,
-        mock.patch.object(cloud_live, "_APART_S", 0.0),
         mock.patch.object(transcriber_cloud, "transcribe", lambda *_args, **_kw: "今日は。"),
         mock.patch.multiple(transcriber_cloud, _PIECE_S=2, _CUT_WITHIN_S=1, _LAST_PIECE_S=3),
     ):
@@ -207,12 +195,12 @@ def cloud_parts_are_joined_as_they_are_written() -> None:
         assert openai.text == "今日は晴れ", openai.text
 
         app = FakeApp("openai", server, "gpt-transcribe")
-        app.record(sound(1.5), silence(0.6))
+        app.record(sound(4.5), silence(0.9))
         until(lambda: app.shown, "the first phrase")
-        app.record(silence(0.5), sound(1.5), silence(0.6))
+        app.record(sound(4.5), silence(0.9))
         until(lambda: app.shown[-1] == "今日は。今日は。", "the second phrase")
-        text = app.end()
-        assert len(text) >= 8 and not text.replace("今日は。", ""), text
+        app.record(sound(1))
+        assert app.end() == "今日は。今日は。今日は。", app.shown
 
 
 def cloud_turns_are_long_enough() -> None:
