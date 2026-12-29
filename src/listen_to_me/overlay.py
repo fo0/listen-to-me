@@ -37,7 +37,6 @@ from .audio import SAMPLE_RATE, band_levels
 from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
 from .engine_fallback_config import live_preview
 from .history import preview_text
-from .icon_styles import icon_style
 from .keymap import hotkey_label
 from .menu_keys import menu_text
 
@@ -973,7 +972,7 @@ class Overlay:
     def apply_style(self) -> None:
         """Put the `overlay.style` setting into effect, now. Only the drawing
         changes: the state, the levels and a running download stay."""
-        self.win.mic.set_icon_style(icon_style(self.app.cfg["overlay"].get("style")))
+        self.win.mic.set_icon_style(self.app.cfg["overlay"].get("style"))
 
     def set_visible(self, visible: bool) -> None:
         self._visible_wanted = bool(visible)

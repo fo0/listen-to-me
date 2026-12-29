@@ -32,7 +32,6 @@ from .icon_anim import (
 from .icon_paint import (
     WHITE,
     Frame,
-    Number,
     Rgb,
     by_mode,
     color,
@@ -95,7 +94,6 @@ def _comet(angle: float, head: float) -> float:
 class ClassicLook:
     def __init__(self) -> None:
         self._frame = Frame()
-        self._number = Number()
         self._leds = [_Led(i) for i in range(_LEDS)]
 
     def paint(self, painter: QPainter, width: float, height: float, anim: IconAnimation,
@@ -124,8 +122,7 @@ class ClassicLook:
             frame.layer(canvas, "mic", tint, lambda layer: self._draw_mic(layer, tint),
                         1.0 - progress)
         if progress > 0.02:
-            self._number.paint(canvas, frame.scale * _FIT, progress_label(anim.progress), 15, 33,
-                               QColor(244, 246, 250, int(progress * 255)))
+            frame.number(canvas, progress_label(anim.progress), 15 * _FIT, 33 * _FIT, progress)
 
     def _draw_leds(self, canvas: QPainter, anim: IconAnimation) -> None:
         weights = anim.weights

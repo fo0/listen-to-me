@@ -26,7 +26,6 @@ from .icon_anim import (
 from .icon_paint import (
     WHITE,
     Frame,
-    Number,
     by_mode,
     color,
     linear,
@@ -100,7 +99,6 @@ class _Rim:
 class ModernLook:
     def __init__(self) -> None:
         self._frame = Frame()
-        self._number = Number()
         self._rim = _Rim()
 
     def paint(self, painter: QPainter, width: float, height: float, anim: IconAnimation,
@@ -197,8 +195,7 @@ class ModernLook:
             canvas.restore()
 
     def _draw_progress(self, canvas: QPainter, anim: IconAnimation, track: QColor) -> None:
-        self._number.paint(canvas, self._frame.scale, progress_label(anim.progress), 16.5, 35,
-                           QColor(255, 255, 255))
+        self._frame.number(canvas, progress_label(anim.progress), 16.5, 35, shade=0.3)
         _stroke(canvas, _CORNERS, _RIM, track, 3.4)
         if anim.progress is None:
             start = anim.sweep / math.tau

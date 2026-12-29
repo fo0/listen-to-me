@@ -63,10 +63,11 @@ class VoiceMicWidget(QWidget):
 
     # ------------------------------------------------------------ public API
 
-    def set_icon_style(self, style: str) -> None:
-        """Draw the icon in `style`, a value of `icon_styles.ICON_STYLES`, from
-        the next frame on. The state, the levels and a running download stay."""
-        style = icon_style(style)
+    def set_icon_style(self, stored) -> None:
+        """Draw the icon in the style `stored` stands for (`overlay.style`, see
+        `icon_styles.icon_style`) from the next frame on. The state, the levels
+        and a running download stay."""
+        style = icon_style(stored)
         if style != self.icon_style:
             self.icon_style = style
             # Only the painter in use exists: the others hold no layers and
@@ -75,8 +76,8 @@ class VoiceMicWidget(QWidget):
             self.update()
 
     def set_recording(self, active: bool) -> None:
-        """True when recording starts, False to return to the idle shimmer.
-        While recording the mic glyph is tinted red (unless transcribing)."""
+        """True while a take runs. The timer is faster then: the picture moves
+        with the voice."""
         self.anim.recording = active
         if self._timer.isActive():
             self._timer.start(_TICK_MS_RECORDING if active else _TICK_MS_IDLE)
@@ -91,7 +92,7 @@ class VoiceMicWidget(QWidget):
             self.update()
 
     def set_processing(self, active: bool) -> None:
-        """Tint the mic glyph in the processing color while transcribing."""
+        """True while transcribing."""
         self.anim.processing = active
 
     def set_progress(self, fraction: float | None, active: bool = True) -> None:

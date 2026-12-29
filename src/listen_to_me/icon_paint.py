@@ -162,39 +162,27 @@ def fit_font(font: QFont, text: str, pixels: int, available: float) -> QFont:
         pixels -= 1
 
 
-class Number:
-    """The text in the middle of the icon. Fitting a font takes longer than
-    drawing the text, so the result is kept until the text or its size
-    changes."""
-
-    def __init__(self) -> None:
-        self._key: tuple | None = None
-        self._font = QFont()
-        self._start = CENTER
-
-    def paint(self, painter: QPainter, scale: float, text: str, height: float,
-              available: float, ink: QColor) -> None:
-        """Draw `text` at most `height` units high and `available` units wide.
-        `scale` is the painter's pixels per unit: the font is chosen in whole
-        pixels, a scaled one would lose its crisp edges."""
-        key = (text, scale, painter.font().key())
-        if key != self._key:
-            self._key = key
-            self._font = fit_font(
-                QFont(painter.font()), text, max(6, int(height * scale)), available * scale
-            )
-            metrics = QFontMetricsF(self._font)
-            # Centred by what is seen, not by the line, which keeps room for
-            # letters below it. All digits share one height, so the number
-            # does not hop while it counts; the dots are centred as dots.
-            seen = metrics.tightBoundingRect("0" if text[:1].isdigit() else text)
-            self._start = QPointF(-metrics.horizontalAdvance(text) / 2.0, -seen.center().y())
-        painter.save()
-        painter.scale(1.0 / scale, 1.0 / scale)
-        painter.setFont(self._font)
-        painter.setPen(ink)
-        painter.drawText(self._start, text)
-        painter.restore()
+def _draw_number(layer: QPainter, scale: float, text: str, height: float, available: float,
+                 shade: float) -> None:
+    # The font is chosen in whole pixels: a scaled one would lose its crisp edges.
+    layer.scale(1.0 / scale, 1.0 / scale)
+    font = fit_font(QFont(layer.font()), text, max(6, int(height * scale)), available * scale)
+    metrics = QFontMetricsF(font)
+    # Centred by what is seen, not by the line, which keeps room for letters
+    # below it. All digits share one height, so the number does not hop while
+    # it counts; the dots are centred as dots.
+    seen = metrics.tightBoundingRect("0" if text[:1].isdigit() else text)
+    start = QPointF(-metrics.horizontalAdvance(text) / 2.0, -seen.center().y())
+    if shade:
+        outline = QPainterPath()
+        outline.addText(start, font, text)
+        layer.setBrush(Qt.BrushStyle.NoBrush)
+        for width, share in ((5.0, 0.25), (3.4, 0.4), (1.8, 0.6)):  # soft on the outside
+            layer.setPen(round_pen(color((0, 0, 0), share * shade), width * scale))
+            layer.drawPath(outline)
+    layer.setFont(font)
+    layer.setPen(color(WHITE))
+    layer.drawText(start, text)
 
 
 # ------------------------------------------------------------------ the frame
@@ -278,3 +266,13 @@ class Frame:
             canvas.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         canvas.setWorldMatrixEnabled(True)
         canvas.setOpacity(before)
+
+    def number(self, canvas: QPainter, text: str, height: float, available: float,
+               opacity: float = 1.0, shade: float = 0.0) -> None:
+        """`text` in white in the middle, at most `height` units high and
+        `available` units wide. `shade` (0-1) darkens what is right around it:
+        without it the number of a download is hard to read on a light colour."""
+        self.layer(
+            canvas, "number", (text, canvas.font().key()),
+            lambda layer: _draw_number(layer, self.scale, text, height, available, shade), opacity,
+        )

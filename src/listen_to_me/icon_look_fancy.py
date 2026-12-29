@@ -19,7 +19,7 @@ from .icon_anim import (
 )
 from .icon_fancy_tints import Tints
 from .icon_paint import (
-    CENTER, WHITE, Frame, Number, color, disc, linear, mic_stand, painting, radial, ring,
+    CENTER, WHITE, Frame, color, disc, linear, mic_stand, painting, radial, ring,
     round_pen,
 )
 
@@ -48,7 +48,6 @@ _SPARKS = [
 class FancyLook:
     def __init__(self) -> None:
         self._frame = Frame()
-        self._number = Number()
         self._tints_key: tuple[float, ...] = ()
         self._tints: Tints | None = None
         # The aura and the blobs have no edges anywhere. Painted at one pixel
@@ -98,8 +97,8 @@ class FancyLook:
         if weights[PROGRESS] > 0.02:
             if anim.progress is None:
                 self._draw_sweep(canvas, anim.sweep, radius, weights[PROGRESS])
-            self._number.paint(canvas, self._frame.scale, progress_label(anim.progress), 15.5, 36,
-                               color(WHITE, weights[PROGRESS]))
+            self._frame.number(canvas, progress_label(anim.progress), 15.5, 36,
+                               weights[PROGRESS], shade=0.45)
 
     def _paint_aura(self, anim: IconAnimation) -> None:
         """One lobe per band, turning around the ball."""

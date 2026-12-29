@@ -4,6 +4,7 @@ drawn, or a layer that shines through, passes every check of an attribute."""
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import math
 import types
@@ -20,6 +21,9 @@ _TOLD = {
 }
 _STATES = list(_TOLD)[:4]
 _FADED = 0.4
+# About half of what the voice changes in the picture of a download, see
+# `icon_shows_what_it_is_told`: a part of the icon that stands still is noticed.
+_VOICE_UNDER_A_DOWNLOAD = {"standard": 20.0, "classic": 0.9, "modern": 4.0, "fancy": 12.0}
 
 
 def _run(widget, steps: int, level: float = 0.5) -> None:
@@ -84,6 +88,12 @@ def _difference(a: bytes, b: bytes) -> float:
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
 
+def _alike(a: bytes, b: bytes) -> bool:
+    """The same picture but for rounding: a glyph drawn for the first time may
+    differ by 1 of 255 in a few pixels."""
+    return _difference(a, b) < 0.05
+
+
 def _redness(picture: bytes) -> float:
     """How much more red than blue there is, per pixel."""
     return (sum(picture[2::4]) - sum(picture[0::4])) / (len(picture) // 4)
@@ -137,20 +147,18 @@ def icon_shows_what_it_is_told() -> None:
         for state in [*_TOLD, "idle"]:
             _picture(widget)
             shown = _picture(_bring(widget, state))[0]
-            rest = _difference(shown, picture(state))
-            assert rest < 0.05, (style, state, "something is left of the last state", rest)
+            assert _alike(shown, picture(state)), (style, state, "something is left of the last")
             if state in ("idle", "processing"):  # no voice, no number to move it
                 _run(widget, 8)
                 assert _picture(widget)[0] != shown, (style, state, "it stands still")
-        assert picture("processing, download") == picture("download"), style
+        assert _alike(picture("processing, download"), picture("download")), style
 
         both = "recording, download"
-        # The last number is about half of what the picture changes by, and more
-        # than what is left if only a part of the icon answers.
         for what, one, other, enough in (
             ("voice", ("recording", {"level": 0.0}), ("recording", {"level": 0.9}), 5.0),
             ("progress", ("download", {"progress": 0.1}), ("download", {"progress": 0.9}), 8.0),
-            ("voice under a download", (both, {"level": 0.0}), (both, {"level": 0.9}), 1.2),
+            ("voice under a download", (both, {"level": 0.0}), (both, {"level": 0.9}),
+             _VOICE_UNDER_A_DOWNLOAD[style]),
         ):
             a, b = (picture(state, **told) for state, told in (one, other))
             assert _difference(a, b) > enough, (style, what, "is not seen", _difference(a, b))
@@ -241,9 +249,50 @@ def unknown_download_size_is_no_number() -> None:
         assert _text_height(_picture(known)) >= 12, (style, "the number is missing")
         assert 0 < _text_height(first) <= 8, (style, _text_height(first), "not three dots")
         known.set_progress(None)
-        assert _picture(known) == first, (style, "the last known progress is still shown")
+        assert _alike(_picture(known)[0], first[0]), (style, "the last number is still shown")
         widget.anim.t += 0.8
         assert _difference(first[0], _picture(widget)[0]) > 1.0, (style, "it stands still")
+
+
+def number_can_be_read() -> None:
+    """Right beside the white digits it is dark enough for a contrast of 4.5:1,
+    on water and on a light tile too, with and without a take around them."""
+    import numpy as np
+
+    for style, state, progress in itertools.product(
+        _styles(), ("download", "recording, download"), (0.07, 0.42, 0.55, 1.0)
+    ):
+        data, edge = _picture(_icon(style, state, 96, level=0.9, progress=progress), 2.0)
+        shares = np.frombuffer(data, np.uint8).reshape(edge, edge, 4)[:, :, 2::-1] / 255.0
+        shares = np.where(shares <= 0.04045, shares / 12.92, ((shares + 0.055) / 1.055) ** 2.4)
+        light = shares @ (0.2126, 0.7152, 0.0722)
+
+        def around(reach: int) -> np.ndarray:
+            """The darkest light within `reach` pixels of each pixel."""
+            steps = range(-reach, reach + 1)
+            return np.min([np.roll(light, (y, x), (0, 1)) for y in steps for x in steps], axis=0)
+
+        middle = (slice(round(edge * 0.32), round(edge * 0.68)), slice(edge // 5, -edge // 5))
+        outline = (light > 0.8) & (around(1) < 0.8)
+        contrast = ((light + 0.05) / (around(3) + 0.05))[middle][outline[middle]]
+        assert len(contrast) > 100, (style, state, progress, "the number is missing")
+        # All but a few: where a stroke meets a curve, a pixel is half of either.
+        least = float(np.quantile(contrast, 0.02))
+        assert least >= 4.5, (style, state, progress, round(least, 2))
+
+
+def failed_drawing_leaves_no_painter_open() -> None:
+    """An error in a style costs one frame. The traceback still holds the
+    painter then, and one that is open when its picture goes ends the app."""
+    from PySide6.QtGui import QImage
+
+    from .icon_paint import painting
+
+    image = QImage(8, 8, QImage.Format.Format_ARGB32_Premultiplied)
+    with contextlib.suppress(ValueError), painting(image) as painter:
+        raise ValueError
+    left_open = painter.isActive() and painter.end()  # closed here, or this run ends too
+    assert not left_open
 
 
 def changing_the_style_keeps_the_state() -> None:
@@ -253,7 +302,7 @@ def changing_the_style_keeps_the_state() -> None:
             widget, expected = _icon(before, state), _icon(after, state)
             _picture(widget)
             widget.set_icon_style(after)
-            assert _picture(widget) == _picture(expected), (state, before, after)
+            assert _alike(_picture(widget)[0], _picture(expected)[0]), (state, before, after)
 
 
 def hidden_icon_does_not_tick() -> None:
@@ -280,6 +329,8 @@ LIGHT_CHECKS = [
     ("standard icon's microphone is symmetrical", standard_microphone_is_symmetrical),
     ("icon fade applies to the finished picture", fade_applies_to_the_finished_picture),
     ("unknown download size is no number on the icon", unknown_download_size_is_no_number),
+    ("number of a download can be read on the icon", number_can_be_read),
+    ("failed drawing leaves no painter open", failed_drawing_leaves_no_painter_open),
     ("changing the icon style keeps the state", changing_the_style_keeps_the_state),
     ("hidden icon does not tick", hidden_icon_does_not_tick),
 ]
