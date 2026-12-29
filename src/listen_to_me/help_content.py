@@ -152,8 +152,9 @@ and costs nothing.</li>
 <li><b>Model:</b> the list shows what can transcribe, best rated first. The stars
 come from a benchmark that is mostly English, the $ signs from the price per hour.</li>
 <li><b>Live text while you speak:</b> a model with a full stream shows every word as
-you say it. The others show a phrase at a time, at least five seconds apart, which
-doubles their cost. The recording is then sent while you speak, also one you cancel.</li>
+you say it. The others show a phrase at a time, about five seconds or longer, up to a
+clear pause. It costs no more than without, unless you have the whole recording sent
+again at the end. The recording is sent while you speak, also one you cancel.</li>
 <li><b>Not available:</b> <a href="#live-typing">live typing</a> at the cursor.</li>
 <li>The <a href="#vram-fallback">fallback engine</a> keeps you dictating while the
 provider cannot be reached.</li>

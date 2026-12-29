@@ -2868,7 +2868,7 @@ class SettingsWindow(QDialog):
         self._live_preview_hint = self._hint("")
         form.addRow(self._live_preview_hint)
         self.cloud.mirror_live_text(self.chk_o_live)  # one setting, also on the Engine page
-        self.cloud.live_changed.connect(self._update_live_preview_hint)
+        self.cloud.costs_changed.connect(self._update_live_preview_hint)
         self.cloud_fields.model_combo.currentIndexChanged.connect(self._update_live_preview_hint)
         self._update_live_preview_hint()
         anchor_tip = (
@@ -8851,6 +8851,7 @@ class SettingsWindow(QDialog):
             },
             "vram_fallback": self.fallback_card.values(),
             "cloud_model": self.cloud_fields.model(),
+            "cloud_final_pass": self.cloud.final_pass,
             "cloud": self.cloud.values(),
         }
 

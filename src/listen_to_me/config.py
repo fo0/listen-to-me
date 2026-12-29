@@ -146,6 +146,11 @@ DEFAULTS: dict = {
     # The model of a hosted engine (`backend` openai / google / litellm); empty =
     # the provider's recommended one (cloud_providers.default_model).
     "cloud_model": "",
+    # Live text with a model that has no stream: the joined phrases are the final
+    # text. True sends the whole recording again at the end instead, which gives
+    # better text where two phrases meet and doubles the cost. Nothing without
+    # overlay.live_preview, or with a model that has a stream.
+    "cloud_final_pass": False,
     # The connections to the hosted providers (ADR-0015), shared by the main and
     # the fallback engine. A recording is sent to the provider a `backend` key
     # names, and to nobody else. The keys are stored in plain text, like

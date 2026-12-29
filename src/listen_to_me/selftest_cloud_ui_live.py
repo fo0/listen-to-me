@@ -48,12 +48,13 @@ def live_text_is_one_switch() -> None:
             assert not box.isChecked() and window._collect() == window._saved_snapshot
 
         other.click()
-        assert not hint.isHidden() and "doubles" in hint.text(), hint.text()
+        assert not hint.isHidden() and "Each phrase" in hint.text(), hint.text()
+        assert "doubles" not in hint.text(), hint.text()
         combo = fields.model_combo
         combo.setCurrentIndex(combo.findText("gemini-transcribe-live-1"))
         assert "Google Gemini while you speak" in hint.text(), hint.text()
         pick_backend(window, "openai")
-        assert "OpenAI" in hint.text() and "doubles" in hint.text(), hint.text()
+        assert "Each phrase is sent to OpenAI" in hint.text(), hint.text()
         pick_backend(window, "litellm")
         assert hint.isHidden(), "no model yet, so nothing is known"
         window.cloud_fields.test_button.click()
@@ -73,8 +74,8 @@ def live_text_is_one_switch() -> None:
 
 
 def live_text_decides_the_prices() -> None:
-    """The switch re-prices and re-orders both lists without a request, and
-    leaves the selected model alone, also one nobody picked."""
+    """Live text and the final pass re-price both lists without a request, and
+    leave the selected model alone, also one nobody picked."""
     from . import cloud_providers
 
     def change(cfg) -> None:
@@ -97,10 +98,15 @@ def live_text_decides_the_prices() -> None:
         assert recommended(main) == ["gemini-transcribe-1"]
         assert rows(fallback)["gpt-transcribe"].cost == 1
         window.chk_o_live.click()
+        assert recommended(main) == ["gemini-transcribe-1"]
+        assert rows(main)["gemini-transcribe-1"].note == "Partial stream, about $0.19 / h"
+        assert rows(fallback)["gpt-transcribe"].cost == 1
+        main.final_box.click()
         assert recommended(main) == ["gemini-transcribe-live-1"]
         assert rows(main)["gemini-transcribe-1"].note == "Partial stream, about $0.38 / h"
         assert rows(fallback)["gpt-transcribe"].cost == 2
         assert (main.model(), fallback.model()) == ("gemini-transcribe-1", "whisper-1")
+        main.final_box.click()
         window.chk_o_live.click()
         assert window._collect() == window._saved_snapshot
 
@@ -124,6 +130,52 @@ def live_text_decides_the_prices() -> None:
         assert window.cloud_fields.model() == "gemini-transcribe-1", window.cloud_fields.model()
 
 
+def final_pass_is_offered_for_phrases() -> None:
+    """The recording is sent again only if the user says so, and is asked about
+    only where it makes a difference: with live text on and a model without a
+    stream. It waits for Save, and the hint names what it costs."""
+    listed = [("gemini-transcribe-1", None, ""), ("gemini-transcribe-live-1", None, "")]
+    with _window(_providers, listed) as window:
+        fields, form, live = window.cloud_fields, window._engine_form, window.chk_o_live
+        hint = window._live_preview_hint
+        assert window.fallback_card.cloud_fields.final_row is None
+
+        def offered() -> bool:
+            return form.isRowVisible(fields.final_row)
+
+        assert not offered() and window._collect()["cloud_final_pass"] is False
+        live.click()
+        assert offered() and not fields.final_box.isChecked()
+        before = window._collect()
+        fields.final_box.click()
+        assert "doubles the cost" in hint.text(), hint.text()
+        assert window._collect() == {**before, "cloud_final_pass": True}
+        _pick_model(fields.model_combo, "gemini-transcribe-live-1")
+        assert not offered() and "doubles" not in hint.text(), hint.text()
+        _pick_model(fields.model_combo, "gemini-transcribe-1")
+        assert offered() and fields.final_box.isChecked()
+        pick_backend(window, "litellm")
+        assert not offered(), "no model yet"
+        pick_backend(window, "faster-whisper")
+        assert not offered()
+        pick_backend(window, "google")
+        assert offered()
+        live.click()
+        assert not offered()
+        assert window._collect() != window._saved_snapshot, "waits for Save"
+        fields.final_box.click()
+        assert window._collect() == window._saved_snapshot
+
+    def stored(cfg) -> None:
+        _providers(cfg)
+        cfg["cloud_final_pass"] = cfg["overlay"]["live_preview"] = True
+
+    with _window(stored, listed) as window:
+        assert window._collect() == window._saved_snapshot
+        fields = window.cloud_fields
+        assert fields.final_box.isChecked() and window._engine_form.isRowVisible(fields.final_row)
+
+
 def streaming_model_brings_live_text() -> None:
     """A model with a stream, picked by hand, switches live text on: nothing
     else is worth its price. Loaded, it does not, and off stays off. As soon as
@@ -141,7 +193,7 @@ def streaming_model_brings_live_text() -> None:
         _pick_model(combo, "gemini-transcribe-live-1")
         assert not live.isChecked() and window._collect() == window._saved_snapshot
         _pick_model(combo, "gemini-transcribe-1")
-        assert not live.isChecked(), "a phrase at a time costs double: not by itself"
+        assert not live.isChecked(), "nothing is sent early without being asked for"
         _pick_model(combo, "gemini-transcribe-live-1")
         assert live.isChecked() and window.cloud_fields.model() == "gemini-transcribe-live-1"
         live.click()
@@ -152,7 +204,7 @@ def streaming_model_brings_live_text() -> None:
         _pick_model(combo, "gemini-transcribe-live-1")
         assert live.isChecked()
         _pick_model(combo, "gemini-transcribe-1")
-        assert not live.isChecked(), "it would double the cost, and nobody asked for it"
+        assert not live.isChecked(), "nobody asked for this one's recordings to be sent early"
         live.click()
         _pick_model(combo, "gemini-transcribe-live-1")
         _pick_model(combo, "gemini-transcribe-1")
@@ -222,14 +274,19 @@ def arrow_keys_reach_every_model() -> None:
     listed = [(name, None, "") for name in (
         "gemini-transcribe-1", "gemini-transcribe-live-1", "gemini-3.5-transcribe",
     )]
-    with _window(_providers, listed) as window:
+    def change(cfg) -> None:
+        _providers(cfg)
+        cfg["cloud_final_pass"] = True
+
+    with _window(change, listed) as window:
         fields, combo = window.cloud_fields, window.cloud_fields.model_combo
 
         def names() -> list[str]:
             return [combo.itemText(row) for row in range(combo.count())]
 
         def ranked(live: bool) -> list[str]:
-            return [row.id for row in cloud_providers.models("google", listed, live_text=live)]
+            rows = cloud_providers.models("google", listed, live_text=live, final_pass=True)
+            return [row.id for row in rows]
 
         fields.test_button.click()
         order = names()
@@ -254,6 +311,9 @@ def arrow_keys_reach_every_model() -> None:
             combo.hidePopup()
         window.chk_o_live.setChecked(True)
         assert names() == ranked(False)
+        fields.final_box.click()
+        fields.final_box.click()
+        assert names() == ranked(False), "the final pass moves no row either"
         fields.test_button.click()
         assert names() == ranked(True), "the provider has answered"
 
@@ -313,17 +373,16 @@ def sent_live_text_is_said_once() -> None:
     from .config import Config
     from .engine_fallback_config import FallbackConfig
 
-    for backend, model, who, doubled in (
-        ("openai", "gpt-transcribe", "OpenAI gets each phrase", True),
-        ("openai", "gpt-live-transcribe", "OpenAI gets the recording", False),
-        ("google", "gemini-transcribe-live-1", "Google Gemini gets the recording", False),
+    for backend, model, who in (
+        ("openai", "gpt-transcribe", "OpenAI"),
+        ("google", "gemini-transcribe-live-1", "Google Gemini"),
     ):
         with _take(backend, model) as app:
             app.cfg["notifications"] = False
             assert not app.take(), "nobody would see it"
             app.cfg["notifications"] = True
             (note,) = app.take()
-            assert who in note and ("doubles the cost" in note) == doubled, note
+            assert f"{who} gets your words while you speak" in note, note
             assert notification_target(note) == ("page", "Engine"), note
             assert not app.take(), "once"
             app.cfg = Config(path=app.cfg.path)
@@ -381,6 +440,7 @@ def saved_engine_page_has_said_it() -> None:
 LIGHT_CHECKS = [
     ("live text is one switch", live_text_is_one_switch),
     ("live text decides the prices", live_text_decides_the_prices),
+    ("final pass is offered for phrases", final_pass_is_offered_for_phrases),
     ("streaming model brings live text", streaming_model_brings_live_text),
     ("fallback model leaves live text alone", fallback_model_leaves_live_text_alone),
     ("arrow keys reach every model", arrow_keys_reach_every_model),

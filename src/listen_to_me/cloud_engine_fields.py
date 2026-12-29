@@ -34,10 +34,14 @@ _SENT_TIP = (
 _LIVE_TIP = (
     "The text appears in the bubble while you speak. For that the recording is sent "
     "while you speak, also one you cancel.\n"
-    "Full stream: word by word, at the price in the list.\n"
-    "Partial stream: a phrase at a time, at least five seconds apart. The whole recording "
-    "is sent again at the end, which doubles the cost.\n"
+    "Full stream: word by word.\n"
+    "Partial stream: a phrase at a time, about five seconds or longer and up to a clear "
+    "pause.\n"
     "The same switch as on the Overlay page."
+)
+_FINAL_TIP = (
+    "The final text is made of the phrases you have seen. Sent again as a whole, the "
+    "recording gives better text where two phrases meet, but costs twice as much."
 )
 _KEY_TIPS = {
     "openai": "An API key from platform.openai.com. A ChatGPT subscription has none.",
@@ -83,27 +87,25 @@ class _Destination(QWidget):
         self.setFixedHeight(max(InfoButton.SIZE, height))
 
 
-def _live_row(connections: CloudConnections) -> QWidget:
-    """The switch for live text, here as well because it changes what the model
-    above costs."""
+def _switch_row(text: str, tip: str, about: str) -> tuple[QWidget, QCheckBox]:
+    """A check box with its info button."""
     container = QWidget()
     row = QHBoxLayout(container)
     row.setContentsMargins(0, 0, 0, 0)
     row.setSpacing(6)
-    box = QCheckBox("Live text while you speak")
-    box.setToolTip(_LIVE_TIP)
-    connections.mirror_live_text(box)
+    box = QCheckBox(text)
+    box.setToolTip(tip)
     row.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
-    row.addWidget(InfoButton(_LIVE_TIP, accessible_name="About live text while you speak"))
+    row.addWidget(InfoButton(tip, accessible_name=about))
     row.addStretch(1)
-    return container
+    return container, box
 
 
 class CloudEngineFields:
     """The rows, added to `form` where it stands now by `add_rows` and
     `add_destination`; `show` picks the provider, "" hides them all. `prefix`
     goes in front of each label ("Fallback"); the fallback engine's rows have no
-    switch for live text, which is one for both."""
+    switches for live text, which are one for both."""
 
     def __init__(self, form: QFormLayout, connections: CloudConnections, cfg, prefix: str = ""):
         self._form = form
@@ -147,7 +149,19 @@ class CloudEngineFields:
         self.model_combo = CloudModelCombo()
         elastic_combo(self.model_combo)
         let_shrink(self.model_combo)
-        self.live_row = None if prefix else _live_row(connections)
+        self.live_row = self.final_row = None
+        if not prefix:
+            self.live_row, live_box = _switch_row(
+                "Live text while you speak", _LIVE_TIP, "About live text while you speak"
+            )
+            connections.mirror_live_text(live_box)
+            self.final_row, self.final_box = _switch_row(
+                "Send the whole recording again at the end",
+                _FINAL_TIP,
+                "About sending the recording again",
+            )
+            self.final_box.setChecked(connections.final_pass)
+            self.final_box.toggled.connect(connections.set_final_pass)
         self.destination = _Destination(
             "About recordings the fallback engine sends" if prefix else "About sent recordings"
         )
@@ -161,7 +175,7 @@ class CloudEngineFields:
         self.model_combo.activated.connect(lambda _index: self._follow_model(picked=True))
         self.model_combo.opened.connect(self._on_list_opened)
         connections.changed.connect(self._on_connection_changed)
-        connections.live_changed.connect(self._on_live_changed)
+        connections.costs_changed.connect(self._on_costs_changed)
 
     def _label(self, text: str) -> str:
         return f"{self._prefix} {text}:" if self._prefix else f"{text[0].upper()}{text[1:]}:"
@@ -179,6 +193,7 @@ class CloudEngineFields:
         )
         if self.live_row is not None:
             form.addRow("", self.live_row)
+            form.addRow("", self.final_row)
 
     def add_destination(self) -> None:
         self._form.addRow("", self.destination)
@@ -220,7 +235,12 @@ class CloudEngineFields:
         who = cloud_providers.provider_name(self._provider)
         if cloud_providers.streams(self._provider, model):
             return f"The recording is sent to {who} while you speak."
-        return f"Each phrase is sent to {who} while you speak, which doubles the cost."
+        if self._connections.final_pass:
+            return (
+                f"Each phrase is sent to {who} while you speak, and the whole recording "
+                "again at the end, which doubles the cost."
+            )
+        return f"Each phrase is sent to {who} while you speak."
 
     def problem(self) -> tuple[QWidget, str] | None:
         """What Save has to refuse: the field to fill in, and why."""
@@ -266,18 +286,27 @@ class CloudEngineFields:
 
     def _follow_model(self, picked: bool = False) -> None:
         """Live text follows the main engine's model only: a fallback engine may
-        never run, and the switch would double what the main one costs."""
+        never run, and the switch is for the recordings of the main one as well."""
         if self.live_row is not None:
             streams = cloud_providers.streams(self._provider, self.model_combo.model_id())
             self._connections.follow_model(streams, picked)
+            self._show_final_row()
 
-    def _on_live_changed(self, _on: bool) -> None:
+    def _show_final_row(self) -> None:
+        """The final pass is a question only for live text without a stream."""
+        model = self.model() if self._provider else ""
+        phrases = bool(model) and not cloud_providers.streams(self._provider, model)
+        self._form.setRowVisible(self.final_row, phrases and self._connections.live_text)
+
+    def _on_costs_changed(self) -> None:
         """New prices, but every model where it is: sorted anew under an arrow
         key that has just picked one, the next would lead back to it."""
         if self._provider:
             selected = self.model_combo.model_id()
             self.model_combo.renew_models(self._connections.models(self._provider, selected))
             self._show_destination()
+            if self.final_row is not None:
+                self._show_final_row()
 
     def _on_list_opened(self) -> None:
         if self._provider:

@@ -331,7 +331,8 @@ def model_rows_show_what_they_cost() -> None:
     combo = CloudModelCombo()
     try:
         listed = [("gemini-transcribe-1", "audio_transcription", ""), ("own", None, "")]
-        combo.set_models(cloud_providers.models("litellm", listed, live_text=True), "")
+        rows = cloud_providers.models("litellm", listed, live_text=True, final_pass=True)
+        combo.set_models(rows, "")
         spoken = [combo.itemData(row, Qt.ItemDataRole.AccessibleTextRole) for row in (0, 1)]
         assert "3 of 3 stars, cost 2 of 3, Partial stream" in spoken[0], spoken
         assert "cost" not in spoken[1], spoken
