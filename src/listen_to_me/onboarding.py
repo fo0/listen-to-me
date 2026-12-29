@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -63,6 +62,7 @@ from .onboarding_engine import (
     page_height,
 )
 from .qtutil import busy_cursor, elastic_combo, elastic_label, flash_button, guard_wheel
+from .screen_fit import fit_height
 from .widgets import HotkeyCaptureDialog, InfoButton
 
 log = logging.getLogger(__name__)
@@ -190,7 +190,7 @@ class OnboardingWizard(QWizard):
         if not self._screen_clamped:
             self._screen_clamped = True
             self._fit_to_pages(self._take_over_frame())
-            self._clamp_to_screen()
+            fit_height(self)
         super().showEvent(event)
 
     def _take_over_frame(self) -> int:
@@ -230,21 +230,6 @@ class OnboardingWizard(QWizard):
         pages = [page_height(self.page(page_id), _WIDTH) + air for page_id in self.pageIds()]
         manual = self.engine_page.manual_height(_WIDTH) + PAGE_MARGIN // 2
         self.resize(_WIDTH, buttons + max(*pages, manual))
-
-    def _clamp_to_screen(self) -> None:
-        """Keep the wizard inside the available height of the screen it opens on."""
-        screen = self.screen() or QGuiApplication.primaryScreen()
-        if screen is None:
-            return
-        # Less the title bar, as high as QDialog takes it to be.
-        max_h = screen.availableGeometry().height() - 40
-        if max_h <= 0:
-            return
-        if self.minimumHeight() > max_h:
-            self.setMinimumSize(self.minimumWidth(), max_h)
-        if self.height() > max_h:
-            log.info("onboarding wizard height clamped to the available %dpx", max_h)
-            self.resize(self.width(), max_h)
 
     # -------------------------------------------------------------- pages
 

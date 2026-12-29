@@ -738,6 +738,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **Close, Apply and Save stay above the taskbar on a low screen.** The settings
+  window forgot its title bar when it made itself fit, so the bottom row was cut
+  off, for example with 1920×1080 at 150 %. (#574)
 - **The microphone in the floating icon is drawn straight.** Its holder ran
   slanted to the foot. (#573)
 - **A push-to-talk hotkey of modifiers alone no longer records your

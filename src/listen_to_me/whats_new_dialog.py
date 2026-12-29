@@ -237,7 +237,7 @@ class WhatsNewDialog(QDialog):
             # included, and moved up when growing pushed its bottom edge past
             # the screen's: a 1600×900 laptop at 150 % has about 570 usable
             # pixels, and whatever lies below them — Close — sits under the
-            # taskbar (as SettingsWindow._clamp_to_screen).
+            # taskbar (compare screen_fit.fit_height).
             avail = self._available()
             if avail.height() > 0:
                 frame = max(0, self.frameGeometry().height() - self.height())
