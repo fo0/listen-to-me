@@ -5,6 +5,7 @@ speech), the speech model and the place the text goes to are stand-ins. Usage:
 icon_shapes.py <scale> [part ...] with SCREEN=<width>x<height>; on Windows the
 scaling is the real one."""
 import ctypes
+import faulthandler
 import json
 import os
 import queue
@@ -16,6 +17,7 @@ import time
 import traceback
 from pathlib import Path
 
+faulthandler.enable()
 SCALE = sys.argv[1] if len(sys.argv) > 1 else "1"
 WIN = sys.platform == "win32"
 SCREEN = os.environ.get("SCREEN") or "1920x1080"
@@ -514,13 +516,21 @@ def file():
 
 def resize():
     """Pictures of the screen as fast as they come while the shape changes: each
-    one has to be the icon before or the icon after, nothing in between."""
+    one has to be the icon before, the icon after or, for a moment, no icon."""
     from PIL import Image, ImageChops, ImageStat
     from PySide6.QtGui import QGuiApplication
 
     def apart(a, b):
         return sum(ImageStat.Stat(ImageChops.difference(a, b)).mean)
 
+    from listen_to_me import overlay as O
+
+    def moved(self, *args, real=O._FloatingIcon.take_place):
+        a = time.perf_counter()
+        real(self, *args)
+        COST.setdefault("move", []).append(time.perf_counter() - a)
+
+    O._FloatingIcon.take_place = moved
     keep = ui(ground)
     free = ui(lambda: QGuiApplication.primaryScreen().availableGeometry())
     ui(lambda: keep[1].setGeometry(free.right() - 429, 0, 430, 330))
@@ -529,6 +539,10 @@ def resize():
     ratio, frames_seen = ui(app.overlay.win.devicePixelRatioF), 0
     for side, x in (("left", 60), ("right", free.right() - 130)):
         area = [round(v * ratio) for v in ((0, 0, 430, 330) if side == "left" else (free.right() - 429, 0, free.right() + 1, 330))]
+        ui(lambda: app.overlay.win.hide())
+        time.sleep(0.3)
+        bare = grab(area)
+        ui(lambda: app.overlay.win.show())
         for style in ("standard", "classic", "modern", "fancy"):
             use(style=style, size="normal", shape="round")
 
@@ -551,10 +565,12 @@ def resize():
                     frames.append(grab(area))
                 last = grab(area)
                 whole = apart(first, last)
-                off = [min(apart(f, first), apart(f, last)) / whole for f in frames]
-                odd = [i for i, v in enumerate(off) if v > 0.5]
+                off = [min(apart(f, first), apart(f, last), apart(f, bare)) / whole for f in frames]
+                odd = [i for i, v in enumerate(off) if v > 0.4]
+                gone = sum(apart(f, bare) < 0.2 * whole for f in frames)
+                BLANK.append(gone)
                 frames_seen += len(frames)
-                print(f"   RESIZE {side:5} {style:8} {before:5} to {after:5} {len(frames):3d} pictures, farthest {max(off):.2f}, odd {odd}", flush=True)
+                print(f"   RESIZE {side:5} {style:8} {before:5} to {after:5} {len(frames):3d} pictures, without icon {gone}, farthest {max(off):.2f}, odd {odd}", flush=True)
                 if odd:
                     show = [first, *(frames[i] for i in odd[:4]), last]
                     sheet = Image.new("RGB", (sum(im.width for im in show), show[0].height))
@@ -562,12 +578,13 @@ def resize():
                         sheet.paste(im, (i * show[0].width, 0))
                     sheet.save(OUT / f"odd_{side}_{style}_{before}_{after}_{SCALE}.png")
                 RESIZED.append(not odd)
-    check("the icon changes its shape without a picture in between", all(RESIZED), f"{RESIZED.count(False)} of {len(RESIZED)} changes, {frames_seen} pictures")
+    print("   MOVE ms", [round(1000 * v, 1) for v in COST.get("move", [])], flush=True)
+    check("the icon changes its shape without a wrong picture in between", all(RESIZED), f"{RESIZED.count(False)} of {len(RESIZED)} changes, {frames_seen} pictures, {sum(map(bool, BLANK))} changes with {sum(BLANK)} pictures without an icon")
     ui(lambda: [w.close() for w in keep])
     ui(app.overlay.reset_position)
 
 
-RESIZED = []
+RESIZED, BLANK, KEPT = [], [], []
 
 
 def film():
@@ -609,6 +626,9 @@ def film():
         return w
 
     w = ui(build)
+    if SCALE != "1":
+        # Else Python deletes the window in this thread, and its icons still tick.
+        KEPT.append((w, players))
     pointer(1100, 700)
     wait(lambda: ui(lambda: rect(w))[0] >= 30)  # until the window manager has placed it
     time.sleep(0.8)

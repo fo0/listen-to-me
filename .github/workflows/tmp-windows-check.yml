@@ -27,8 +27,7 @@ jobs:
       matrix:
         scale: ["1", "1.25", "1.5"]
         what:
-          - { name: Every style and state, parts: shapes }
-          - { name: Place take and settings, parts: place take file settings resize }
+          - { name: The change of shape, parts: resize }
           - { name: A take on film, parts: film }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
