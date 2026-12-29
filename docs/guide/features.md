@@ -183,16 +183,16 @@ Everything Listen To Me does, in detail. The short version is in the
   cache was deleted or the model folder changed. While something is
   downloading — the Whisper model on first use, or an app update — the icon
   shows **how far it is, as a percentage** — in the middle of the round icon, on
-  the wide shapes beside "Downloading model" or "Downloading update" — so a
-  multi-minute first download is visible at a glance instead of behind a
-  notification that has long since disappeared. When the total size cannot be
-  determined it shows a rotating sweep instead of a made-up number. A recording
-  that runs meanwhile can still be seen: the icon moves with your voice, and in
-  every style but the round Standard it is red around the number. The tray
-  tooltip says it too, with the name and the size, for when the floating icon is
-  switched off — and with the transcript anchored
-  to the mouse pointer the previews keep working with the icon off as well, so
-  switching it off costs you neither the download progress nor the text.
+  the wide shapes with "Downloading model" or "Downloading update" where there is
+  room for it — so a multi-minute first download is visible at a glance instead
+  of behind a notification that has long since disappeared. When the total size
+  cannot be determined it shows a rotating sweep instead of a made-up number. A
+  recording that runs meanwhile can still be seen: the icon moves with your
+  voice, and in every style but the round Standard it is red around the number.
+  The tray tooltip says it too, with the name and the size, for when the floating
+  icon is switched off — and with the transcript anchored to the mouse pointer
+  the previews keep working with the icon off as well, so switching it off costs
+  you neither the download progress nor the text.
 - **System tray app** — runs quietly in the background; icon shows
   idle / recording / transcribing state and names your configured hotkey
   ("Idle — press Ctrl+Alt+Space to record"), so a forgotten combination is a

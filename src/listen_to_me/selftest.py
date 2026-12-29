@@ -16087,12 +16087,20 @@ def _cut_off_download_leaves_nothing_behind():
         def openvino():
             cfg = dict(model="tiny", openvino_precision="int8", openvino_device="CPU", model_dir="")
             transcriber_openvino.OpenVinoTranscriber(cfg).ensure_loaded(progress=report)
+            seen["OpenVINO label"] = watchers[-1]._label
 
         def parakeet():
             transcriber_parakeet._download_watcher(MODELS[DEFAULT_MODEL], "int8", tmp, report)
 
         def report(*_args):
             pass
+
+        watchers: list = []
+
+        class Watcher(progress.DownloadWatcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                watchers.append(self)
 
         hub = types.ModuleType("huggingface_hub")
         hub.snapshot_download = snapshot_download
@@ -16102,6 +16110,7 @@ def _cut_off_download_leaves_nothing_behind():
         fakes = {"huggingface_hub": hub, "openvino_genai": genai}
         saved = {name: sys.modules.get(name) for name in fakes}
         patched = [
+            (progress, "DownloadWatcher", Watcher),
             (progress, "hub_cache_dir", lambda _repo, _cache_dir=None: folder),
             (progress, "hub_repo_size", lambda *_args, **_kwargs: 8 * mb),
             (transcriber_parakeet, "model_path", lambda *_args: str(folder)),
@@ -16134,6 +16143,8 @@ def _cut_off_download_leaves_nothing_behind():
     assert old not in seen["OpenVINO"], seen
     assert seen["total"] == 5 * mb, seen
     assert seen["label"] == "Downloading model org/name", seen
+    said = "Downloading model OpenVINO/whisper-tiny-int8-ov"
+    assert seen["OpenVINO label"] == said, seen
     progress.drop_cut_off_downloads(None)  # a model whose folder is unknown
     progress.drop_cut_off_downloads(folder)  # one that was never downloaded
 
