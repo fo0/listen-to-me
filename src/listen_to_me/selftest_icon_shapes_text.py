@@ -1,0 +1,181 @@
+"""The self-test's checks for the texts the app has for the floating icon (#576),
+wired up in `selftest.py`: which of them reach the icon, which the bubble, and
+for how long. Where the icon goes is up to `selftest_icon_shapes.py`, whose
+tools these checks use too."""
+
+from __future__ import annotations
+
+import itertools
+import types
+
+from .selftest_icon_shapes import _SHAPES, _become, _drop, _overlay
+
+
+def texts_reach_the_icon_or_the_bubble() -> None:
+    """The icon is told every text in every shape. A bubble appears beside the
+    round one and at the mouse pointer, and only there "Listening…" and the like
+    can be read: the icon has words of its own for them."""
+    from .app import App
+
+    for shape, anchor in itertools.product(_SHAPES, ("icon", "cursor")):
+        with _overlay(shape=shape, preview_anchor=anchor, live_preview=True,
+                      preview_seconds=9) as (overlay, _stub, _saved):
+            caption, case = overlay.win.mic.caption, (shape, anchor)
+            bubbles = shape == "round" or anchor == "cursor"
+
+            def bubble() -> str | None:
+                shown = overlay.bubble.isVisible()
+                return overlay.bubble._label.text() if shown else None
+
+            overlay.set_visible(True)
+            overlay.set_state("recording")
+            assert bubble() == ("● Listening…" if bubbles else None), (case, bubble())
+            assert caption.live == "" and caption.clock is None, case
+            overlay.set_elapsed(72)
+            assert caption.clock == "1:12", (case, caption.clock)
+            overlay.show_live("Please check the offer")
+            assert caption.live == "Please check the offer", (case, caption.live)
+            assert bubble() == ("Please check the offer" if bubbles else None), (case, bubble())
+            app = types.SimpleNamespace(overlay=overlay, state="recording")
+            App._handle(app, "preview_stopped", ("Please check the offer", "(still recording)"))
+            said = "Please check the offer\n(still recording)" if bubbles else None
+            assert bubble() == said, (case, bubble())
+            anim = overlay.win.mic.anim
+            shown = caption.wanted(anim, True).text
+            assert shown == "Please check the offer (live text stopped)", (case, shown)
+
+            overlay.set_state("processing")
+            shown = caption.wanted(anim, True).text
+            assert shown == "Please check the offer", (case, shown)
+            assert caption.clock is None, (case, "the clock of the take goes on")
+            assert caption.live == "Please check the offer", (case, "words lost")
+            assert bubble() == ("Transcribing…" if bubbles else None), (case, bubble())
+            overlay.set_elapsed(4)
+            assert caption.clock == "0:04", (case, caption.clock)
+            assert bubble() == ("Transcribing for 0:04…" if bubbles else None), (case, bubble())
+            assert caption.live == "Please check the offer", (case, "a placeholder on the icon")
+
+            overlay.flash("Please check the offer.")
+            assert overlay.win.mic.shows_transcript is (shape != "round"), case
+            assert shape == "round" or caption.seconds == 9, (case, caption.seconds)
+            assert bubble() == ("Please check the offer." if bubbles else None), (case, bubble())
+            assert overlay._flash_timer.isActive() is bubbles, case
+            overlay.set_state("idle")
+            assert caption.clock is None and caption.live == "", (case, "left from the last take")
+            assert overlay.win.mic.shows_transcript is (shape != "round"), case
+
+            overlay.set_visible(False)
+            overlay.flash("Nobody can see this.")
+            assert not overlay.win.mic.shows_transcript, (case, "a hidden icon")
+            assert (bubble() is None) is (anchor == "icon"), (case, bubble())
+
+
+def transcript_stays_on_the_icon_for_its_time() -> None:
+    """A hand-edited number of seconds counts for the icon as for the bubble. No
+    repair of the window cuts it short. It ends early where the next one is made,
+    also without a take, and with the icon or its room for text."""
+    with _overlay(shape="card", preview_anchor="cursor") as (overlay, stub, _saved):
+        ocfg, mic = stub.cfg["overlay"], overlay.win.mic
+        overlay.set_visible(True)
+        for stored, seconds in ((6, 6), (-1, 2), (10**12, 600), ("soon", 6), (None, 6)):
+            ocfg["preview_seconds"] = stored
+            overlay.flash("Please check the offer.")
+            assert mic.caption.seconds == seconds, stored
+            assert overlay._flash_timer.interval() == seconds * 1000, stored
+
+        def other_level() -> None:
+            ocfg["always_on_top"] = not ocfg["always_on_top"]
+            overlay.apply_always_on_top()
+
+        for name, change, stays in (
+            ("a repair of the window", lambda: overlay._reassert(hard=True), True),
+            ("other monitors", overlay._on_screens_settled, True),
+            ("no longer on top", other_level, True),
+            ("another shape", lambda: _become(overlay, stub, "line"), True),
+            ("the next job, without a take", lambda: overlay.set_state("processing"), False),
+            ("the round shape", lambda: _become(overlay, stub, "round"), False),
+            ("switched off", lambda: overlay.set_visible(False), False),
+        ):
+            _become(overlay, stub, "card")
+            overlay.set_state("idle")
+            overlay.set_visible(True)
+            overlay.flash("Please check the offer.")
+            assert mic.shows_transcript, name
+            change()
+            assert mic.shows_transcript is stays, name
+            kind = mic.caption.wanted(mic.anim, True).kind
+            assert (kind == "done") is stays, (name, kind)
+
+
+def bubble_goes_when_the_icon_becomes_a_bar() -> None:
+    """The bubble comes along when the app moves the icon. Saved in the middle of
+    a take, a bar has the words at once and the bubble is gone; round again, the
+    next words bring it back."""
+    with _overlay(live_preview=True) as (overlay, stub, _saved):
+        overlay.set_visible(True)
+        overlay.set_state("recording")
+        overlay.show_live("Please check")
+        assert overlay.bubble.isVisible()
+        beside = overlay.bubble.pos() - overlay.win.pos()
+        _drop(overlay, 300, 300)
+        overlay.reset_position()
+        assert overlay.bubble.pos() - overlay.win.pos() == beside, "the bubble stayed behind"
+        _become(overlay, stub, "line")
+        assert not overlay.bubble.isVisible(), "a bubble beside a bar"
+        assert overlay.win.mic.caption.live == "Please check"
+        _become(overlay, stub, "round")
+        overlay.show_live("Please check the")
+        assert overlay.bubble.isVisible()
+        _become(overlay, stub, "card")
+        stub.cfg["overlay"]["preview_anchor"] = "cursor"
+        overlay.show_live("Please check the offer")
+        assert overlay.bubble.isVisible()
+        stub.cfg["overlay"]["preview_anchor"] = "icon"
+        overlay.apply_size()
+        assert not overlay.bubble.isVisible(), "the other anchor was ignored"
+
+
+def icon_at_rest_names_the_saved_hotkey() -> None:
+    """The icon and its tooltip name the same hotkey, also right after another
+    one was saved, and both say that it is paused."""
+    from .app import App
+    from .selftest import _fake_pynput
+
+    def nothing(*_args, **_kwargs):
+        pass
+
+    with _fake_pynput(), _overlay(shape="line") as (overlay, stub, _saved):
+        # The parts of App that a save goes through, on the stub.
+        for name in ("engine_fallback", "failed_takes", "tray"):
+            setattr(stub, name, types.SimpleNamespace(
+                sync=nothing, set_retention_days=nothing, purge_expired=nothing,
+                set_state=nothing,
+            ))
+        stub.overlay, stub._sync_autostart, stub.notify = overlay, nothing, nothing
+        caption = overlay.win.mic.caption
+        assert caption.hotkey == "Ctrl+Alt+Space" and not caption.paused, caption.hotkey
+        for stored, name in (("<ctrl>+<alt>+<f9>", "Ctrl+Alt+F9"), ("", ""),
+                             ("<ctrl>+<alt>+<space>", "Ctrl+Alt+Space")):
+            stub.cfg["hotkey"] = stored
+            App.apply_settings(stub)
+            assert caption.hotkey == name, (stored, caption.hotkey)
+            tip = overlay.win.toolTip()
+            assert tip.startswith(f"Idle — click or press {name or 'the hotkey'} to"), tip
+        del stub.cfg.data["hotkey"]
+        overlay.refresh_status()
+        assert caption.hotkey == "" and "press the hotkey" in overlay.win.toolTip()
+        stub.cfg["hotkey"] = "<f8>"
+        stub.hotkey_paused = True
+        overlay.refresh_status()
+        assert caption.paused and "paused" in overlay.win.toolTip()
+        stub.hotkey_paused = False
+        overlay.refresh_status()
+        assert not caption.paused
+
+
+LIGHT_CHECKS = [
+    ("texts reach the icon or the bubble", texts_reach_the_icon_or_the_bubble),
+    ("transcript stays on the icon for its time", transcript_stays_on_the_icon_for_its_time),
+    ("bubble goes when the icon becomes a bar", bubble_goes_when_the_icon_becomes_a_bar),
+    ("icon at rest names the saved hotkey", icon_at_rest_names_the_saved_hotkey),
+]

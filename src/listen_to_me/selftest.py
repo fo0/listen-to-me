@@ -30,10 +30,12 @@ from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHE
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
 from .selftest_icon_shapes import LIGHT_CHECKS as _ICON_SHAPE_CHECKS
+from .selftest_icon_shapes_text import LIGHT_CHECKS as _ICON_SHAPE_TEXT_CHECKS
 from .selftest_icon_style_row import LIGHT_CHECKS as _ICON_STYLE_ROW_CHECKS
 from .selftest_icon_styles import LIGHT_CHECKS as _ICON_STYLE_CHECKS
 from .selftest_icon_wide import LIGHT_CHECKS as _ICON_WIDE_CHECKS
 from .selftest_icon_words import LIGHT_CHECKS as _ICON_WORDS_CHECKS
+from .selftest_icon_words_read import LIGHT_CHECKS as _ICON_WORDS_READ_CHECKS
 from .selftest_plain_box import message_boxes_show_typed_text
 
 
@@ -33593,7 +33595,9 @@ _LIGHT_CHECKS = [
     ("voice mic widget", _voice_mic_widget),
     *_ICON_STYLE_CHECKS,
     *_ICON_SHAPE_CHECKS,
+    *_ICON_SHAPE_TEXT_CHECKS,
     *_ICON_WORDS_CHECKS,
+    *_ICON_WORDS_READ_CHECKS,
     *_ICON_WIDE_CHECKS,
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
