@@ -133,9 +133,9 @@ flowchart TD
     App -->|"live_preview on + hosted engine: worker per take"| CloudLive
     Recorder -->|"audio of the running take"| CloudLive
     CloudLive -->|"full stream: audio while recording"| CloudStream
-    CloudLive -->|"partial stream: a phrase per pause, preview only"| CloudSTT
+    CloudLive -->|"partial stream: a phrase per pause, joined they are the text"| CloudSTT
     CloudLive -->|"post live text for the bubble"| Events
-    TranscriberCloud -->|"transcribe: claim the full stream of this take"| CloudLive
+    TranscriberCloud -->|"transcribe: claim the live text of this take"| CloudLive
     TranscriberCloud -->|"full-stream model, no stream to claim: the whole take"| CloudStream
     CloudStream -->|"audio over one WebSocket per take"| CloudSTT
     TranscriberCloud -->|"verify="| Net
