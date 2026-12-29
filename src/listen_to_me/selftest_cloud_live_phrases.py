@@ -90,7 +90,7 @@ def _cuts(audio) -> list[tuple[float, float]]:
     for now in range(1, len(levels) + 1):
         cut = next_cut(levels[begin:now])
         if cut is not None:
-            begin += cut
+            begin += cut[0]
             found.append((begin / 10, now / 10))
     return found
 
@@ -181,6 +181,17 @@ def cloud_phrases_are_the_final_text() -> None:
         app.record(silence(2))
         assert app.end() == "1." and len(engine.pieces) == 1
 
+    # Nor behind a pause is the noise of the room, but a soft word in it is.
+    draw = random.Random(5)
+    room = array("f", (draw.uniform(-0.01, 0.01) for _ in range(SAMPLE_RATE)))
+    soft = array("f", (sample * 0.05 for sample in _speech(0.2, 2)))
+    for behind, text in ((room + room, "1."), (room + soft + room[:3200], "1. 2.")):
+        with _take() as (app, engine):
+            app.record(_speech(4.5), room)
+            until(lambda app=app: app.shown, "the first phrase")
+            app.record(behind)
+            assert app.end() == text, (text, len(engine.pieces))
+
     # Over before the first cut: one request with all of it, as without live text.
     with _take() as (app, engine):
         app.record(_speech(3), silence(1.2))
@@ -203,7 +214,7 @@ def cloud_phrases_are_the_final_text() -> None:
 def cloud_phrase_that_fails_loses_nothing() -> None:
     """No more phrases after a failure, and the end of the take sends what
     follows the last one that was understood. The bubble says so."""
-    from .cloud_errors import BUSY, KEY, UNREACHABLE, CloudError, TimedOut
+    from .cloud_errors import BUSY, KEY, REJECTED, UNREACHABLE, CloudError, TimedOut
 
     busy = CloudError("OpenAI is at its limit for this key", BUSY, 429, "Pay 5 dollars")
     with _take("One.", busy, "Rest.") as (app, engine):
@@ -227,6 +238,17 @@ def cloud_phrase_that_fails_loses_nothing() -> None:
         assert failure(app.end) is down and len(engine.pieces) == 3
         assert app.transcriber.transcribe(app.audio) == "4."
         assert len(engine.pieces[3]) == len(app.audio)
+
+    # Refused: what follows is another recording, and may be taken.
+    odd = CloudError("OpenAI refused the request", REJECTED, 400)
+    with _take("One.", odd, "Rest.") as (app, engine):
+        app.cfg["language"] = "auto"
+        app.record(_speech(4.5), silence(0.9))
+        until(lambda: app.shown, "the first phrase")
+        app.record(_speech(5, 2), silence(0.9))
+        until(lambda: len(app.shown) == 2, "the note")
+        app.record(_speech(1, 3))
+        assert app.end() == "One. Rest." and len(engine.pieces) == 3
 
     # A refused key is not asked about twice, unless it was corrected.
     refused = CloudError("OpenAI did not accept the API key", KEY, 401)

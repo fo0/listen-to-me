@@ -173,14 +173,24 @@ class LivePhrases(LiveTake):
         self.kept = not transcriber.cfg["cloud_final_pass"]
         self._parts: list[tuple[str, dict]] = []
         self._reached = 0  # the frame up to which these are the text
+        self._in_pause = False  # whether that is one
 
     def _heard(self) -> Heard | None:
-        return (list(self._parts), self._reached) if self._reached else None
+        if not self._reached:
+            return None
+        rest = () if self._recording is None else self._recording[self._reached :]
+        # Who takes a moment to end the take leaves the noise of the room behind
+        # the last word: a request to wait for, and words made up for it. Only a
+        # rest that begins in a pause shows how loud that noise is.
+        if self._in_pause and len(rest):
+            if speech_pauses.is_room_alone(speech_pauses.measure(rest)):
+                return list(self._parts), len(self._recording)
+        return list(self._parts), self._reached
 
     def _is_answer(self, exc: CloudError) -> bool:
-        if isinstance(exc, TimedOut):
-            return self._claimed.is_set()
-        return exc.kind in (KEY, REJECTED)
+        # What is refused about one phrase need not be about the next: that one
+        # is longer, and a refusal costs nothing.
+        return exc.kind == KEY or (isinstance(exc, TimedOut) and self._claimed.is_set())
 
     def _work(self) -> None:
         _backend, conn, model = self.used
@@ -193,9 +203,10 @@ class LivePhrases(LiveTake):
             audio = snapshot(start_frame=self._sent + len(levels) * size)
             if self._running():
                 levels += speech_pauses.measure(audio[: len(audio) // size * size])
-            cut = speech_pauses.next_cut(levels)
-            if cut is None:
+            found = speech_pauses.next_cut(levels)
+            if found is None:
                 continue
+            cut, in_pause = found
             audio = snapshot(start_frame=self._sent)[: cut * size]
             if not self._running():
                 return  # perhaps it is not this take any more
@@ -205,5 +216,5 @@ class LivePhrases(LiveTake):
                 begin, end = bounds
                 piece = audio[begin * size : end * size]
                 self._parts.append(self._transcriber.phrase(piece, conn, model, wanted))
-            self._reached = self._sent
+            self._reached, self._in_pause = self._sent, in_pause
             self._show(joined(text for text, _hints in self._parts))

@@ -15,7 +15,7 @@ The app can use such a stream with two models, `gpt-live-transcribe` (OpenAI, or
 
 We will send audio to the selected provider while a recording still runs, but only while the user has switched on `overlay.live_preview` (default off). The model decides how: one with a stream gets the audio over one WebSocket per take, whose transcript is the result (**full stream**); any other gets a phrase at a time, and the phrases joined are the result (**partial stream**). Switched off while a recording runs, or with another engine, server, key or model selected, no further audio of it is sent before its end.
 
-The phrases follow each other without a gap; only what is silent by the measure of the microphone test is left out. A phrase ends in a clear pause (0.8 s) once five seconds are recorded, in a short one (0.5 s) from 15 seconds on, and after 25 seconds at the quietest spot of the last ten. At the end of the take only the rest is sent, also after a phrase has failed. A take that is over before the first cut is sent as without live text.
+The phrases follow each other without a gap; only what is silent by the measure of the microphone test is left out. A phrase ends in a clear pause (0.8 s) once five seconds are recorded, in a short one (0.5 s) from 15 seconds on, and after 25 seconds at the quietest spot of the last ten. At the end of the take only the rest is sent, also after a phrase has failed, and not at all when it is nothing but the noise of the room behind a pause. A take that is over before the first cut is sent as without live text.
 
 With `cloud_final_pass` (default off) the phrases are for the preview only and the whole recording is sent again at the end.
 

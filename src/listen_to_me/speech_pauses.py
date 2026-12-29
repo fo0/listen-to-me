@@ -15,6 +15,7 @@ from .silence_trim import speech_bounds
 
 BLOCK = SAMPLE_RATE // 10
 _RUN = 3  # loud for so long, somebody speaks: a key click or a knock is shorter
+_SHORT = 2  # and this is the shortest word there is, for what would leave it out
 _PAD = 3  # kept of a silence beside what can be heard, for a soft first or last sound
 # How much louder than the noise of the room the loudest sound is that lasts.
 _NOTHING = 1.3  # below: the noise alone, with clicks and knocks at the most
@@ -41,10 +42,10 @@ def measure(audio) -> list[tuple[float, float]]:
     return list(zip(means.tolist(), blocks.max(axis=1).tolist()))
 
 
-def _lasting(levels) -> list[float]:
-    """The loudness that every `_RUN` blocks in a row have at the least."""
+def _lasting(levels, run: int) -> list[float]:
+    """The loudness that every `run` blocks in a row have at the least."""
     means = [mean for mean, _peak in levels]
-    return [min(means[at : at + _RUN]) for at in range(len(means) - _RUN + 1)]
+    return [min(means[at : at + run]) for at in range(len(means) - run + 1)]
 
 
 def _noise(levels) -> float:
@@ -52,15 +53,21 @@ def _noise(levels) -> float:
     return sorted(mean for mean, _peak in levels)[len(levels) // 10]
 
 
-def _contrast(levels) -> float:
+def _contrast(levels, run: int = _RUN) -> float:
     """How often the loudest sound that lasts is as loud as the room."""
-    loudest = max(_lasting(levels), default=0.0)
+    loudest = max(_lasting(levels, run), default=0.0)
     return loudest / max(_noise(levels), _FLOOR / _MAX_OVER_NOISE) if loudest >= _FLOOR else 0.0
 
 
 def somebody_speaks(levels) -> bool:
     """Whether more is in `levels` than the noise of the room."""
     return bool(levels) and _contrast(levels) >= _NOTHING
+
+
+def is_room_alone(levels) -> bool:
+    """Whether not even a short word is in `levels`, which begin in a pause. In
+    doubt it is one: this decides what is left out of the text."""
+    return bool(levels) and _contrast(levels, _SHORT) < _NOTHING
 
 
 def is_quiet_moment(levels) -> bool:
@@ -80,20 +87,20 @@ def quiet_for(levels) -> int:
     return 0 if bounds is None else len(levels) - 1 - bounds[1]
 
 
-def next_cut(levels) -> int | None:
+def next_cut(levels) -> tuple[int, bool] | None:
     """After how many of the blocks the first piece of a running recording
-    ends. None while it goes on: too short, in the middle of a sentence, or
-    nobody has spoken yet."""
+    ends, and whether that is in the middle of a pause. None while it goes on:
+    too short, in the middle of a sentence, or nobody has spoken yet."""
     longest = _LONGEST if somebody_speaks(levels) else _NOBODY
     quiet = quiet_for(levels)
     if any(len(levels) >= after and quiet >= enough for after, enough in _PAUSES):
-        return len(levels) - quiet // 2
+        return len(levels) - quiet // 2, True
     if len(levels) < longest:
         return None
     # A single quiet block may be a "p" or a "t" in the middle of a word.
     starts = range(len(levels) - _SEARCH, len(levels) - _RUN + 1)
     quietest = min(starts, key=lambda at: max(mean for mean, _peak in levels[at : at + _RUN]))
-    return quietest + _RUN // 2
+    return quietest + _RUN // 2, False
 
 
 def audible(levels) -> tuple[int, int] | None:
