@@ -3395,6 +3395,7 @@ class App:
             self.overlay.apply_size()
             self.overlay.apply_style()
             self.overlay.apply_fade()
+            self.overlay.refresh_status()
             self.overlay.set_visible(bool(self.cfg["overlay"]["enabled"]))
         laps.lap("icons")
         log.info("settings applied in %s", laps)

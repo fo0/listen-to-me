@@ -2,7 +2,8 @@
 
 A small frameless, translucent, draggable window that mirrors the app state
 through the animated VoiceMicWidget (idle, recording with the live microphone
-band levels, transcribing, a download; how each looks is up to `overlay.style`):
+band levels, transcribing, a download; how each looks is up to `overlay.style`,
+and whether it is round or a bar with text in it to `overlay.shape`):
 - left click (without dragging): start a dictation — or stop the running
   take, whichever of the two sources it records from
 - drag: move the icon; the position is saved, anchored to the monitor it was
@@ -12,7 +13,8 @@ band levels, transcribing, a download; how each looks is up to `overlay.style`):
 A "bubble" window can show text: a rolling live preview while recording (if
 enabled) and/or the finished transcript for a few seconds. Where it appears is
 `overlay.preview_anchor` — beside the icon (the default) or at the mouse
-pointer, which it then follows through App's 100 ms poll (#196).
+pointer, which it then follows through App's 100 ms poll (#196). A bar shows
+the text itself, so nothing appears beside it.
 
 Both windows are created with WindowDoesNotAcceptFocus +
 WA_ShowWithoutActivating so clicking or showing them never steals keyboard
@@ -28,7 +30,7 @@ import logging
 import sys
 import time
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QLabel, QMenu, QVBoxLayout, QWidget
 
@@ -37,6 +39,7 @@ from .audio import SAMPLE_RATE, band_levels
 from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
 from .engine_fallback_config import live_preview
 from .history import preview_text
+from .icon_shapes import ROUND, icon_shape
 from .keymap import hotkey_label
 from .menu_keys import menu_text
 from .overlay_place import IconPlace
@@ -78,6 +81,7 @@ ICON_SIZES = [
 # How solid the icon is painted while it fades itself (`overlay.fade_when_idle`):
 # still findable at a glance, no longer a solid spot over whatever is under it.
 IDLE_OPACITY = 0.4
+_NO_LIMIT = 16777215  # Qt's QWIDGETSIZE_MAX
 _DRAG_THRESHOLD = 8  # px of net movement that turns a click into a drag
 _TOGGLE_DEBOUNCE_S = 0.4  # ignore a second click this soon after one (see mouseReleaseEvent)
 _BUBBLE_BG = "#202124"
@@ -194,17 +198,23 @@ def _recording_label(
     return f"{what}{clock}… {stop_hint}"
 
 
+def _hotkey_name(cfg) -> str:
+    """The configured combination as it is to be read, "" when there is none
+    or it does not render."""
+    try:
+        return hotkey_label(cfg["hotkey"])
+    except Exception:
+        log.debug("could not render the hotkey for the floating icon", exc_info=True)
+        return ""
+
+
 def _idle_label(cfg, paused: bool = False) -> str:
     """The idle tooltip, naming the configured combination when it renders —
     the floating icon is as likely a place to look up a forgotten hotkey as
     the tray is. `paused` replaces it while the global hotkey is suspended."""
     if paused:
         return _PAUSED_LABEL
-    try:
-        combo = hotkey_label(cfg["hotkey"])
-    except Exception:
-        log.debug("could not render the hotkey for the overlay tooltip", exc_info=True)
-        return _STATE_LABELS["idle"]
+    combo = _hotkey_name(cfg)
     return f"Idle — click or press {combo} to record" if combo else _STATE_LABELS["idle"]
 
 
@@ -251,9 +261,11 @@ def icon_size(value) -> int:
 
 
 def icon_bubble_position(
-    icon_x: int, icon_y: int, width: int, height: int, geo, size: int = _ICON_SIZE
+    icon_x: int, icon_y: int, width: int, height: int, geo, size: int = _ICON_SIZE,
+    icon_height: int | None = None,
 ) -> tuple[int, int]:
-    """Where a `width`×`height` bubble goes for an icon at `icon_x`/`icon_y`.
+    """Where a `width`×`height` bubble goes for an icon at `icon_x`/`icon_y`,
+    `size` px wide and, unless `icon_height` says otherwise, as high.
 
     Centred under the icon, flipped above it when there is no room below, and
     clamped into `geo` (asymmetric margins included). Lifted out of
@@ -263,7 +275,7 @@ def icon_bubble_position(
     """
     x = icon_x + size // 2 - width // 2
     x = max(geo.left() + 4, min(x, geo.right() - width - 3))
-    y = icon_y + size + 8
+    y = icon_y + (size if icon_height is None else icon_height) + 8
     if y + height > geo.bottom() - 4:
         y = icon_y - height - 8
     y = max(geo.top() + 4, y)
@@ -365,7 +377,7 @@ _BUBBLE_FLAGS = _WIN_FLAGS | Qt.WindowType.WindowTransparentForInput
 
 
 class _FloatingIcon(QWidget):
-    """The round icon window. Hosts the animated mic widget and forwards
+    """The icon's window. Hosts the animated mic widget and forwards
     clicks/drag/menu to the Overlay."""
 
     def __init__(self, overlay: "Overlay"):
@@ -389,10 +401,19 @@ class _FloatingIcon(QWidget):
         # Monotonic seconds of the last click that was turned into a toggle.
         self._last_toggle = 0.0
 
-    def set_icon_size(self, size: int) -> None:
-        """Resize the window and the animation inside it to `size` px."""
-        self.setFixedSize(size, size)
-        self.mic.setGeometry(0, 0, size, size)
+    def take_place(self, shape: str, box: QRect) -> None:
+        """Become the icon in `shape` at `box`. Position and size change in one
+        go: one after the other, a bar that grows to the left would be seen
+        hanging over the edge first."""
+        self.mic.set_icon_shape(shape)
+        if box.size() == self.size():
+            self.move(box.topLeft())
+            return
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(_NO_LIMIT, _NO_LIMIT)
+        self.setGeometry(box)
+        self.setFixedSize(box.size())
+        self.mic.setGeometry(self.rect())
 
     def enterEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().enterEvent(event)
@@ -437,12 +458,15 @@ class _FloatingIcon(QWidget):
         # jitter never latches (toggles) and a real move always does (saves).
         if self._dragged:
             self._overlay.save_position()
+        # A new size or shape has waited for the pointer to let go.
+        self._overlay.place.catch_up()
+        if self._dragged:
             return
         # Debounced like the Home page's record button: a double-click delivers
         # two releases well before App's 100 ms event poll runs, so both land in
         # the queue and start + stop the same take — which then dies as
-        # "Recording too short — nothing inserted". The icon is round, small and
-        # the most click-like thing on the screen, so it is double-clicked.
+        # "Recording too short — nothing inserted". The icon is the most
+        # click-like thing on the screen, so it is double-clicked.
         now = time.monotonic()
         if now - self._last_toggle < _TOGGLE_DEBOUNCE_S:
             return
@@ -524,7 +548,15 @@ class Overlay:
         self._flash_timer = QTimer(self.win)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._hide_bubble)
-        self.place = IconPlace(app, self.win, self._icon_was_placed)
+        ocfg = app.cfg["overlay"]
+        self.place = IconPlace(
+            app,
+            self.win,
+            icon_size(ocfg.get("size")),
+            icon_shape(ocfg.get("shape")),
+            self._bubble_follows,
+        )
+        self.win.mic.transcript_over.connect(self.apply_fade)
         self._alive = True
 
         # Watchdog: Windows drops the icon in ways Qt never notices (see
@@ -663,9 +695,6 @@ class Overlay:
         self._sync_menu_state()
 
         self.apply_always_on_top()
-        # Before the position is restored: the clamps there keep the whole
-        # icon on its monitor, which depends on how big it is.
-        self.win.set_icon_size(icon_size(app.cfg["overlay"].get("size")))
         self.apply_style()
         self.apply_fade()
         self.place.restore()
@@ -706,14 +735,19 @@ class Overlay:
 
     def save_position(self) -> None:
         """Remember where the icon was dropped."""
-        self.place.save()
+        self.place.dropped()
 
-    def _icon_was_placed(self) -> None:
+    def _bubble_follows(self) -> None:
+        """After every move of the icon that was not the user's."""
         # Only while it is up: the bubble is positioned right before it is
         # shown anyway, and moving that never-shown translucent window during
         # startup upsets Qt (it segfaults the offscreen platform outright).
-        if self.bubble.isVisible():
+        if not self.bubble.isVisible():
+            return
+        if self._has_bubble():
             self.reposition_bubble()
+        else:  # the icon has become a bar
+            self._hide_bubble()
 
     # --------------------------------------------------------- visibility
 
@@ -746,21 +780,26 @@ class Overlay:
     def apply_fade(self) -> None:
         """Put `overlay.fade_when_idle` into effect, now: the icon is painted
         at `IDLE_OPACITY` while nothing is happening and solid whenever it has
-        something to say — a take, a transcription, a download — or the
-        pointer is on it. Painted by the animation, never a window opacity:
-        the icon's native window is what the watchdog probes and repairs, and
-        a fade must not give it anything new to misread."""
+        something to say — a take, a transcription, a download, a transcript
+        to be read on it — or the pointer is on it. Painted by the animation,
+        never a window opacity: the icon's native window is what the watchdog
+        probes and repairs, and a fade must not give it anything new to
+        misread."""
         faded = (
             bool(self.app.cfg["overlay"].get("fade_when_idle", False))
             and self.state == "idle"
             and self._progress_text is None
+            and not self.win.mic.shows_transcript
             and not self.win.hovered
         )
         self.win.mic.set_opacity(IDLE_OPACITY if faded else 1.0)
 
     def apply_size(self) -> None:
-        """Put the `overlay.size` setting into effect, now."""
-        self.place.resize(icon_size(self.app.cfg["overlay"].get("size")))
+        """Put `overlay.size` and `overlay.shape` into effect, now and
+        together: the icon moves once, however much of it changes."""
+        ocfg = self.app.cfg["overlay"]
+        self.place.change(icon_size(ocfg.get("size")), icon_shape(ocfg.get("shape")))
+        self._bubble_follows()  # it may have another anchor, too
 
     def apply_style(self) -> None:
         """Put the `overlay.style` setting into effect, now. Only the drawing
@@ -1017,7 +1056,8 @@ class Overlay:
         self._apply_status(text or self._state_tooltip())
 
     def _apply_status(self, label: str) -> None:
-        """Put `label` on the icon as tooltip *and* accessible description.
+        """Put `label` on the icon as tooltip *and* accessible description,
+        and the hotkey on a bar that says at rest how a take is started.
 
         One place, so the two can never say different things: the tooltip is
         what a mouse user sees, the description is what assistive tech reads —
@@ -1027,6 +1067,7 @@ class Overlay:
         text = f"{label}\n{APP_NAME} • drag to move • right-click for menu"
         self.win.setToolTip(text)
         self.win.setAccessibleDescription(text)
+        self.win.mic.set_idle_words(_hotkey_name(self.app.cfg), self._paused())
 
     def _state_tooltip(self) -> str:
         state = self.state
@@ -1049,11 +1090,11 @@ class Overlay:
     def refresh_status(self) -> None:
         """Re-render the tooltip and the menu entries outside a state change.
 
-        For the hotkey pause, which changes what both say without being a
-        state of its own — `set_state` is only fed on transitions, so without
-        this the icon went on promising "press Ctrl+Alt+Space" for as long as
-        the pause lasted. A running download keeps the tooltip it owns, the
-        same rule `set_state` follows.
+        For the hotkey pause and another hotkey, which change what both say
+        without being a state of their own — `set_state` is only fed on
+        transitions, so without this the icon went on promising "press
+        Ctrl+Alt+Space" for as long as the pause lasted. A running download
+        keeps the tooltip it owns, the same rule `set_state` follows.
         """
         self._apply_status(self._progress_text or self._state_tooltip())
         self._sync_menu_state()
@@ -1098,8 +1139,9 @@ class Overlay:
 
     def set_elapsed(self, seconds) -> None:
         """Put the running take's clock on the icon (tooltip + accessible
-        description), the tray's counterpart for the floating icon — and,
-        while the take is transcribed, how long that has taken so far.
+        description, and the bar's own), the tray's counterpart for the
+        floating icon — and, while the take is transcribed, how long that has
+        taken so far.
 
         Ignored unless a take is running or being transcribed: the clock
         arrives from App's 100 ms poll and a tick that lands just after a take
@@ -1115,13 +1157,14 @@ class Overlay:
         if self.state not in ("recording", "processing"):
             return
         self._elapsed = seconds
+        self.win.mic.set_clock(format_duration(seconds))
         self._apply_status(self._progress_text or self._state_tooltip())
         if (
             self.state == "processing"
             and self._bubble_visible()
             and not self._flash_timer.isActive()
         ):
-            self.show_live(transcribing_label(seconds))
+            self._say_in_bubble(transcribing_label(seconds))
 
     def _sync_menu_state(self, state: str | None = None) -> None:
         """Bring the entries in step with the app: the ones shared with the
@@ -1155,6 +1198,11 @@ class Overlay:
         # counter, and entering it starts from the wording without one until
         # the first tick arrives.
         self._elapsed = None
+        self.win.mic.set_clock(None)
+        if state == "idle":
+            # A recording from the History is transcribed without a take before
+            # it: the words of the last one must not appear then.
+            self.win.mic.set_live_text("")
         # A download outlives a state change (the model is fetched during
         # "processing"), so it keeps the tooltip until it reports itself done.
         self._apply_status(self._progress_text or self._state_tooltip())
@@ -1177,7 +1225,7 @@ class Overlay:
                 # preview runs for both sources, and "● Listening…" over a
                 # recorded meeting reads as an open microphone.
                 source = self._source()
-                self.show_live(
+                self._say_in_bubble(
                     "● Listening…"
                     if source == SOURCE_MIC
                     else f"● Recording {source_label(source)}…"
@@ -1189,7 +1237,7 @@ class Overlay:
         self._level_timer.stop()
         if state == "processing":
             if self._bubble_visible():
-                self.show_live("Transcribing…")
+                self._say_in_bubble("Transcribing…")
         elif not self._flash_timer.isActive():
             self._hide_bubble()
 
@@ -1215,7 +1263,20 @@ class Overlay:
     # ------------------------------------------------------------- bubble
 
     def show_live(self, text: str) -> None:
-        """Show/update the bubble with live text (stays until state changes)."""
+        """Show what was understood so far, on the icon and in the bubble. It
+        stays until the state changes."""
+        self.win.mic.set_live_text(text)
+        self._say_in_bubble(text)
+
+    def _has_bubble(self) -> bool:
+        """Whether text appears in a bubble: beside the round icon, and at the
+        mouse pointer whatever the icon looks like. A bar that shows the text
+        itself has none beside it."""
+        return self.win.mic.icon_shape == ROUND or self._anchor() == ANCHOR_CURSOR
+
+    def _say_in_bubble(self, text: str) -> None:
+        """Show/update the bubble, and only that: for "Listening…" and the like
+        the icon has words of its own."""
         self._flash_timer.stop()
         truncated = False
         lines = text.splitlines()
@@ -1230,7 +1291,8 @@ class Overlay:
         self._show_bubble(text)
 
     def flash(self, text: str) -> None:
-        """Show the opening of the final transcript briefly, then hide the bubble.
+        """Show the opening of the final transcript briefly, on the icon and
+        in the bubble, then hide the bubble.
 
         Bounded like the live preview above, and for the same reason it is:
         this window has no scrollbar and no maximum height, so whatever it is
@@ -1247,15 +1309,20 @@ class Overlay:
         two different previews of the same dictation.
         """
         self._flash_timer.stop()
-        shown, _truncated = preview_text(text, _FLASH_MAX_CHARS, _FLASH_MAX_LINES)
-        self._show_bubble(shown)
         try:
             seconds = int(self.app.cfg["overlay"].get("preview_seconds", 6))
         except (TypeError, ValueError):
             seconds = 6  # untrusted config: a non-numeric value costs the option
         # Upper bound too: a hand-edited huge number would overflow
         # QTimer.start's C int and the bubble would never auto-hide.
-        self._flash_timer.start(min(max(2, seconds), 600) * 1000)
+        seconds = min(max(2, seconds), 600)
+        self.win.mic.set_transcript(text, seconds)
+        self.apply_fade()
+        if not self._has_bubble():
+            return
+        shown, _truncated = preview_text(text, _FLASH_MAX_CHARS, _FLASH_MAX_LINES)
+        self._show_bubble(shown)
+        self._flash_timer.start(seconds * 1000)
 
     def _bubble_visible(self) -> bool:
         return self.bubble.isVisible()
@@ -1283,7 +1350,7 @@ class Overlay:
             return None
 
     def _show_bubble(self, text: str) -> None:
-        if not text:
+        if not text or not self._has_bubble():
             return
         if self._anchor() == ANCHOR_ICON and not self.win.isVisible():
             # Anchored to an icon that is not on screen: a bubble at its last
@@ -1322,7 +1389,10 @@ class Overlay:
             # leave it wherever it happened to be.
         geo = self._screen_geometry()
         self.bubble.move(
-            *icon_bubble_position(self.win.x(), self.win.y(), width, height, geo, self.win.width())
+            *icon_bubble_position(
+                self.win.x(), self.win.y(), width, height, geo,
+                self.win.width(), self.win.height(),
+            )
         )
 
     def tick_cursor_preview(self) -> None:

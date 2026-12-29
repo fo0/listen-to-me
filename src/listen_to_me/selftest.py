@@ -29,6 +29,7 @@ from .selftest_cloud_live_guard import LIGHT_CHECKS as _CLOUD_LIVE_GUARD_CHECKS
 from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHECKS
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
+from .selftest_icon_shapes import LIGHT_CHECKS as _ICON_SHAPE_CHECKS
 from .selftest_icon_style_row import LIGHT_CHECKS as _ICON_STYLE_ROW_CHECKS
 from .selftest_icon_styles import LIGHT_CHECKS as _ICON_STYLE_CHECKS
 from .selftest_plain_box import message_boxes_show_typed_text
@@ -18007,6 +18008,23 @@ def _overlay_fades_while_idle():
             assert overlay.win.hovered and mic._opacity == 1.0, "solid under the pointer"
             QApplication.sendEvent(overlay.win, QEvent(QEvent.Type.Leave))
             assert not overlay.win.hovered and mic._opacity == IDLE_OPACITY
+            # A bar with the transcript in it, until that is over.
+            ocfg["shape"] = "line"
+            overlay.apply_size()
+            overlay.set_visible(True)
+            assert mic._opacity == IDLE_OPACITY
+            overlay.set_state("processing")
+            overlay.flash("Please check the offer.")
+            overlay.set_state("idle")
+            assert mic._opacity == 1.0, "a transcript to be read is never faded"
+            mic._drop_transcript()  # what the icon does once it has run through
+            assert mic._opacity == IDLE_OPACITY, "solid for good after a transcript"
+            overlay.flash("Please check the offer.")
+            assert mic._opacity == 1.0, "a transcript that arrives at rest is faded"
+            overlay.set_visible(False)
+            ocfg["shape"] = "round"
+            overlay.apply_size()
+            assert mic._opacity == IDLE_OPACITY
             ocfg["fade_when_idle"] = False
             overlay.apply_fade()
             assert mic._opacity == 1.0 and peak_alpha(mic) == solid
@@ -18414,6 +18432,13 @@ def _overlay_preview_anchor_places_the_bubble():
         got = icon_bubble_position(icon_x, icon_y, width, height, geo)
         assert got == expected, (geo, icon_x, icon_y, width, height, got, expected)
 
+    # Beside a bar, 192 px wide and 44 high: centred on it, as close to it as
+    # to the round icon, and above it at the bottom.
+    for icon_x, icon_y, expected in ((400, 300, (336, 352)), (400, 750, (336, 682)),
+                                     (0, 0, (4, 52)), (808, 300, (676, 352))):
+        got = icon_bubble_position(icon_x, icon_y, 320, 60, _GEO, 192, 44)
+        assert got == expected, (icon_x, icon_y, got, expected)
+
     # --- the cursor anchor: inside the screen, off the pointer ---------
     def _placed(px, py, width, height, geo, *, clears=True):
         x, y = cursor_bubble_position(px, py, width, height, geo)
@@ -18605,6 +18630,19 @@ def _overlay_preview_follows_the_pointer():
                 assert _bubble_at() != icon_bubble_position(
                     overlay.win.x(), overlay.win.y(), width, height, geo
                 ), show.__name__
+
+            # No pointer to be had: beside the icon, below a bar as well.
+            real_cursor_pos, overlay._cursor_pos = overlay._cursor_pos, lambda: None
+            for shape in ("line", "round"):
+                ocfg["shape"] = shape
+                overlay.apply_size()
+                overlay.show_live("the same bubble, wherever it is drawn")
+                box = overlay.win.geometry()
+                assert _bubble_at() == icon_bubble_position(
+                    box.x(), box.y(), *_bubble_size(), geo, box.width(), box.height()
+                ), shape
+            overlay._cursor_pos = real_cursor_pos
+            overlay.reposition_bubble()
 
             # --- the tick moves only what moved ---------------------------
             placements = []
@@ -19552,7 +19590,7 @@ def _transcription_is_counted():
             assert overlay.win.toolTip() == overlay.win.accessibleDescription()
 
             shown: list[str] = []
-            overlay.show_live = shown.append
+            overlay._say_in_bubble = shown.append
             overlay._bubble_visible = lambda: True
             overlay.set_elapsed(73)
             assert shown == ["Transcribing for 1:13…"], shown
@@ -33546,6 +33584,7 @@ _LIGHT_CHECKS = [
     ("card title stands above its card", _card_title_stands_above_its_card),
     ("voice mic widget", _voice_mic_widget),
     *_ICON_STYLE_CHECKS,
+    *_ICON_SHAPE_CHECKS,
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
     ("overlay fades while idle", _overlay_fades_while_idle),
