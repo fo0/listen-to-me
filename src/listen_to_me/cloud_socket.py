@@ -225,11 +225,11 @@ class Line:
             return
         if gone:
             # Qt takes no agreement from a connection that is over, so the reason
-            # the server hung up for is read here: the frame behind the answer.
+            # the server hung up for is read here, if it is all that it said.
             self.connected = True
             _, _, frame = bytes(tcp.peek(_GOODBYE_BYTES).data()).partition(b"\r\n\r\n")
             code, reason = 0, ""
-            if len(frame) >= 4 and frame[0] == 0x88:
+            if len(frame) >= 4 and frame[0] == 0x88 and 2 <= frame[1] <= 125:
                 code = int.from_bytes(frame[2:4], "big")
                 reason = frame[4 : 2 + frame[1]].decode("utf-8", "replace")
             self._broken = ("", code, reason)

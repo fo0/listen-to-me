@@ -7,6 +7,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from unittest import mock
 
 from .selftest_cloud import _provider as requested
 from .selftest_cloud_fakes import (
@@ -43,8 +44,16 @@ def cloud_live_address_is_read_once() -> None:
 def cloud_live_answers_no_login() -> None:
     """A server that asks for the login of the Windows user, or for any other,
     gets nothing: the one request is all it ever hears. Also when it asks before
-    it has read that."""
+    it has read that. Over TLS that only works while Qt is kept from the answer
+    before the request goes out."""
     from .cloud_errors import KEY
+    from .cloud_socket import Line
+
+    hold, unsent = Line._hold, []
+
+    def held(line) -> None:
+        unsent.append(line._tcp.bytesToWrite())
+        hold(line)
 
     asked = ("NTLM", "Negotiate", "Basic realm=x", 'Digest realm="x", nonce="1", qop="auth"')
     for wanted in (*((one,) for one in asked), asked):
@@ -52,7 +61,8 @@ def cloud_live_answers_no_login() -> None:
             header = "".join(f"\r\nWWW-Authenticate: {one}" for one in wanted)
             for early in (False, True):
                 answer = f"401 Unauthorized{header}{ending}"
-                with provider(answer, listens, early=early) as server:
+                watched = mock.patch.object(Line, "_hold", held)
+                with watched, provider(answer, listens, early=early) as server:
                     app = FakeApp("openai", server)
                     exc = failure(lambda app=app: app.transcriber.transcribe(sound(0.5)))
                     until(lambda server=server: server.calls[0].over, "the app to hang up")
@@ -60,6 +70,7 @@ def cloud_live_answers_no_login() -> None:
                     assert not call.behind, (wanted, early, call.behind[:200])
                     assert call.headers["authorization"] == f"Bearer {SECRET}", call.headers
                     assert exc.kind == KEY and "did not accept the API key" in str(exc), str(exc)
+    assert unsent and all(unsent), unsent
 
 
 def cloud_prompt_stays_out_of_errors() -> None:

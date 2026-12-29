@@ -33,12 +33,13 @@ _NOBODY = 2400  # and this is how long nobody has to speak for the same
 
 def measure(audio, whole: bool = False) -> list[tuple[float, float]]:
     """(mean, peak) of every block of `audio`, the last one filled up with
-    silence. That one passes for a quieter room, so with `whole` it is left out."""
+    silence. That one passes for a quieter room: with `whole` the blocks are
+    counted from the end, and what is too much is left out at the beginning."""
     import numpy as np
 
     samples = np.abs(np.asarray(audio, dtype="float32"))
     if whole:
-        samples = samples[: len(samples) // BLOCK * BLOCK]
+        samples = samples[len(samples) % BLOCK :]
     blocks = np.pad(samples, (0, -len(samples) % BLOCK)).reshape(-1, BLOCK)
     means = np.sqrt(np.mean(np.square(blocks), axis=1, dtype="float64"))
     return list(zip(means.tolist(), blocks.max(axis=1).tolist()))
@@ -68,9 +69,11 @@ def somebody_speaks(levels) -> bool:
 
 def is_room_alone(levels) -> bool:
     """Whether not even a short word is in `levels`, which begin in a pause. In
-    doubt it is one: this decides what is left out of the text. Only the ratio
-    counts, however quiet the microphone is."""
-    return max(_lasting(levels, _SHORT), default=0.0) <= _NOTHING * _noise(levels or [(0.0, 0.0)])
+    doubt it is one: this decides what is left out of the text. The floor is a low
+    one, for a quiet microphone: only the click of a key in a silent room stays
+    below it."""
+    room = _noise(levels) if levels else 0.0
+    return max(_lasting(levels, _SHORT), default=0.0) <= max(_FLOOR / 2, _NOTHING * room)
 
 
 def is_quiet_moment(levels) -> bool:

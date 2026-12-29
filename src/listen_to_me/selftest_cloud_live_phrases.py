@@ -192,6 +192,7 @@ def cloud_phrases_are_the_final_text() -> None:
         (room, room + room, "1."),
         (room, room[:4900], "1."),  # over in the middle of a block
         (room, room + soft + room[:3200], "1. 2."),
+        (room, room[:4900] + soft[:2400], "1. 2."),  # the hotkey cuts the word off
         (hush, hush + faint + hush, "1. 2."),  # a microphone that hears little
     ):
         with _take() as (app, engine):

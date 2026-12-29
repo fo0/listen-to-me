@@ -232,8 +232,8 @@ def workers() -> list:
 
 def _measure(audio, whole: bool = False) -> list[tuple[float, float]]:
     size = SAMPLE_RATE // 10
-    end = len(audio) // size * size if whole else len(audio)
-    blocks = [audio[at : at + size] for at in range(0, end, size)]
+    begin = len(audio) % size if whole else 0
+    blocks = [audio[at : at + size] for at in range(begin, len(audio), size)]
     return [(math.sqrt(sum(x * x for x in block) / size), max(map(abs, block))) for block in blocks]
 
 
