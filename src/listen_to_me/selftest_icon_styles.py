@@ -31,7 +31,7 @@ _VOICE_UNDER_A_DOWNLOAD = {
 }
 # More than the digits alone change between 10 % and 90 %: they are smaller
 # against a wide shape, and so is what shows the progress beside them.
-_PROGRESS = {"round": 8.0, "line": 4.5, "card": 4.5}
+_PROGRESS = {"round": 8.0, "line": 3.3, "card": 4.0}
 
 
 def _run(widget, steps: int, level: float = 0.5):
@@ -356,6 +356,8 @@ def _contrast(widget, where: str, parts: int = 1) -> float:
         near, far = (left + (right - left) * i // parts for i in (part, part + 1))
         spots = [y * wide + x for y in range(top, bottom) for x in range(near, far)]
         stroke = 0.8 * max(light[at] for at in spots)
+        # The shine on a display is no writing.
+        assert stroke > 0.1, (where, part, "nothing is written there")
         contrast = sorted(
             (max(beside) + 0.05) / (min(beside) + 0.05)
             for beside in (
