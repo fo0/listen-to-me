@@ -38,6 +38,7 @@ from .audio import SAMPLE_RATE, band_levels
 from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
 from .engine_fallback_config import live_preview
 from .history import preview_text
+from .icon_styles import icon_style
 from .keymap import hotkey_label
 from .menu_keys import menu_text
 
@@ -694,6 +695,7 @@ class Overlay:
         # Before the position is restored: the clamps there keep the whole
         # icon on its monitor, which depends on how big it is.
         self.win.set_icon_size(icon_size(app.cfg["overlay"].get("size")))
+        self.apply_style()
         self.apply_fade()
         self._restore_position()
 
@@ -968,6 +970,11 @@ class Overlay:
         self.win.move(x, y)
         self.reposition_bubble()
         self.save_position()
+
+    def apply_style(self) -> None:
+        """Put the `overlay.style` setting into effect, now. Only the drawing
+        changes: the state, the levels and a running download stay."""
+        self.win.mic.set_icon_style(icon_style(self.app.cfg["overlay"].get("style")))
 
     def set_visible(self, visible: bool) -> None:
         self._visible_wanted = bool(visible)
