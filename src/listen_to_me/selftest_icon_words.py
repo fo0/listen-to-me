@@ -2,7 +2,8 @@
 speaks, wired up in `selftest.py`: they stay where they are when a recogniser
 rewrites them, and run no faster than one can read. Most of them measure painted
 pixels, on an icon that shows nothing but its words. What the icon says when is
-up to `selftest_icon_words_read.py`."""
+up to `selftest_icon_words_read.py`, how fast text runs at which speed to
+`selftest_icon_words_pace.py`."""
 
 from __future__ import annotations
 
@@ -64,6 +65,15 @@ def _flow(widget):
     return widget._look._words._layers[-1].flows[-1]
 
 
+def _come_to_rest(widget) -> None:
+    """Let the icon run until all its words are where they have to go."""
+    _wait(widget, 0.5)  # what is new to it
+    for _ in _frames(widget, 30):
+        if not widget._look.moving and not _flow(widget)._waits:
+            return
+    raise AssertionError("the words do not come to rest")
+
+
 def _room(widget, ratio: float) -> tuple[int, int]:
     """The words' place, in pixels of a picture."""
     left, right, _middle = widget._look.places.words
@@ -109,7 +119,7 @@ def _said(shape: str, text: str, ratio: float = 2.0, ink=None):
     widget.set_recording(True)
     widget.set_live_text(text)
     _picture(widget, ratio)
-    _wait(widget, 4)
+    _come_to_rest(widget)
     return widget
 
 
@@ -159,7 +169,7 @@ def a_line_starts_at_one_end_and_keeps_the_other() -> None:
 
         for last in (other, word):
             widget.set_live_text(" ".join([word] * 8 + [last]))
-            _wait(widget, 3)
+            _come_to_rest(widget)
             seen = _strength(widget)[::sign]
             assert min(seen[-20:-2]) > 250, (word, last, "is not at the end", seen[-20:])
         # 15 units are 30 pixels here.
@@ -208,7 +218,7 @@ def corrected_text_keeps_its_place() -> None:
         for text in texts:
             widget.set_live_text(text)
             _picture(widget, 2.0)
-            _wait(widget, 3)
+            _come_to_rest(widget)
             assert _picture(widget, 2.0)[0] == _fresh(shape, text), (shape, text)
 
     # A new word at the start of a line comes in there, not from outside the room.
@@ -226,7 +236,7 @@ def corrected_text_keeps_its_place() -> None:
     widget = _bare("line")
     widget.set_recording(True)
     widget.set_live_text(f"{_OFFER} {_WORD}")
-    _wait(widget, 4)
+    _come_to_rest(widget)
     widget.set_live_text(f"{_OFFER} {_WORD}".replace("check", "read").replace("plan", "do"))
     frames = [_strength(widget)[-20:-2] for _ in _frames(widget, 1.5)]
     assert min(map(min, frames)) > 180, ("the last word blinks", frames)
@@ -244,31 +254,32 @@ def rounds_of_a_recogniser_can_be_read_along() -> None:
 
     widget = _bare("line")
     widget.set_recording(True)
-    seen = None
+
+    def ways(seconds: float) -> list[float]:
+        """How far the words go from frame to frame, in units, but for the time
+        in which the newest come in at the place of others."""
+        found, seen = [], _columns(widget)
+        for _ in _frames(widget, seconds):
+            seen, was = _columns(widget), seen
+            if _flow(widget)._now - _flow(widget)._changed > 0.7:
+                found.append(_moved(was, seen) / 2)
+        return found
+
     for i, words in enumerate(rounds):
         widget.set_live_text(" ".join(words))
-        way = []
-        for _ in _frames(widget, 2.5):
-            now = _columns(widget)
-            way.append(_moved(seen, now) / 2 if seen else 0.0)  # in units
-            seen = now
-        assert max(way[-12:]) == 0.0, (i, "it is still running when the next words come", way)
-        if not i:
-            continue
+        way = ways(2.5)
         assert way[0] <= 0.5 and min(way) >= 0.0, (i, "it jumps or runs back", way)
-        assert max(way) <= 3.0, (i, "too fast to be read", way)
-        assert max(abs(a - b) for a, b in zip(way, way[1:])) <= 1.0, (i, "it jerks", way)
+        # At 40 units a second it is two thirds of a unit.
+        assert max(way) <= 1.0, (i, "too fast to be read", way)
         assert sum(way) > 40, (i, "it does not run", way)
+        # The first words are there from their beginning, and take their time.
+        assert not i or max(way[-12:]) == 0.0, (i, "still running when the next words come", way)
     # The next words come while the last ones still run in: no stop, no jerk.
-    way, more = [], "Before lunch we talk about the shape of the icon and the colours".split()
+    way, more = [0.5], "Before lunch we talk about the shape of the icon and the colours".split()
     for count in range(3, len(more) + 1, 3):
         widget.set_live_text(" ".join(rounds[-1] + more[:count]))
-        for _ in _frames(widget, 0.8):
-            now = _columns(widget)
-            way.append(_moved(seen, now) / 2)
-            seen = now
-    assert min(way[20:]) > 0.0, ("it stops", way)
-    assert max(abs(a - b) for a, b in zip(way, way[1:])) <= 1.0, ("it jerks", way)
+        way += ways(0.8)
+    assert 0.5 <= min(way[20:]) and max(way) <= 1.0, ("it stops or jerks", way)
 
     # Only a capital is another: the word goes over into it without a gap.
     widget = _said("line", "HH hHHH HH")
@@ -303,7 +314,7 @@ def rounds_of_a_recogniser_can_be_read_along() -> None:
                                 (f"{_OFFER} It is at 5", "", True)):
         widget = _said("line", said + more)
         widget.set_live_text(said + more, stopped=stopped)
-        _wait(widget, 4)
+        _come_to_rest(widget)
         widget.set_live_text(said)
         full = sum(_columns(_said("line", said)))
         ink = [sum(_columns(widget)) / full for _ in _frames(widget, 2)]
@@ -329,9 +340,9 @@ def rounds_of_a_recogniser_can_be_read_along() -> None:
             elif last is not None and flow._top != last:
                 ups.append(at)
             last = flow._top
-        assert not widget._look.moving, (i, "the card does not come to rest")
-        assert flow._top == max(0, len(_lines(widget)) - 2), (i, "the last line is missing")
-        assert all(b - a >= 0.29 for a, b in zip(ups, ups[1:])), (i, "rows race", ups)
+        assert flow._top >= len(_lines(widget)) - 3, (i, "the last lines are missing")
+        assert all(b - a >= 1.45 for a, b in zip(ups, ups[1:])), (i, "rows race", ups)
+    _come_to_rest(widget)
     # Words more above the two lines in sight do not wrap those anew, not even
     # when one of them needs a line for itself.
     lines, before = _lines(widget), _picture(widget, 2.0)
@@ -413,8 +424,7 @@ def words_keep_their_place_on_another_screen() -> None:
                 assert abs(was[0] - is_now[0]) < most and abs(was[1] - is_now[1]) < 0.2 * row, (
                     shape, ratio, most, was, is_now)
         assert moving > 1 and compared > 3, (shape, "nothing to compare", moving, compared)
-        _wait(widget, 5)
-        assert not widget._look.moving, (shape, "does not come to rest")
+        _come_to_rest(widget)
         if shape == "line":  # a card keeps the line breaks it had
             assert _picture(widget, 2.0)[0] == _fresh(shape, f"Hello, {_OFFER}"), (
                 "not what an icon there would show")
@@ -435,7 +445,7 @@ def words_keep_their_place_on_another_screen() -> None:
                 continue
             flow, starts = _flow(widget), [line[0] for line in _lines(widget)]
             assert starts[flow._top] == before, (text, ratio, "wrapped anew", before, starts)
-            _wait(widget, 1)
+            _come_to_rest(widget)
             assert flow._top == max(0, len(starts) - 2), (text, ratio, "the end is missing")
 
 

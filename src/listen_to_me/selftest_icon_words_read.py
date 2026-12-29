@@ -1,7 +1,7 @@
 """The self-test's checks for what the wide icon shapes say (#576), wired up in
-`selftest.py`: which text when, that it can be read, a transcript to its end,
-and that none harms the icon. How the words move while one speaks is up to
-`selftest_icon_words.py`, whose tools these checks use too."""
+`selftest.py`: which text when, that it can be read, how a transcript follows on
+live text, and that none harms the icon. How the words move while one speaks is
+up to `selftest_icon_words.py`, whose tools these checks use too."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from .selftest_icon_words import (
     _WORD,
     _bare,
     _columns,
+    _come_to_rest,
     _flow,
     _frames,
-    _moved,
     _room,
     _said,
     _strength,
@@ -26,56 +26,9 @@ from .selftest_icon_words import (
 _ENDLESS = "Donaudampfschifffahrtsgesellschaftskapitänsmütze" * 3
 
 
-def transcript_can_be_read_to_its_end() -> None:
-    """It rests at its beginning, runs at a pace one can follow, and stays at its
-    end before the icon says that it is over. While it runs the icon draws as
-    often as in a take, or it would stutter."""
-    from .voice_mic_widget import _TICK_MS_IDLE, _TICK_MS_RECORDING
-
+def transcript_follows_on_live_text() -> None:
+    """It starts at its beginning, also when that was out of sight already."""
     over = []
-    for text in (_OFFER, f"{_OFFER} {_OFFER} {_OFFER}"):
-        widget = _bare("line")
-        widget.show()
-        widget.transcript_over.connect(lambda: over.append(True))
-        _wait(widget, 0.1)
-        over.clear()
-        widget.set_transcript(text, 1)
-        way, seen, ticks = [], [], []
-        for _ in _frames(widget, 30):
-            if over:
-                break
-            seen.append(_columns(widget))
-            ticks.append(widget._timer.interval())
-            # Over four frames, or rounding to whole pixels makes it faster.
-            way.append(_moved(seen[max(0, len(seen) - 5)], seen[-1], 30) / 2)  # in units
-            strong = _strength(widget)
-        assert over, "it never ends"
-        runs = [i for i, step in enumerate(way) if step and i > 20]
-        first, last = runs[0] * _TICK, runs[-1] * _TICK
-        assert 0.85 < first < 1.3, ("rest at the beginning", first)
-        assert len(way) * _TICK - last >= 1.15, ("rest at the end", len(way) * _TICK - last)
-        assert max(strong[-12:]) > 200, "its end was never seen"
-        paces = [way[i] * 60 / 4 for i in range(runs[0] + 20, runs[-1] - 30)]
-        assert 44 <= min(paces) <= max(paces) <= 116, (round(min(paces)), round(max(paces)))
-        assert set(ticks[runs[0] + 2 : runs[-1] - 4]) == {_TICK_MS_RECORDING}, set(ticks)
-        assert ticks[runs[0] - 8] == ticks[-1] == _TICK_MS_IDLE, "at rest it draws less often"
-
-        widget = _bare("card")
-        widget.show()
-        widget.transcript_over.connect(lambda: over.append(True))
-        _wait(widget, 0.1)
-        over.clear()
-        widget.set_transcript(text, 1)
-        ups, top = [], 0
-        for at in _frames(widget, 40):
-            if over:
-                break
-            if _flow(widget)._top != top:
-                ups.append(at)
-                top = _flow(widget)._top
-        gaps = [b - a for a, b in zip(ups, ups[1:])]
-        assert ups[0] > 0.85 and at - ups[-1] >= 1.6, ("rest", ups, at)
-        assert all(1.08 <= gap <= 2.02 for gap in gaps), ("pace of the rows", gaps)
 
     # All that was understood so far was in sight, but there is more: that runs
     # from its beginning too.
@@ -247,7 +200,7 @@ def words_at_rest_are_still_and_sharp() -> None:
 
         widget.set_live_text(f"Friday, and let {_OFFER} {_OFFER}")
         last, still = None, False
-        for _ in _frames(widget, 4):
+        for _ in _frames(widget, 5):
             now = _strength(widget, ratio)
             if last and not widget._look.moving and not still:
                 still = True
@@ -282,7 +235,7 @@ def light_passes_over_words_that_wait() -> None:
     widget = _bare("line")
     widget.set_recording(True)
     widget.set_live_text(" ".join([_WORD] * 9))
-    _wait(widget, 3)
+    _come_to_rest(widget)
     widget.set_recording(False)
     widget.set_processing(True)
     _wait(widget, 1.5)
@@ -420,6 +373,7 @@ def no_text_harms_the_icon() -> None:
         left, right, middle = (2 * place for place in widget._look.places.words)
         reach = 30 if shape == "line" else 44
         for i, text in enumerate(texts + texts[::-3]):
+            widget.set_text_speed((0.5, 1.0, 3.0)[i % 3])
             widget.set_live_text(text)
             _wait(widget, 0.15)
             if i % 4 == 3:
@@ -449,7 +403,7 @@ def no_text_harms_the_icon() -> None:
 
 
 LIGHT_CHECKS = [
-    ("transcript on the icon can be read to its end", transcript_can_be_read_to_its_end),
+    ("transcript on the icon follows on the live text", transcript_follows_on_live_text),
     ("too long a hotkey ends softly on the icon", too_long_a_hotkey_ends_softly),
     ("voice on the icon makes room for the clock", voice_makes_room_for_the_clock),
     ("words at rest on the icon are still and sharp", words_at_rest_are_still_and_sharp),

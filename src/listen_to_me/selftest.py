@@ -36,6 +36,7 @@ from .selftest_icon_styles import LIGHT_CHECKS as _ICON_STYLE_CHECKS
 from .selftest_icon_text import LIGHT_CHECKS as _ICON_TEXT_CHECKS
 from .selftest_icon_wide import LIGHT_CHECKS as _ICON_WIDE_CHECKS
 from .selftest_icon_words import LIGHT_CHECKS as _ICON_WORDS_CHECKS
+from .selftest_icon_words_pace import LIGHT_CHECKS as _ICON_WORDS_PACE_CHECKS
 from .selftest_icon_words_read import LIGHT_CHECKS as _ICON_WORDS_READ_CHECKS
 from .selftest_plain_box import message_boxes_show_typed_text
 
@@ -33620,6 +33621,7 @@ _LIGHT_CHECKS = [
     *_ICON_SHAPE_CHECKS,
     *_ICON_SHAPE_TEXT_CHECKS,
     *_ICON_WORDS_CHECKS,
+    *_ICON_WORDS_PACE_CHECKS,
     *_ICON_WORDS_READ_CHECKS,
     *_ICON_WIDE_CHECKS,
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),

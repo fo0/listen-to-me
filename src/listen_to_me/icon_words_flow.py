@@ -5,6 +5,10 @@ Every word has a place on the screen. Whatever changes, the text, its room or
 the scaling of the screen, a word that stays is where it was at that moment and
 goes on from there to its new place. So all movement is one `Slide` that the
 whole text shares, and one more for words that a correction pushes aside.
+
+The pace is the same for every text (`icon_words_motion.py`). People speak
+faster than that: once live text has fallen too far behind, the newest words
+take the place of those in sight, instead of running faster.
 """
 
 from __future__ import annotations
@@ -12,7 +16,15 @@ from __future__ import annotations
 import math
 
 from .icon_words_change import FADE_SECONDS, Push, come_in, leader, pushed, twins_of
-from .icon_words_motion import ROW_SECONDS, Slide, row_beat, run_seconds, same_words
+from .icon_words_motion import (
+    CHANGE_SECONDS,
+    end_rest,
+    first_rest,
+    in_reach,
+    row_beat,
+    rows_at_once,
+    same_words,
+)
 from .icon_words_page import Page, Slot
 from .icon_words_print import Grid, Ink
 from .icon_words_scene import Place, Scene
@@ -23,7 +35,7 @@ TAIL = "tail"  # grows, its end is seen
 READ = "read"  # runs from its beginning to its end
 
 _RUN_BACK = 1 / 3  # how much of its room the only line runs back at most
-_BEFORE_READING, _AFTER_READING = 0.9, 1.2  # s it rests at its beginning and its end
+_TOO_FAR = 1.5  # live text is too far behind with that many times what is `in_reach`
 
 
 class Flow(Scene):
@@ -38,10 +50,10 @@ class Flow(Scene):
         self.text = plain(text)
         self._spans = words_of(self.text)
         self._told = -math.inf  # when the text changed
-        self._backlog = 0  # two lines: how many were to go up then
-        self._next = 0.0  # when the text may go on
+        self._since = math.inf  # … and how long after the last time
+        self._changed = 0.0  # when all that is in sight came in at once
+        self._went_up = -math.inf  # two lines: when the last one did
         self._began = 0.0  # when a transcript came in
-        self._arrived = 0.0  # … and when its end is in sight
 
     # ----------------------------------------------------------- what is known
 
@@ -60,8 +72,8 @@ class Flow(Scene):
     def has_been_read(self, seconds: float) -> bool:
         """Whether a transcript has run to its end and could be read there, and
         was there for `seconds` in all."""
-        return not self._waits and self._now >= max(self._began + seconds,
-                                                    self._arrived + _AFTER_READING)
+        rest = end_rest(self._page.rows, self._speed)
+        return not self._waits and self._now >= max(self._began + seconds, self._arrived + rest)
 
     # -------------------------------------------------------- room and scaling
 
@@ -76,22 +88,19 @@ class Flow(Scene):
             return
         else:
             self._refit(before, grid, slot, seen)
-        self._backlog = self._page.over - self._top
         self._turned(snap=before is None or grid != before.grid)
 
     def _begin(self) -> None:
-        if self.manner == READ:
-            self._arrived = self._next = _BEFORE_READING
-        elif self.manner == TAIL and self._settled:
+        if self.manner == TAIL and self._settled:
             self._top = self._page.over
         elif self.manner == TAIL:
             if self._page.rows == 1:
                 self._glide(-self._page.over * self._page.forth, 0.0)
-            self._told = self._now
+            self._told = self._went_up = self._now
             self._come_in(set())
 
     def _refit(self, before: Page, grid: Grid, slot: Slot, seen: bool) -> None:
-        rests = [self._rest(row) for row in range(len(before.lines))]
+        rests = self._rests()
         first = next((word.span for word in before.words if word.line == self._top), 0)
         seen_at = {(word.span, word.part): self._seen_at(word)[0] for word in before.words
                    if self._in_sight(word)}
@@ -123,9 +132,10 @@ class Flow(Scene):
             way = next((seen_at[key] * ratio - self._rest(0)[0] - self._off(None, word.push)[0]
                         - page.edge(word) for word in page.words
                         if (key := (word.span, word.part)) in seen_at), None)
-            self._slide = self._slide.again(ratio, self._now, way if page.rows == 1 else None)
-            self._until = max(self._until, self._slide.end)
-            self._arrived = max(self._arrived, self._slide.end)
+            if page.rows > 1 or way is None:
+                self._follow(self._slide.again(ratio, self._now))
+            else:
+                self._run(way, self._slide.speed(self._now) * ratio)
 
     # ---------------------------------------------------------------- the text
 
@@ -133,8 +143,8 @@ class Flow(Scene):
         """The text is finished and runs as a transcript from now on. Only for
         one of which nothing was cut off: it stands at its beginning."""
         self.manner, self._at_end = READ, False
-        self._began = self._now
-        self._arrived = self._next = self._now + _BEFORE_READING
+        self._began = self._arrived = self._now
+        self._went_up = -math.inf
         self.tell(text)
 
     def tell(self, text: str) -> None:
@@ -144,7 +154,7 @@ class Flow(Scene):
             return
         before, slide, top, gone = self._page, self._slide, self._top, self._off(self._slide)
         seen = {id(word): self._seen_at(word) for word in before.words}
-        rests = [self._rest(row) for row in range(len(before.lines))]
+        rests = self._rests()
         spans = words_of(text)
         stay = same_words([span.text for span in self._spans], [span.text for span in spans])
         starts = {old: spans[new].start for new, old in stay.items() if old in before.starts}
@@ -173,12 +183,14 @@ class Flow(Scene):
         if before.over or page.over or page.rows > 1:
             # Else it stands at its beginning, and only makes room in between.
             self._lead_on(twins, ways)
+        if not twins:
+            self._changed = self._now
         kept = self._go_on_from(twins, ways)
         if self._slide:  # what is no longer there goes along with the text
             slide, way = self._slide, self._off(self._slide)
             rests = [(x + gone[0] - way[0], y + gone[1] - way[1]) for x, y in rests]
         self._haunt([word for word in before.words if id(word) not in kept], before, rests, slide)
-        self._told, self._backlog = self._now, page.over - self._top
+        self._since, self._told = self._now - self._told, self._now
         self._join()
 
     def _lead_on(self, twins: list[tuple[Word, Word]], ways: list[Place]) -> None:
@@ -214,38 +226,67 @@ class Flow(Scene):
         self._come_in(stay)
         return kept
 
-    def _come_in(self, stay: set[int]) -> None:
-        come_in(self._page.words, stay, self._now, self._in_sight)
+    def _come_in(self, stay: set[int], later: float = 0.0) -> None:
+        come_in(self._page.words, stay, self._now + later, self._in_sight)
 
     # ---------------------------------------------------------------- the time
 
-    def step(self, seconds: float) -> None:
+    def step(self, seconds: float, speed: float) -> None:
+        """`seconds` are over. `speed`: how fast it runs, against the usual pace."""
         moved = self.moving
+        if speed != self._speed:
+            self._run_at(speed)
         self._now += seconds
-        if self._waits and self._now >= self._next:
-            self._run_on()
-        self._go_on(seconds, moved)
-
-    def _run_on(self) -> None:
-        """One line more, or on to the end of the only one."""
-        speed = self._slide.speed(self._now) if self._slide else 0.0
-        way = self._slide.left(self._now) if self._slide else 0.0
         if self._page.rows > 1:
-            self._top += 1
-            self._glide(way + self._page.pitch, speed)
-            self._next = self._now + row_beat(self._backlog, self.manner == READ)
-        else:
+            if self._waits and self._now >= self._next_row:
+                self._rows_up()
+        elif self.manner == TAIL:
+            self._keep_up()
+        elif self._waits and self._now >= self._began + first_rest(1, self._speed):
+            way, speed = self._under_way()
             self._at_end = True
             self._glide(way - self._page.over * self._page.forth, speed)
-        self._arrived = self._slide.end
+        self._go_on(seconds, moved)
 
-    def _glide(self, way: float, speed: float) -> None:
-        """Bring the whole text to its place, which is `way` off."""
-        if abs(way - (self._slide.left(self._now) if self._slide else 0.0)) < 0.02:
-            return  # it is on its way there
-        since = None if self.manner == READ else self._now - self._told
-        seconds = ROW_SECONDS if self._page.rows > 1 else run_seconds(
-            abs(way) / self._page.grid.scale, since
-        )
-        self._slide = Slide(way, speed, seconds, self._now)
-        self._until = max(self._until, self._slide.end)
+    @property
+    def _next_row(self) -> float:
+        """When the next line may go up."""
+        reads = self.manner == READ
+        first = self._began + first_rest(2, self._speed) if reads else 0.0
+        return max(first, self._went_up + row_beat(reads, self._speed))
+
+    def _rows_up(self) -> None:
+        """One line more, or the last ones at once if live text is too far behind."""
+        rows = rows_at_once(self._page.over - self._top, self._speed) if self.manner == TAIL else 1
+        self._went_up = self._now
+        if rows > 1 and self._may_change:
+            self._change(self._top + rows, 0.0)
+            return
+        way, speed = self._under_way()
+        self._top += 1
+        self._glide(way + self._page.pitch, speed)
+
+    def _keep_up(self) -> None:
+        """Let the newest words come in if the only line of live text has fallen
+        behind by more than its room, and cannot make up for that either."""
+        page, reach = self._page, in_reach(self._since, self._speed) * self._page.grid.scale
+        way, _speed = self._under_way()
+        if abs(way) > max(page.room, _TOO_FAR * reach) and self._may_change:
+            self._change(0, -reach * page.forth)
+
+    @property
+    def _may_change(self) -> bool:
+        return self._now >= self._changed + CHANGE_SECONDS
+
+    def _change(self, top: int, way: float) -> None:
+        """Let other words of the text take the place of those in sight: `top` is
+        the first line then, or `way` what the only one still has to run."""
+        rests, speed = self._rests(), self._under_way()[1]
+        self._haunt(self._page.words, self._page, rests, self._slide)
+        for word in self._page.words:
+            word.push = None
+        self._top, self._slide, self._changed = top, None, self._now
+        if way:
+            self._run(way, speed)
+        self._come_in(set(), FADE_SECONDS / 2.0)  # not on top of the old ones
+        self._join()

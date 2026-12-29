@@ -387,7 +387,8 @@ def number_and_words_can_be_read() -> None:
             continue
         widget = _icon(style, state, 96, shape, level=0.9)
         # So short that every part of the room has some, whatever the letters are like.
-        widget.set_live_text("so it is up to us to do it as it is on " * 4)
+        widget.set_text_speed(3.0)
+        widget.set_live_text("so it is up to us to do it as it is on " * (1 + (shape == "card")))
         _run(widget, 60, 0.9)  # until they are all in
         for step in range(5):
             _run(widget, 5, 0.9)

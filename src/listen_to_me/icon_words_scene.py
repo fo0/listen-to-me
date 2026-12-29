@@ -11,7 +11,7 @@ from PySide6.QtGui import QPainter
 
 from .icon_anim import clamp01, fade
 from .icon_words_change import FADE_SECONDS, Push, Run, joined
-from .icon_words_motion import Slide
+from .icon_words_motion import Slide, go_up, line_pace, run
 from .icon_words_page import Page
 from .icon_words_print import BLEED
 from .icon_words_stage import Piece, Stage
@@ -46,6 +46,8 @@ class Scene:
         self._until = 0.0  # when everything that moves or fades has arrived
         self._full = 0.0  # when the last word is there in full
         self._slide: Slide | None = None
+        self._arrived = 0.0  # when it is where it has to go
+        self._speed = 1.0  # how fast it runs, against the usual pace
         self._runs: list[Run] = []
         self._ghosts: list[_Ghost] = []
         self._soft = self._cut = (0.0, 0.0)  # how soft either end is, and is to be
@@ -61,6 +63,9 @@ class Scene:
     def _rest(self, row: int) -> tuple[int, int]:
         return self._page.rest(row, self._top, self._at_end)
 
+    def _rests(self) -> list[Place]:
+        return [self._rest(row) for row in range(len(self._page.lines))]
+
     def _off(self, slide: Slide | None, push: Push | None = None) -> Place:
         """How far something is from its place at this moment."""
         way = slide.left(self._now) if slide else 0.0
@@ -75,6 +80,37 @@ class Scene:
     def _in_sight(self, word: Word) -> bool:
         x, y = self._seen_at(word)
         return self._page.strength(y) > 0.0 and -0.1 < x / self._page.room < 1.1
+
+    # ------------------------------------------------------- the way of the text
+
+    def _under_way(self) -> tuple[float, float]:
+        """How far the whole text is from its place, and how fast it goes there."""
+        slide = self._slide
+        return (slide.left(self._now), slide.speed(self._now)) if slide else (0.0, 0.0)
+
+    def _glide(self, way: float, speed: float) -> None:
+        """Bring the whole text to its place, which is `way` off."""
+        if abs(way - self._under_way()[0]) < 0.02:
+            return  # it is on its way there
+        if self._page.rows > 1:
+            self._follow(go_up(way, speed, self._now))
+        else:
+            self._run(way, speed)
+
+    def _run(self, way: float, speed: float) -> None:
+        pace = line_pace(self._speed) * self._page.grid.scale
+        self._follow(run(way, speed, pace, self._now))
+
+    def _follow(self, slide: Slide) -> None:
+        self._slide, self._arrived = slide, slide.end
+        self._until = max(self._until, slide.end)
+
+    def _run_at(self, speed: float) -> None:
+        """Another pace from now on, also for a line that is running."""
+        self._speed = speed
+        if self._page.rows == 1 and self._slide and self._now < self._slide.end:
+            self._run(*self._under_way())
+            self._join()
 
     # ------------------------------------------------------------ what happens
 
@@ -107,7 +143,6 @@ class Scene:
             strength = clamp01((self._now - run.born) / FADE_SECONDS)
             if strength:
                 self._ghosts.append(_Ghost(run, rests[run.row], slide, strength, self._now))
-        self._until = max(self._until, self._now + FADE_SECONDS)
 
     def _join(self) -> None:
         """Something is another word or another way now: put the words together
@@ -116,8 +151,10 @@ class Scene:
         words = self._page.words
         self._runs = joined(words, self._page.lines, self._now)
         self._full = max((word.born for word in words), default=0.0) + FADE_SECONDS
-        ends = (slide.end for run in self._runs if run.push for slide in run.push)
-        self._until = max(self._until, self._full, *ends)
+        ends = [slide.end for run in self._runs if run.push for slide in run.push]
+        ends += [ghost.since + FADE_SECONDS for ghost in self._ghosts[-1:]]
+        ends += [self._slide.end] if self._slide else []
+        self._until = max([self._full, *ends])
         self._cut = self._cuts()
 
     def _settle(self) -> None:
