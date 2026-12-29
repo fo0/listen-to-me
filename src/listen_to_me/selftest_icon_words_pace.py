@@ -12,10 +12,12 @@ from typing import NamedTuple
 from .selftest_icon_words import (
     _OFFER,
     _TICK,
+    _WORD,
     _bare,
     _columns,
     _flow,
     _frames,
+    _lines_off,
     _moved,
     _strength,
     _wait,
@@ -193,7 +195,8 @@ def live_text_keeps_its_pace_and_keeps_up() -> None:
         jerk = max(abs(a - b) for a, b in pairwise(ran)) / step
         assert jerk < 0.4, (*about, "jerks", jerk)
         far = _longest(one.behind > right - left for one in seen) * _TICK
-        assert far < 2.0, (*about, "is far behind for", far)
+        # Where the words come singly the next ones are not far.
+        assert far < (0.6 if comes == _WORDS else 2.0), (*about, "is far behind for", far)
         still = _longest(one.behind == 0.0 for one in seen[-round(3 / _TICK) :]) * _TICK
         assert still < 1.1, (*about, "moves on when all is in for", still)
 
@@ -232,7 +235,7 @@ def live_text_on_a_card_goes_up_in_step() -> None:
         ran = _ran(seen)
         assert min(ran) > -0.01, (*about, "goes back", min(ran))
         waits = _longest(one.behind >= 2 for one in seen) * _TICK
-        assert waits < 3.1, (*about, "two lines wait for", waits)
+        assert waits < (1.75 if comes == _WORDS else 2.3), (*about, "two lines wait for", waits)
         changes = _changes(seen, 0.9)
         assert all(_fades(seen, i) for i in changes), (*about, "changes at once", changes)
         rests = [one.behind == round(one.behind) for one in seen]
@@ -250,6 +253,64 @@ def live_text_on_a_card_goes_up_in_step() -> None:
     widget.set_live_text(_OFFER)
     stays = next(at for at in _frames(widget, 3) if _flow(widget)._top)
     assert stays > 1.4, ("the first line stays for", stays)
+
+
+def newest_words_come_in_softly() -> None:
+    """The old ones fade on their way, and only then come the new ones. Marks
+    that hardly show take the place of words here, and the other way round."""
+    words, marks = " ".join(_SPOKEN[:20]), " ".join("." * 60)
+    for old, new in ((words, marks), (marks, words)):
+        widget = _quick("line", 1.0)
+        widget.set_recording(True)
+        widget.set_live_text(f"{old} {new}")
+        _wait(widget, 1.3)
+        for _ in _frames(widget, 0.5):
+            if _flow(widget)._changed:
+                break
+            before = _columns(widget)
+        assert _flow(widget)._changed, "the newest words do not come"
+        _wait(widget, 5 * _TICK)
+        after = _columns(widget)
+        ink = sum(after) / sum(before)
+        assert 0.4 < ink < 0.8, (old[:4], "the old ones go too fast, or new ones come", ink)
+        if old == words:
+            # At the usual pace it is 8 pixels in 6 frames.
+            way = _moved([round(strong * ink) for strong in before], after)
+            assert 6 <= way <= 10, ("they stop while they go", way)
+        _wait(widget, 1.0)
+        assert (sum(_columns(widget)) > 2 * sum(before)) == (new == words), (new[:4], "is missing")
+
+
+def live_text_is_always_in_sight() -> None:
+    """When all that was in sight is cut off, the newest words come in at once.
+    So they do when all is corrected, and then they stay as long as any."""
+    said = " ".join(_SPOKEN)
+    for shape in ("line", "card"):
+        widget = _quick(shape, 1.0)
+        widget.set_recording(True)
+        widget.set_live_text(said)
+        _wait(widget, 0.6)
+        full = sum(_columns(widget, 1.0))
+        widget.set_live_text(f"{said} {_OFFER}")  # a phrase that is late
+        ink, lines = [], []
+        for _ in _frames(widget, 1.0):
+            ink.append(sum(_columns(widget, 1.0)))
+            lines.append(_lines_off(widget))
+        dark = _longest(some < 0.35 * full for some in ink) * _TICK
+        assert dark < 0.4, (shape, "is nearly empty for", dark)
+        assert max(lines) < 2.0, (shape, "lines race by", max(lines))
+
+        widget.set_live_text(_WORD)
+        _wait(widget, 2.0)
+        widget.set_live_text(_OFFER)
+        _wait(widget, 0.3)
+        widget.set_live_text(" ".join([_OFFER, *_SPOKEN[:25]]))
+        _wait(widget, _TICK)
+        behind, runs = _behind(widget), 1.1 * _PACE * (shape == "line")
+        _wait(widget, 1.1)
+        assert behind - _behind(widget) <= runs, (shape, "does not stay", behind, _behind(widget))
+        _wait(widget, 0.3)
+        assert behind - _behind(widget) > 2 * runs, (shape, "stays", behind, _behind(widget))
 
 
 def new_speed_counts_at_once() -> None:
@@ -283,8 +344,7 @@ def new_speed_counts_at_once() -> None:
     for speed, due in ((3.0, 1.0), (0.5, 6.0)):
         widget = _quick("card", 1.0)
         widget.set_transcript(_LONG, 1)
-        while _flow(widget)._top == 0:
-            _wait(widget, _TICK)
+        next(at for at in _frames(widget, 9) if _flow(widget)._top)
         _wait(widget, 0.8)
         widget.set_text_speed(speed)
         after = next(at for at in _frames(widget, 9) if _flow(widget)._top == 2)
@@ -297,5 +357,7 @@ LIGHT_CHECKS = [
      finished_text_ends_within_half_a_minute),
     ("live text on the icon keeps its pace and keeps up", live_text_keeps_its_pace_and_keeps_up),
     ("live text on a card goes up in step", live_text_on_a_card_goes_up_in_step),
+    ("newest words on the icon come in softly", newest_words_come_in_softly),
+    ("live text on the icon is always in sight", live_text_is_always_in_sight),
     ("new speed of the text on the icon counts at once", new_speed_counts_at_once),
 ]

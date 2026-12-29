@@ -17,6 +17,7 @@ from .selftest_icon_words import (
     _come_to_rest,
     _flow,
     _frames,
+    _lines_off,
     _room,
     _said,
     _strength,
@@ -41,6 +42,22 @@ def transcript_follows_on_live_text() -> None:
     widget.set_recording(False)
     _wait(widget, 0.8)
     assert min(_strength(widget)[2:20]) > 250, "it does not start at its beginning"
+
+    # Or there is much more before it: it does not run back from there.
+    for shape in ("line", "card"):
+        pictures = []
+        for live in ("HHHH", ""):
+            widget = _bare(shape)
+            widget.show()
+            widget.set_recording(True)
+            widget.set_live_text(live)
+            _wait(widget, 1)
+            widget.set_transcript(f"{_OFFER} {_OFFER} HHHH", 1)
+            widget.set_recording(False)
+            lines = max(_lines_off(widget) for _ in _frames(widget, 1))
+            assert lines < 2, (shape, live, "lines race by", lines)
+            pictures.append(_picture(widget, 2.0)[0])
+        assert pictures[0] == pictures[1], (shape, "it does not start at its beginning")
 
     # Its end was in sight: that goes before the beginning comes in, without a
     # jump, and never can two texts be read on top of each other.

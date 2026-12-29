@@ -34,7 +34,8 @@ STILL = "still"  # stands at its beginning, smaller if it is too long
 TAIL = "tail"  # grows, its end is seen
 READ = "read"  # runs from its beginning to its end
 
-_RUN_BACK = 1 / 3  # how much of its room the only line runs back at most
+_RUN_BACK = 1 / 3  # how much of its room the only line leaves empty at most
+_FLIES = 1.6  # … and how many lines words go up or down at most, before they come in anew
 _TOO_FAR = 1.5  # live text is too far behind with that many times what is `in_reach`
 
 
@@ -144,7 +145,6 @@ class Flow(Scene):
         one of which nothing was cut off: it stands at its beginning."""
         self.manner, self._at_end = READ, False
         self._began = self._arrived = self._now
-        self._went_up = -math.inf
         self.tell(text)
 
     def tell(self, text: str) -> None:
@@ -174,17 +174,11 @@ class Flow(Scene):
         for word, old in twins:
             (x, y), (now_x, now_y) = self._rest(word.line), seen[id(old)]
             ways.append((now_x - x - page.edge(word), now_y - y))
-        if page.rows == 1 and before.over and ways:
-            # The end was taken back. From too far off the rest does not run in:
-            # there would be nothing to read meanwhile.
-            back = ways[leader([way[0] for way in ways])][0] * page.forth
-            if back > _RUN_BACK * page.room:
-                twins, ways = [], []
-        if before.over or page.over or page.rows > 1:
-            # Else it stands at its beginning, and only makes room in between.
-            self._lead_on(twins, ways)
+        # A text that fits the only line stands there, and only makes room in between.
+        if (before.over or page.over or page.rows > 1) and not self._lead_on(twins, ways):
+            twins, ways = [], []
         if not twins:
-            self._changed = self._now
+            self._changed = self._went_up = self._now
         kept = self._go_on_from(twins, ways)
         if self._slide:  # what is no longer there goes along with the text
             slide, way = self._slide, self._off(self._slide)
@@ -193,18 +187,30 @@ class Flow(Scene):
         self._since, self._told = self._now - self._told, self._now
         self._join()
 
-    def _lead_on(self, twins: list[tuple[Word, Word]], ways: list[Place]) -> None:
+    def _lead_on(self, twins: list[tuple[Word, Word]], ways: list[Place]) -> bool:
         """Bring the whole text to its place, as the words do that are `ways`
-        from theirs and stand beside what was added."""
-        if not twins:
-            self._slide = None
-            return
+        from theirs and stand beside what was added. False if there is none that
+        can: then all words come in anew."""
         axis = int(self._page.rows > 1)
-        lead = leader([way[axis] for way in ways])
+        lead = leader([way[axis] for way in ways]) if ways else 0
+        if not ways or self._too_far(ways[lead][axis]):
+            self._slide = None
+            return False
         push = twins[lead][1].push
         self._glide(ways[lead][axis], sum(
             slide.speed(self._now) for slide in (self._slide, push and push[axis]) if slide
         ))
+        return True
+
+    def _too_far(self, way: float) -> bool:
+        """Whether there would be little to read, or only lines that race by, until
+        a text that is `way` off is at its place: its end was taken back, or what
+        was in sight is gone."""
+        page = self._page
+        if page.rows > 1:
+            return abs(way) > _FLIES * page.pitch
+        back = way * page.forth
+        return max(back, -back - page.over * self._at_end) > _RUN_BACK * page.room
 
     def _go_on_from(self, twins: list[tuple[Word, Word]], ways: list[Place]) -> set[int]:
         """Let every word that stays go on from where it is, `ways` from its
@@ -214,7 +220,7 @@ class Flow(Scene):
         stay, kept = set(), set()
         for (word, old), (x, y) in zip(twins, ways):
             aside = x - gone_x, y - gone_y
-            if abs(aside[0]) > page.room / 2 or abs(aside[1]) > 1.6 * page.pitch:
+            if abs(aside[0]) > page.room / 2 or abs(aside[1]) > _FLIES * page.pitch:
                 continue  # it would fly across the others
             word.push = pushed(old.push, aside, self._now, shared)
             stay.add(id(word))

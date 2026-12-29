@@ -65,6 +65,12 @@ def _flow(widget):
     return widget._look._words._layers[-1].flows[-1]
 
 
+def _lines_off(widget) -> float:
+    """How many lines the whole text is above or below its place."""
+    flow = _flow(widget)
+    return abs(flow._off(flow._slide)[1]) / flow._page.pitch
+
+
 def _come_to_rest(widget) -> None:
     """Let the icon run until all its words are where they have to go."""
     _wait(widget, 0.5)  # what is new to it

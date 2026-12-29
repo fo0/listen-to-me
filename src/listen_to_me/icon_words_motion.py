@@ -21,8 +21,9 @@ _AFTER_READING = 2.0  # … and at its end …
 _LEAST_REST = 1.2  # … but no text less than this
 
 # Live text can fall behind what is said. Then the newest words take the place
-# of those in sight.
-CHANGE_SECONDS = 1.5  # what came in stays at least that long before the next such change
+# of those in sight, but what came in stays at least that long before. Only when
+# it is taken back or cut off do others come at once: an empty icon is worse.
+CHANGE_SECONDS = 1.5
 _UNTIL_NEXT = 2.0  # s until more words come: from a recogniser that sends rounds …
 _NEXT_AHEAD = 0.4  # … or that much more than the last ones took, where they come singly
 _SOON = 2.5  # s in which the lines that have not gone up yet are to follow
@@ -80,7 +81,6 @@ class Slide:
 def run(way: float, speed: float, pace: float, now: float) -> Slide:
     """A `Slide` that takes as long as it needs at `pace`."""
     along = math.copysign(1.0, way) * speed
-    along = min(along, 2.0 * abs(way) / SOFT_START)  # as `Slide` does
     return Slide(way, speed, _RAMPS + (abs(way) - along * SOFT_START / 2.0) / pace, now)
 
 
