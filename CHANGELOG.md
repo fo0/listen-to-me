@@ -14,6 +14,11 @@ changes at a glance.
 
 ### Added
 
+- **Four styles for the floating icon.** Settings → Overlay → **Icon style**:
+  **Standard** (as before), **Classic** with a studio microphone in a ring of
+  LEDs, **Modern** as a flat tile and **Fancy** as a glowing glass ball. Each
+  tile shows the running icon; point at one to see it record. Saved as
+  `overlay.style`. (#573)
 - **Cloud engines (Beta).** Settings → Engine → **Backend** offers OpenAI, Google
   Gemini and LiteLLM beside the engines on this PC, each with your own API key.
   The model list hides what cannot transcribe, rates the rest with up to three
@@ -733,6 +738,8 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **The microphone in the floating icon is drawn straight.** Its holder ran
+  slanted to the foot. (#573)
 - **A push-to-talk hotkey of modifiers alone no longer records your
   shortcuts.** With `Ctrl+Alt` in hold mode, every `Ctrl+Alt+X` started a
   recording, and its text was inserted wherever the cursor was. Another key

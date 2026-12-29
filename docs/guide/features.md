@@ -124,11 +124,15 @@ Everything Listen To Me does, in detail. The short version is in the
   as F9 on any platform, and so does the keybind of an app muted by
   **push-to-mute**).
 - **Floating status icon** — a small animated always-on-top icon you can drag
-  anywhere, in one of three sizes (Settings → Overlay → _Icon size_) and, if
-  you like, faded while idle (_Fade the icon while idle_ — solid again while
-  recording, transcribing or under the pointer): a wavy equalizer ring that shimmers gently while idle, pulses with
-  your live microphone levels while recording, and shows an orange mic glyph
-  while transcribing. Click it to start/stop, right-click for a menu — whose
+  anywhere, in one of four styles and three sizes (Settings → Overlay → _Icon
+  style_, _Icon size_) and, if you like, faded while idle (_Fade the icon while
+  idle_ — solid again while recording, transcribing or under the pointer).
+  **Standard** is a wavy equalizer ring that shimmers gently while idle, pulses
+  with your live microphone levels while recording, and shows an orange mic glyph
+  while transcribing. **Classic** is a studio microphone in a ring of LEDs that
+  shows the level, **Modern** a flat tile whose colour shows the state and whose
+  microphone becomes a waveform while you speak, **Fancy** a glass ball that
+  glows and swirls with your voice. Click it to start/stop, right-click for a menu — whose
   entries follow the state like the tray menu's do, so the first one says
   whether it starts or stops the take and **Cancel recording** only appears
   while there is one to cancel. **Record system audio** is in that menu too,

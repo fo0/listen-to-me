@@ -22,7 +22,7 @@ flowchart TD
         Hotkeys("Hotkeys — two global hotkeys (mic + system audio), pynput"):::frontend
         Tray("Tray — QSystemTrayIcon"):::frontend
         Overlay("Overlay — floating always-on-top status icon + transcript bubble"):::frontend
-        VoiceMic("VoiceMicWidget — animated ring/mic icon of the overlay"):::frontend
+        VoiceMic("VoiceMicWidget — animated icon of the overlay, in one of four styles"):::frontend
         Settings("SettingsWindow — main window: Home hub + settings pages"):::frontend
         Home("HomePage — live state, quick actions, recent transcripts"):::frontend
         Onboarding("OnboardingWizard — first-run setup"):::frontend
@@ -98,6 +98,7 @@ flowchart TD
     Onboarding -->|"engine page: values() on Finish"| OnboardingEngine
     Onboarding -->|"Microphone page"| MicTest
     Settings -->|"Audio page"| MicTest
+    Settings -->|"Overlay page: one preview per style"| VoiceMic
     Settings -->|"first page; set_app_state mirrors state"| Home
     Home -->|"post toggle/cancel"| Events
     Overlay -->|"set_recording/set_processing on state, set_progress(%) while a model downloads"| VoiceMic
