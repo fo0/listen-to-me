@@ -27,7 +27,8 @@ changes at a glance.
   doubles their cost. One switch, the live transcript preview, now also
   below the model on Settings → Engine; while it is on, audio is sent before the
   recording ends. The model list shows the cost with up to three `$`, and its
-  prices and recommendation follow the switch. (#569)
+  prices and recommendation follow the switch. If the live transcript preview was
+  already on beside a cloud engine, a notification says so once. (#569)
 - **The fallback engine covers a cloud provider that does not answer.** The
   recording that ran into it is transcribed with the fallback engine, and the
   app returns to the provider by itself. The card on the Engine page is now

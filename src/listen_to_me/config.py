@@ -340,8 +340,12 @@ DEFAULTS: dict = {
         "show_preview": True,
         # Experimental: transcribe in the background *while* recording and show
         # a rolling live preview of what was understood so far, in the same
-        # bubble. Costs CPU.
+        # bubble. Costs CPU; a hosted engine is sent the audio for it (ADR-0016).
         "live_preview": False,
+        # Whether the user knows that: from the one notification
+        # (engine_fallback_config.say_live_text_is_sent) or the Engine page, saved
+        # with the box ticked. Until #569 the box did nothing with a hosted engine.
+        "live_preview_cloud_told": False,
         # How long the finished transcript stays visible (seconds).
         "preview_seconds": 6,
         # Where both previews above are drawn: "icon" (default) next to the

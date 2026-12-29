@@ -1,7 +1,13 @@
 """The self-test's checks for the live text of a hosted engine in the settings
-window (ADR-0016), wired up in `selftest.py`. No request leaves."""
+window, and for the one notification about it (ADR-0016), wired up in
+`selftest.py`. No request leaves."""
 
 from __future__ import annotations
+
+import contextlib
+import tempfile
+import types
+from pathlib import Path
 
 from .selftest_cloud import pick_backend
 from .selftest_cloud_ui import _LISTED, _litellm, _window
@@ -246,10 +252,132 @@ def arrow_keys_reach_every_model() -> None:
         assert names() == ranked(True), "the provider has answered"
 
 
+@contextlib.contextmanager
+def _take(backend: str, model: str):
+    """An app whose config has live text on, and `take`: the notifications of
+    one recording by `App._start_recording`, with nothing sent."""
+    from . import app as app_module
+    from . import cloud_live
+    from .choices import SOURCE_MIC
+    from .config import Config
+    from .transcriber import create_transcriber
+
+    class _App:
+        _start_recording = app_module.App._start_recording
+        post = _set_state = _beep = _warm_up_model = _live_preview_loop = (
+            lambda self, *_args, **_kw: None
+        )
+
+        def __init__(self, path: Path):
+            self.cfg = Config(path=path)
+            self.recorder = types.SimpleNamespace(start=lambda **_kw: None)
+            self.state, self._recording_id, self._device_fallback_notified = "idle", 0, {}
+
+        running = staticmethod(lambda cfg: cfg)  # how the engine in use reads it
+
+        def notify(self, message, force=False) -> None:
+            assert not force, "the user may have switched notifications off"
+            self.notes.append(message)
+
+        def take(self) -> list[str]:
+            self.notes: list[str] = []
+            self.transcriber = create_transcriber(self.running(self.cfg))
+            self._start_recording(SOURCE_MIC)
+            assert self._recording_id, "no recording was started"
+            return self.notes
+
+    start = cloud_live.start
+    cloud_live.start = lambda app, _take: app.transcriber.backend != "faster-whisper"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _App(Path(tmp) / "config.json")
+            _providers(app.cfg)
+            app.cfg["backend"], app.cfg["cloud_model"] = backend, model
+            app.cfg["overlay"]["live_preview"] = True
+            yield app
+    finally:
+        cloud_live.start = start
+
+
+def sent_live_text_is_said_once() -> None:
+    """Whoever had live text ticked while it did nothing with a hosted engine
+    hears of it with the first recording that is sent, and never again; not while
+    notifications are off, and not about an engine on this PC."""
+    from .app import notification_target
+    from .config import Config
+    from .engine_fallback_config import FallbackConfig
+
+    for backend, model, who, doubled in (
+        ("openai", "gpt-transcribe", "OpenAI gets each phrase", True),
+        ("openai", "gpt-live-transcribe", "OpenAI gets the recording", False),
+        ("google", "gemini-transcribe-live-1", "Google Gemini gets the recording", False),
+    ):
+        with _take(backend, model) as app:
+            app.cfg["notifications"] = False
+            assert not app.take(), "nobody would see it"
+            app.cfg["notifications"] = True
+            (note,) = app.take()
+            assert who in note and ("doubles the cost" in note) == doubled, note
+            assert notification_target(note) == ("page", "Engine"), note
+            assert not app.take(), "once"
+            app.cfg = Config(path=app.cfg.path)
+            assert app.cfg["backend"] == backend and not app.take(), "nor after a restart"
+
+    with _take("faster-whisper", "") as app:
+        assert not app.take() and not app.cfg["overlay"]["live_preview_cloud_told"]
+    with _take("openai", "gpt-transcribe") as app:
+        app.cfg["overlay"]["live_preview"] = False
+        assert not app.take()
+        app.cfg["overlay"]["live_preview"] = True
+        app.cfg["cloud"]["openai"]["api_key"] = ""
+        assert not app.take(), "nothing is sent without a key"
+        app.cfg["cloud"]["openai"]["api_key"] = "sk-secret"
+        app.engine_fallback = types.SimpleNamespace(engine_for_take=lambda _hosted: None)
+        assert not app.take(), "another engine stands in"
+        del app.engine_fallback
+        assert app.take()
+
+    # The switch on the Engine page is gone with a main engine on this PC.
+    with _take("faster-whisper", "") as app:
+        app.cfg["vram_fallback"].update(backend="openai", cloud_model="gpt-transcribe")
+        app.running = FallbackConfig
+        (note,) = app.take()
+        assert notification_target(note) == ("page", "Overlay"), note
+
+
+def saved_engine_page_has_said_it() -> None:
+    """Saved with a hosted engine and live text on: the Engine page says what is
+    sent, so no notification follows. Any other save leaves it to be said."""
+
+    def ticked(cfg) -> None:
+        _providers(cfg)
+        cfg["overlay"]["live_preview"] = True
+
+    def told(window) -> bool:
+        window._validate = lambda _values: True  # pynput needs a display
+        window._offer_model_download = lambda _previous: False
+        assert window._apply_values()
+        return window.cfg["overlay"]["live_preview_cloud_told"]
+
+    with _window(ticked, _LISTED) as window:
+        assert window._collect() == window._saved_snapshot
+        window.chk_o_live.click()
+        assert not told(window), "off"
+        window.chk_o_live.click()
+        pick_backend(window, "faster-whisper")
+        assert not told(window), "an engine on this PC"
+        pick_backend(window, "google")
+        assert told(window)
+        window.chk_o_live.click()
+        assert told(window), "for good"
+
+
 LIGHT_CHECKS = [
     ("live text is one switch", live_text_is_one_switch),
     ("live text decides the prices", live_text_decides_the_prices),
     ("streaming model brings live text", streaming_model_brings_live_text),
     ("fallback model leaves live text alone", fallback_model_leaves_live_text_alone),
     ("arrow keys reach every model", arrow_keys_reach_every_model),
+    ("sent live text is said once", sent_live_text_is_said_once),
+    ("saved engine page has said it", saved_engine_page_has_said_it),
 ]
