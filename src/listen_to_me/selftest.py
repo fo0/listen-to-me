@@ -30,6 +30,7 @@ from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHE
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
 from .selftest_icon_style_row import LIGHT_CHECKS as _ICON_STYLE_ROW_CHECKS
+from .selftest_icon_styles import LIGHT_CHECKS as _ICON_STYLE_CHECKS
 from .selftest_plain_box import message_boxes_show_typed_text
 
 
@@ -33514,6 +33515,7 @@ _LIGHT_CHECKS = [
     ("menu button shows the combo chevron", _menu_button_shows_the_combo_chevron),
     ("card title stands above its card", _card_title_stands_above_its_card),
     ("voice mic widget", _voice_mic_widget),
+    *_ICON_STYLE_CHECKS,
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
     ("overlay fades while idle", _overlay_fades_while_idle),
