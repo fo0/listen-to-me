@@ -39,6 +39,7 @@ from .engine_fallback_config import live_preview
 from .history import preview_text
 from .keymap import hotkey_label
 from .menu_keys import menu_text
+from .overlay_place import IconPlace
 
 # From the tray on purpose, private constants included: the take clock, the
 # "Recent transcripts" submenu and the second source's two menu labels exist
@@ -105,8 +106,6 @@ _REPAIR_RETRY_TICKS = 6  # a drop that survives a repair retries only every ~30 
 _TOPMOST_LOST = "no longer above other windows"
 # Reported only once it has persisted for a second tick — see _dropped_reason.
 _UNEXPOSED = "no longer exposed"
-_PLACE_RETRY_MS = 2_000  # look again while the saved monitor is still missing
-_PLACE_RETRY_LIMIT = 15  # …for ~30 s after start; later hot-plug arrives as a signal
 
 # Where the transcript bubble is drawn (`overlay.preview_anchor`, #196).
 # "icon" is what it has always done — beside the floating icon, wherever that
@@ -207,28 +206,6 @@ def _idle_label(cfg, paused: bool = False) -> str:
         log.debug("could not render the hotkey for the overlay tooltip", exc_info=True)
         return _STATE_LABELS["idle"]
     return f"Idle — click or press {combo} to record" if combo else _STATE_LABELS["idle"]
-
-
-def _screen_key(screen) -> str:
-    """A stable identity for one physical monitor.
-
-    Desktop coordinates are not one: a monitor's geometry moves whenever the
-    arrangement, a resolution or the primary screen changes, and Windows hands
-    out the device names (``\\\\.\\DISPLAY1``, …) in whatever order it
-    enumerates the adapters, which is not guaranteed to survive a reboot. The
-    EDID identity does survive all of that, so the saved position is anchored
-    to it. Falls back to the device name for screens that report no EDID at all
-    (virtual displays, the offscreen platform), and to nothing when even that is
-    empty — a key every screen shares would "match" the wrong monitor, so an
-    empty one has to disable the anchor and leave the coordinates in charge.
-    """
-    parts = [
-        (screen.manufacturer() or "").strip(),
-        (screen.model() or "").strip(),
-        (screen.serialNumber() or "").strip(),
-    ]
-    key = "|".join(parts)
-    return key if key.strip("|") else (screen.name() or "").strip()
 
 
 def preview_anchor(value) -> str:
@@ -547,12 +524,8 @@ class Overlay:
         self._flash_timer = QTimer(self.win)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._hide_bubble)
-        # Retries the saved position while the monitor it names is still coming
-        # up — see _restore_position.
+        self.place = IconPlace(app, self.win, self._icon_was_placed)
         self._alive = True
-        self._place_retries = 0
-        self._place_timer = QTimer(self.win)
-        self._place_timer.timeout.connect(self._retry_place)
 
         # Watchdog: Windows drops the icon in ways Qt never notices (see
         # _reassert), so as long as the icon should be visible it is probed
@@ -695,7 +668,7 @@ class Overlay:
         self.win.set_icon_size(icon_size(app.cfg["overlay"].get("size")))
         self.apply_style()
         self.apply_fade()
-        self._restore_position()
+        self.place.restore()
 
     # ---------------------------------------------------------- placement
 
@@ -716,34 +689,12 @@ class Overlay:
             screen = self.win.screen() or QGuiApplication.primaryScreen()
         return screen.availableGeometry()
 
-    def _default_corner(self, geo) -> tuple[int, int]:
-        """The icon's home position for `geo`: bottom right, clear of the
-        taskbar. Shared by the first-run placement and "Reset position", so the
-        two can never drift apart."""
-        size = self.win.width()
-        return geo.right() - size - 24, geo.bottom() - size - 120
-
     def reset_position(self) -> None:
-        """Put the icon back in the default corner of the primary screen and
-        persist that.
-
-        Dragging is deliberately unconstrained — the always-on-top icon is
-        allowed to park over a taskbar — and a saved position is kept as long
-        as the icon's *centre* lands on any screen. Together that leaves the
-        icon strandable: dragged until only a sliver is on screen it becomes
-        hard to grab again, and a position on a monitor that is later
-        rearranged can put it somewhere awkward on every launch. Until now the
-        only ways out were dragging it back (if you can hit it) or hand-editing
-        overlay.x/y in config.json.
-        """
-        geo = QGuiApplication.primaryScreen().availableGeometry()
-        x, y = self._default_corner(geo)
-        self.win.move(int(x), int(y))
-        self.reposition_bubble()
-        self.save_position()
+        """Put the icon back in the default corner of the primary screen."""
+        self.place.reset()
 
     def reapply_position(self) -> None:
-        """Place the icon by the *current* config again.
+        """Place the icon by the *current* config again (`IconPlace.restore`).
 
         For the factory reset, where the settings were replaced wholesale: the
         saved position is gone with them, so the icon has to land where a fresh
@@ -751,147 +702,18 @@ class Overlay:
         no coordinates in the config the first-run corner stays unsaved, which
         is exactly what a first launch leaves behind.
         """
-        self._restore_position()
+        self.place.restore()
 
-    def _saved_int(self, key: str) -> int | None:
-        """One saved coordinate, or None when it is missing or unusable.
+    def save_position(self) -> None:
+        """Remember where the icon was dropped."""
+        self.place.save()
 
-        The overlay coordinates all default to None, so `_coerce` passes
-        hand-edited values through unvalidated (Infinity raises OverflowError
-        in int()), and Qt geometry is C-int — an out-of-range value would raise
-        from move()/contains() far from here. A broken value must cost the
-        saved position, never the whole floating icon.
-        """
-        value = self.app.cfg["overlay"].get(key)
-        if value is None:
-            return None
-        try:
-            coord = int(value)
-            if abs(coord) >= 2**31:
-                raise ValueError("coordinate out of C-int range")
-        except (TypeError, ValueError, OverflowError):
-            log.warning("ignoring an unusable saved overlay %s %r", key, value)
-            return None
-        return coord
-
-    def _saved_screen(self, x: int | None, y: int | None):
-        """The monitor the icon was last left on, matched by identity — or None
-        when none was saved or that monitor is not connected right now."""
-        key = self.app.cfg["overlay"].get("screen")
-        if not isinstance(key, str) or not key.strip():
-            return None
-        matches = [s for s in QGuiApplication.screens() if _screen_key(s) == key]
-        if len(matches) > 1 and x is not None and y is not None:
-            # Two monitors of the same model without an EDID serial share an
-            # identity; the saved desktop coordinates break the tie.
-            half = self.win.width() // 2
-            center = QPoint(x + half, y + half)
-            for screen in matches:
-                if screen.geometry().contains(center):
-                    return screen
-        return matches[0] if matches else None
-
-    def _apply_saved_position(self) -> bool:
-        """Move the icon where the user last left it. Returns whether that
-        position could be honoured — False means the monitor it names is not
-        there (yet) and the icon had to be parked somewhere else meanwhile.
-
-        The saved monitor identity wins over the saved desktop coordinates: the
-        coordinates of a screen move whenever the arrangement, a resolution or
-        the primary screen changes, while the monitor someone dragged the icon
-        onto is what they actually chose.
-        """
-        x, y = self._saved_int("x"), self._saved_int("y")
-        rel_x, rel_y = self._saved_int("rel_x"), self._saved_int("rel_y")
-        screen = self._saved_screen(x, y)
-        size = self.win.width()
-        if screen is not None and rel_x is not None and rel_y is not None:
-            geo = screen.geometry()
-            # Clamped to that monitor: a resolution smaller than at save time
-            # would otherwise put the icon outside the screen it belongs on.
-            self.win.move(
-                max(geo.left(), min(geo.left() + rel_x, geo.right() - size)),
-                max(geo.top(), min(geo.top() + rel_y, geo.bottom() - size)),
-            )
-            return True
-        if x is None or y is None:
-            geo = QGuiApplication.primaryScreen().availableGeometry()
-            self.win.move(*self._default_corner(geo))  # never saved: first-run corner
-            return True
-        if self._on_any_screen(x, y):
-            # No usable identity (a position saved by an older build) but the
-            # coordinates still land on a screen: keep them verbatim. Clamping
-            # against the primary would drag an icon parked on a secondary
-            # monitor back onto the primary's edge on every launch. Full
-            # geometry(), same criterion as the watchdog — the drag path lets
-            # the always-on-top icon park over a taskbar on purpose.
-            self.win.move(x, y)
-            return True
-        # The saved spot is on no screen at the moment: a monitor unplugged,
-        # asleep, or simply not up yet. Park it on the primary for now and
-        # report the position as unhonoured so the caller looks again.
-        geo = QGuiApplication.primaryScreen().availableGeometry()
-        self.win.move(
-            max(geo.left(), min(x, geo.right() - size)),
-            max(geo.top(), min(y, geo.bottom() - size)),
-        )
-        return False
-
-    def _restore_position(self) -> None:
-        """Put the icon where the user left it, and keep looking for a while if
-        the monitor it belongs on is not up yet.
-
-        At logon the app is running before Windows has finished bringing up the
-        secondary displays, so a position on one of them lands on no screen and
-        falls back to the primary. Without the retry that fallback is permanent
-        — which is why the icon used to be back on the main screen after every
-        reboot even though the position had been saved correctly.
-        """
-        if self.win.dragging:
-            # Whatever the drag ends on is saved on release; moving the window
-            # now would only fight the pointer.
-            return
-        if self._apply_saved_position():
-            self._place_timer.stop()
-            self._anchor_a_legacy_position()
-        else:
-            self._place_retries = 0
-            self._place_timer.start(_PLACE_RETRY_MS)
+    def _icon_was_placed(self) -> None:
         # Only while it is up: the bubble is positioned right before it is
         # shown anyway, and moving that never-shown translucent window during
         # startup upsets Qt (it segfaults the offscreen platform outright).
         if self.bubble.isVisible():
             self.reposition_bubble()
-
-    def _retry_place(self) -> None:
-        if self.win.dragging:
-            return  # try again on the next tick, once the pointer is free
-        self._place_retries += 1
-        placed = self._apply_saved_position()
-        if placed and self.bubble.isVisible():
-            self.reposition_bubble()
-        if placed or self._place_retries >= _PLACE_RETRY_LIMIT:
-            # Give up quietly: a monitor that returns later still arrives as a
-            # screenAdded / primaryScreenChanged signal, which restores the
-            # position from scratch.
-            self._place_timer.stop()
-
-    def _anchor_a_legacy_position(self) -> None:
-        """Record which monitor a position saved before this anchor existed
-        belongs to — once, on the first launch that can place it correctly.
-
-        Without it an upgraded config keeps relying on desktop coordinates
-        alone, and the icon would still be misplaced the first time the
-        monitors are rearranged. Only for a position the user actually chose:
-        with nothing saved the first-run corner stays unsaved, exactly as
-        before. Runs after a *successful* placement, so the icon is provably
-        where the saved position wanted it and this cannot overwrite it with a
-        fallback spot.
-        """
-        ocfg = self.app.cfg["overlay"]
-        if ocfg.get("screen") is not None or ocfg.get("x") is None or ocfg.get("y") is None:
-            return
-        self.save_position()
 
     # --------------------------------------------------------- visibility
 
@@ -937,37 +759,8 @@ class Overlay:
         self.win.mic.set_opacity(IDLE_OPACITY if faded else 1.0)
 
     def apply_size(self) -> None:
-        """Put the `overlay.size` setting into effect, now.
-
-        The icon grows or shrinks around its own centre, so it stays where the
-        user parked it rather than spreading towards the bottom right, and is
-        then pulled back onto its monitor if the bigger size would hang over
-        an edge. A position the user chose is saved again (the top-left corner
-        moved with the resize); the never-saved first-run corner is recomputed
-        for the new size and stays unsaved, like a first launch leaves it.
-        """
-        size = icon_size(self.app.cfg["overlay"].get("size"))
-        old = self.win.width()
-        if size == old:
-            return
-        ocfg = self.app.cfg["overlay"]
-        saved = ocfg.get("x") is not None and ocfg.get("y") is not None
-        x, y = self.win.x() + (old - size) // 2, self.win.y() + (old - size) // 2
-        self.win.set_icon_size(size)
-        if not saved:
-            geo = QGuiApplication.primaryScreen().availableGeometry()
-            self.win.move(*self._default_corner(geo))
-            self.reposition_bubble()
-            return
-        half = size // 2
-        screen = QGuiApplication.screenAt(QPoint(x + half, y + half)) or self.win.screen()
-        if screen is not None:
-            geo = screen.geometry()
-            x = max(geo.left(), min(x, geo.right() - size))
-            y = max(geo.top(), min(y, geo.bottom() - size))
-        self.win.move(x, y)
-        self.reposition_bubble()
-        self.save_position()
+        """Put the `overlay.size` setting into effect, now."""
+        self.place.resize(icon_size(self.app.cfg["overlay"].get("size")))
 
     def apply_style(self) -> None:
         """Put the `overlay.style` setting into effect, now. Only the drawing
@@ -1048,7 +841,7 @@ class Overlay:
         """
         if not self.win.isVisible():
             return "hidden at the Qt level"
-        if not self._on_any_screen():
+        if not self.place.on_any_screen():
             # A resolution or arrangement change stranded the position outside
             # every screen (and fired no screenAdded/Removed to repair it).
             return "outside every screen"
@@ -1119,7 +912,7 @@ class Overlay:
         # while one is still pending: Windows moves windows off a monitor that
         # goes away — a DisplayPort monitor dropping out on standby is enough —
         # and never moves them back when it returns.
-        self._restore_position()
+        self.place.restore()
         self._reassert(hard=True)
 
     def _reassert(self, hard: bool = False) -> None:
@@ -1137,8 +930,8 @@ class Overlay:
             return
         try:
             if hard:
-                if not self._on_any_screen():
-                    self._restore_position()
+                if not self.place.on_any_screen():
+                    self.place.restore()
                 self.win.hide()
                 self.win.show()
             elif not self.win.isVisible():
@@ -1206,16 +999,6 @@ class Overlay:
         except Exception:
             log.exception("recreating the floating icon window failed")
         self._reassert(hard=True)
-
-    def _on_any_screen(self, x: int | None = None, y: int | None = None) -> bool:
-        """Whether the icon's centre lands on a screen — for the position at
-        `x`/`y` when given, for where the icon is now otherwise."""
-        if x is None or y is None:
-            center = self.win.frameGeometry().center()
-        else:
-            half = self.win.width() // 2
-            center = QPoint(x + half, y + half)
-        return any(s.geometry().contains(center) for s in QGuiApplication.screens())
 
     # -------------------------------------------------------------- state
 
@@ -1605,32 +1388,6 @@ class Overlay:
         self._sync_menu_state()
         self._menu.popup(global_pos)
 
-    def save_position(self) -> None:
-        """Persist where the icon is — as desktop coordinates *and* as the
-        monitor it sits on plus the offset inside it, so the next start finds
-        that monitor again even when its desktop coordinates have changed."""
-        ocfg = self.app.cfg["overlay"]
-        x, y = self.win.x(), self.win.y()
-        ocfg["x"], ocfg["y"] = x, y
-        half = self.win.width() // 2
-        center = QPoint(x + half, y + half)
-        screen = QGuiApplication.screenAt(center) or self.win.screen()
-        key = _screen_key(screen) if screen is not None else ""
-        if key:
-            geo = screen.geometry()
-            ocfg["screen"] = key
-            ocfg["rel_x"], ocfg["rel_y"] = x - geo.left(), y - geo.top()
-        else:
-            # Nothing to anchor to (no screen there, or one that reports no
-            # identity at all): drop a stale anchor rather than keep one that
-            # now points somewhere else.
-            ocfg["screen"] = ocfg["rel_x"] = ocfg["rel_y"] = None
-        # Wherever the icon is now is what the user chose: a pending restore of
-        # the older position must not move it away again.
-        self._place_timer.stop()
-        if not self.app.cfg.save():  # logs its own reason
-            log.warning("the overlay position was not persisted")
-
     # ------------------------------------------------------------ cleanup
 
     def destroy(self) -> None:
@@ -1638,7 +1395,7 @@ class Overlay:
         self._level_timer.stop()
         self._flash_timer.stop()
         self._watchdog.stop()
-        self._place_timer.stop()
+        self.place.stop()
         self._settle_timer.stop()
         self._visible_wanted = False
         gui_app = QGuiApplication.instance()

@@ -17711,7 +17711,7 @@ def _overlay_position_is_anchored_to_its_monitor():
     from PySide6.QtCore import QPoint
     from PySide6.QtGui import QGuiApplication
 
-    from listen_to_me import overlay as overlay_module
+    from listen_to_me import overlay_place
     from listen_to_me.overlay import Overlay
 
     # The identity itself: EDID fields when the driver reports them, the device
@@ -17734,7 +17734,7 @@ def _overlay_position_is_anchored_to_its_monitor():
         def name(self):
             return self._v[3]
 
-    key = overlay_module._screen_key
+    key = overlay_place._screen_key
     assert key(_FakeScreen("DEL", "U2723QE", "ABC123", r"\\.\DISPLAY2")) == "DEL|U2723QE|ABC123"
     assert key(_FakeScreen(name=r"\\.\DISPLAY2")) == r"\\.\DISPLAY2"
     assert key(_FakeScreen()) == ""
@@ -17742,7 +17742,7 @@ def _overlay_position_is_anchored_to_its_monitor():
     screen = QGuiApplication.primaryScreen()
     geo = screen.geometry()
     home = (geo.left() + 40, geo.top() + 60)
-    overlay_module._screen_key = lambda _s: "TEST-MONITOR"
+    overlay_place._screen_key = lambda _s: "TEST-MONITOR"
     try:
         with tempfile.TemporaryDirectory() as tmp:
             stub = _StubApp(Path(tmp))
@@ -17767,7 +17767,7 @@ def _overlay_position_is_anchored_to_its_monitor():
                 # absolute position is off every screen, the anchor still finds
                 # the monitor and the icon lands where the user put it.
                 ocfg["x"], ocfg["y"] = -4000, -4000
-                assert overlay._apply_saved_position()
+                assert overlay.place._apply_saved()
                 assert (overlay.win.x(), overlay.win.y()) == home
 
                 # The monitor is not there (yet) — the logon race. The icon is
@@ -17775,31 +17775,31 @@ def _overlay_position_is_anchored_to_its_monitor():
                 # given up on: the retry picks it up as soon as that monitor
                 # answers.
                 ocfg["screen"] = "not-connected"
-                assert not overlay._apply_saved_position()
-                overlay._restore_position()
-                assert overlay._on_any_screen(), "the icon was parked off screen"
-                assert overlay._place_timer.isActive(), "the saved position was given up on"
+                assert not overlay.place._apply_saved()
+                overlay.place.restore()
+                assert overlay.place.on_any_screen(), "the icon was parked off screen"
+                assert overlay.place._timer.isActive(), "the saved position was given up on"
                 ocfg["screen"] = "TEST-MONITOR"  # …the monitor comes up
-                overlay._retry_place()
+                overlay.place._retry()
                 assert (overlay.win.x(), overlay.win.y()) == home
-                assert not overlay._place_timer.isActive()
+                assert not overlay.place._timer.isActive()
 
                 # A monitor that never returns must not leave a timer running:
                 # the retry is bounded, and later hot-plug arrives as a screen
                 # signal instead.
                 ocfg["screen"] = "not-connected"
-                overlay._restore_position()
-                for _ in range(overlay_module._PLACE_RETRY_LIMIT):
-                    overlay._retry_place()
-                assert not overlay._place_timer.isActive()
+                overlay.place.restore()
+                for _ in range(overlay_place._RETRY_LIMIT):
+                    overlay.place._retry()
+                assert not overlay.place._timer.isActive()
 
                 # Dragging settles it: what the user just chose must not be
                 # overwritten by a pending restore of the older position.
-                overlay._restore_position()
-                assert overlay._place_timer.isActive()
+                overlay.place.restore()
+                assert overlay.place._timer.isActive()
                 overlay.win.move(geo.left() + 10, geo.top() + 10)
                 overlay.save_position()
-                assert not overlay._place_timer.isActive()
+                assert not overlay.place._timer.isActive()
                 assert ocfg["screen"] == "TEST-MONITOR"
 
                 # A position saved before the anchor existed (upgrade): it is
@@ -17825,8 +17825,8 @@ def _overlay_position_is_anchored_to_its_monitor():
                 ocfg["screen"] = "not-connected"
                 overlay.win.move(*home)
                 overlay.win._drag_start = (QPoint(0, 0), QPoint(*home))
-                overlay._restore_position()
-                overlay._retry_place()
+                overlay.place.restore()
+                overlay.place._retry()
                 assert (overlay.win.x(), overlay.win.y()) == home, "the drag was overruled"
                 overlay.win._drag_start = None
 
@@ -17835,8 +17835,8 @@ def _overlay_position_is_anchored_to_its_monitor():
                 # so nothing type-checks them on load).
                 ocfg["x"], ocfg["y"] = "left", None
                 ocfg["screen"], ocfg["rel_x"], ocfg["rel_y"] = 17, float("inf"), 2**40
-                overlay._restore_position()
-                assert overlay._on_any_screen()
+                overlay.place.restore()
+                assert overlay.place.on_any_screen()
 
                 # A running download takes over the icon and the tooltip, and
                 # keeps them across a state change — the model is fetched
@@ -17856,7 +17856,7 @@ def _overlay_position_is_anchored_to_its_monitor():
             finally:
                 overlay.destroy()
     finally:
-        overlay_module._screen_key = key
+        overlay_place._screen_key = key
 
 
 def _overlay_icon_size_follows_the_setting():
@@ -17870,6 +17870,7 @@ def _overlay_icon_size_follows_the_setting():
     the size it is really drawn at.
     """
     from listen_to_me.overlay import ICON_SIZES, Overlay, icon_size
+    from listen_to_me.overlay_place import _default_corner
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
 
@@ -17922,7 +17923,8 @@ def _overlay_icon_size_follows_the_setting():
             from PySide6.QtGui import QGuiApplication
 
             geo = QGuiApplication.primaryScreen().availableGeometry()
-            assert (overlay.win.x(), overlay.win.y()) == overlay._default_corner(geo)
+            corner = _default_corner(icon_size("small"), geo)
+            assert (overlay.win.x(), overlay.win.y()) == corner
             assert ocfg["x"] is None and ocfg["y"] is None
         finally:
             overlay.destroy()
@@ -28182,7 +28184,7 @@ def _gui_construction():
         # fires no screenAdded/Removed signal) is brought back by the tick.
         overlay.win.move(-4000, -4000)
         overlay._watchdog_tick()
-        assert overlay._on_any_screen(), "the tick did not rescue a stranded icon"
+        assert overlay.place.on_any_screen(), "the tick did not rescue a stranded icon"
         _healthy_tick()  # healthy again → the episode ends
 
         # A drag in progress is proof the icon is on screen — and a repair
@@ -28324,8 +28326,10 @@ def _gui_construction():
         # "never moved" cannot drift apart.
         from PySide6.QtGui import QGuiApplication as _QGuiApp
 
-        assert (overlay.win.x(), overlay.win.y()) == overlay._default_corner(
-            _QGuiApp.primaryScreen().availableGeometry()
+        from listen_to_me.overlay_place import _default_corner
+
+        assert (overlay.win.x(), overlay.win.y()) == _default_corner(
+            overlay.win.width(), _QGuiApp.primaryScreen().availableGeometry()
         )
 
         dialog = HotkeyCaptureDialog(None)

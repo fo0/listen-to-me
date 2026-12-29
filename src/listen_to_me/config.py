@@ -373,7 +373,7 @@ DEFAULTS: dict = {
         # left on (EDID identity, else the device name) and "rel_x"/"rel_y" are
         # the position inside that monitor. The monitor anchor is what survives
         # a reboot: desktop coordinates move whenever the arrangement, a
-        # resolution or the primary screen changes — see overlay._screen_key.
+        # resolution or the primary screen changes — see overlay_place._screen_key.
         "x": None,
         "y": None,
         "screen": None,
