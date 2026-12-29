@@ -2,7 +2,8 @@
 Settings → Overlay → "Icon style". No microphone and no engine is used for it.
 
 The round icon keeps recording. One with text in it goes through the whole take
-as the app would show it, and then through the next one.
+as the app would show it, and then through the next one, or shows the finished
+text again and again.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QTimer
 
-from .icon_anim import PROCESSING, RECORDING
+from .icon_anim import IDLE, PROCESSING, RECORDING
 from .icon_shapes import ROUND
 from .icon_style_speech import SENTENCE, speech, take
 from .tray import format_duration
@@ -33,26 +34,29 @@ class Shown:
 
 
 class TakePreview(QObject):
-    """`play(icon)` plays on that icon and lets the one before come to rest."""
+    """`play(icon)` plays on that icon and lets the one before come to rest.
+    With `only_text` it has nothing but the finished text, which starts over as
+    soon as it has run through, whatever the settings say about it."""
 
     def __init__(self, parent: QObject):
         super().__init__(parent)
         self.icon: VoiceMicWidget | None = None  # the one that plays
         self.shown: Callable[[], Shown] = Shown  # asked while a take runs
+        self._only_text = False
         self._began = 0.0
         self._finished = False  # the finished text of this take was handed over
         self._feed = QTimer(self)
         self._feed.setInterval(_FEED_MS)
         self._feed.timeout.connect(self._go_on)
 
-    def play(self, icon: VoiceMicWidget | None) -> None:
-        if icon is self.icon:
+    def play(self, icon: VoiceMicWidget | None, only_text: bool = False) -> None:
+        if icon is self.icon and only_text == self._only_text:
             return
         if self.icon is not None:
             self.icon.set_recording(False)
             self.icon.set_processing(False)
             self.icon.drop_transcript()
-        self.icon = icon
+        self.icon, self._only_text = icon, only_text
         if icon is None:
             self._feed.stop()
             return
@@ -68,7 +72,7 @@ class TakePreview(QObject):
         if icon.icon_shape == ROUND:
             icon.set_recording(True)
             return
-        mode, words = take(seconds)
+        mode, words = (IDLE, "") if self._only_text else take(seconds)
         icon.set_recording(mode == RECORDING)
         if mode == RECORDING:
             icon.set_clock(format_duration(seconds))
@@ -85,7 +89,7 @@ class TakePreview(QObject):
         then the next take begins."""
         if not self._finished:
             self._finished = True
-            shown = self.shown()
+            shown = Shown(seconds=0.0) if self._only_text else self.shown()
             if shown.transcript:
                 icon.set_transcript(SENTENCE, shown.seconds)
             icon.set_processing(False)

@@ -850,7 +850,7 @@ def _qss(t: dict) -> str:
        app disables options that another setting overrules — "restore the
        previous clipboard" under clipboard_copy = "always" — so it has to be
        visible that they no longer apply. */
-    QCheckBox:disabled, QRadioButton:disabled {{ color: {t["disabled"]}; }}
+    QCheckBox:disabled, QRadioButton:disabled, QLabel:disabled {{ color: {t["disabled"]}; }}
 
     /* Slider: slim groove, the part up to the value in the accent, a round
        handle. The handle's lighter outline carries it on the dark card, where
