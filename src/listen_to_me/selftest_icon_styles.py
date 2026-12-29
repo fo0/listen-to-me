@@ -6,14 +6,54 @@ from __future__ import annotations
 
 import itertools
 import math
+import types
 
-_STATES = ("idle", "recording", "processing", "download")
+# What the app tells the icon: a take is recorded, it is transcribed, something
+# is downloaded. The first dictation of all starts the download of its model.
+_TOLD = {
+    "idle": (False, False, False),
+    "recording": (True, False, False),
+    "processing": (False, True, False),
+    "download": (False, False, True),
+    "recording, download": (True, False, True),
+    "processing, download": (False, True, True),
+}
+_STATES = list(_TOLD)[:4]
 _FADED = 0.4
 
 
-def _icon(style: str, state: str, size: int = 64):
-    """The icon in `style`, settled in `state` at one certain moment."""
-    from .icon_anim import MODES
+def _run(widget, steps: int, level: float = 0.5) -> None:
+    """Let the animation run for `steps` of 50 ms on a clock of its own, fed
+    with levels as often as the app does it."""
+    from . import icon_anim
+
+    anim, real = widget.anim, icon_anim.time
+    now = anim._t0 + anim.t
+    icon_anim.time = types.SimpleNamespace(perf_counter=lambda: now)
+    try:
+        for _ in range(steps):
+            now += 0.05
+            widget.set_levels_full(level * 1.1, level * 0.9, level * 0.7, level)
+            widget._on_tick()
+    finally:
+        icon_anim.time = real
+
+
+def _bring(widget, state: str, level: float = 0.5, progress: float | None = 0.42):
+    """Tell the icon to go to `state`, wait until it is there, and stop it at
+    one certain moment."""
+    recording, processing, download = _TOLD[state]
+    widget.set_recording(recording)
+    widget.set_processing(processing)
+    widget.set_progress(progress, active=download)
+    _run(widget, 60, level)
+    anim = widget.anim
+    anim.t, anim.spin, anim.counter_spin, anim.phase, anim.jitter = 4.4, 4.0, -3.0, 13.6, 0.0
+    return widget
+
+
+def _icon(style: str, state: str, size: int = 64, **told):
+    """A new icon in `style`, brought to `state`."""
     from .selftest import _ensure_qapp
     from .voice_mic_widget import VoiceMicWidget
 
@@ -21,16 +61,7 @@ def _icon(style: str, state: str, size: int = 64):
     widget = VoiceMicWidget()
     widget.setFixedSize(size, size)
     widget.set_icon_style(style)
-    widget.set_recording(state == "recording")
-    widget.set_processing(state == "processing")
-    if state in ("download", "unknown"):
-        widget.set_progress(0.42 if state == "download" else None)
-    anim = widget.anim
-    anim.weights = {mode: float(mode == anim.mode) for mode in MODES}
-    anim.t, anim.spin, anim.counter_spin, anim.phase = 4.4, 4.0, -3.0, 13.6
-    if state == "recording":
-        anim.low, anim.mid, anim.high, anim.volume, anim.peak = 0.55, 0.45, 0.35, 0.5, 0.6
-    return widget
+    return _bring(widget, state, **told)
 
 
 def _picture(widget, ratio: float = 1.0) -> tuple[bytes, int]:
@@ -51,6 +82,11 @@ def _difference(a: bytes, b: bytes) -> float:
     """Mean difference per channel, 0 to 255."""
     assert len(a) == len(b)
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+def _redness(picture: bytes) -> float:
+    """How much more red than blue there is, per pixel."""
+    return (sum(picture[2::4]) - sum(picture[0::4])) / (len(picture) // 4)
 
 
 def _styles() -> list[str]:
@@ -88,6 +124,41 @@ def styles_and_states_look_different() -> None:
             assert _difference(a, b) > 2.0, (one, other, _difference(a, b))
 
 
+def icon_shows_what_it_is_told() -> None:
+    """From the calls of the app to the pixels: every state is reached from
+    another one with nothing left of that; an icon that waits moves; the voice
+    and a download show how much; and one that listens says so under a download
+    too."""
+    for style in _styles():
+        def picture(state: str, **told) -> bytes:
+            return _picture(_icon(style, state, **told))[0]
+
+        widget = _icon(style, "idle")
+        for state in [*_TOLD, "idle"]:
+            _picture(widget)
+            shown = _picture(_bring(widget, state))[0]
+            rest = _difference(shown, picture(state))
+            assert rest < 0.05, (style, state, "something is left of the last state", rest)
+            if state in ("idle", "processing"):  # no voice, no number to move it
+                _run(widget, 8)
+                assert _picture(widget)[0] != shown, (style, state, "it stands still")
+        assert picture("processing, download") == picture("download"), style
+
+        both = "recording, download"
+        # The last number is about half of what the picture changes by, and more
+        # than what is left if only a part of the icon answers.
+        for what, one, other, enough in (
+            ("voice", ("recording", {"level": 0.0}), ("recording", {"level": 0.9}), 5.0),
+            ("progress", ("download", {"progress": 0.1}), ("download", {"progress": 0.9}), 8.0),
+            ("voice under a download", (both, {"level": 0.0}), (both, {"level": 0.9}), 1.2),
+        ):
+            a, b = (picture(state, **told) for state, told in (one, other))
+            assert _difference(a, b) > enough, (style, what, "is not seen", _difference(a, b))
+        if style != "standard":  # there the voice alone tells of the take
+            redder = _redness(picture(both, level=0.0)) - _redness(picture("download"))
+            assert redder > 5.0, (style, "a silent take under a download is not seen", redder)
+
+
 def nothing_is_cut_off_at_the_edge() -> None:
     """At full volume the icon is at its largest and still leaves the outermost
     pixel empty. One widget goes through all sizes and screen scalings here: a
@@ -96,6 +167,8 @@ def nothing_is_cut_off_at_the_edge() -> None:
     Not the standard style: its ring reaches the edge at a volume that stays
     near the maximum, and it is to look the way it always has."""
     for style in _layered():
+        small, large = _icon(style, "recording", 48), _icon(style, "recording", 96)
+        assert _picture(small, 2.0) == _picture(large), (style, "not in the screen's pixels")
         moved = _icon(style, "recording")
         anim = moved.anim
         anim.low = anim.mid = anim.high = anim.volume = anim.peak = 1.0
@@ -162,7 +235,7 @@ def unknown_download_size_is_no_number() -> None:
     """Nobody knows how far a download of unknown size is: the icon shows dots
     and something that circles, never a number, a level or what it was before."""
     for style in _styles():
-        widget = _icon(style, "unknown", 96)
+        widget = _icon(style, "download", 96, progress=None)
         first = _picture(widget)
         known = _icon(style, "download", 96)
         assert _text_height(_picture(known)) >= 12, (style, "the number is missing")
@@ -202,6 +275,7 @@ def hidden_icon_does_not_tick() -> None:
 LIGHT_CHECKS = [
     ("every icon style has its own painter", every_style_has_its_own_painter),
     ("icon styles and states look different", styles_and_states_look_different),
+    ("icon shows what it is told", icon_shows_what_it_is_told),
     ("no icon style is cut off at the edge", nothing_is_cut_off_at_the_edge),
     ("standard icon's microphone is symmetrical", standard_microphone_is_symmetrical),
     ("icon fade applies to the finished picture", fade_applies_to_the_finished_picture),

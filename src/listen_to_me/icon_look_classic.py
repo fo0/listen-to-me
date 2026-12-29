@@ -106,18 +106,20 @@ class ClassicLook:
         frame, weights = self._frame, anim.weights
         canvas.scale(_FIT, _FIT)
         frame.layer(canvas, "knob", None, self._draw_knob)
-        recording = weights[RECORDING]
-        if recording > 0.02:
-            ring(canvas, 29.0, 1.3, color((255, 74, 79), 0.95 * recording))
+        take = anim.outside[RECORDING]
+        if take > 0.02:
+            ring(canvas, 29.0, 1.3, color((255, 74, 79), 0.95 * take))
         self._draw_leds(canvas, anim)
 
-        tint = by_mode(weights, _GLYPH)
-        hot = recording * (0.35 + 0.5 * anim.volume) + weights[PROCESSING] * 0.35
+        tint, progress = by_mode(weights, _GLYPH), weights[PROGRESS]
+        # Under a download the glow is all that moves with the voice.
+        hot = (take * (0.35 + (0.5 + 0.4 * progress) * anim.volume)
+               + weights[PROCESSING] * 0.35)
         if hot > 0.01:
+            glow = by_mode(anim.outside, _GLYPH)
             disc(canvas, 20.0, radial(0, -1, 20, [
-                (0.0, color(tint, 0.5 * hot)), (1.0, color(tint, 0.0)),
+                (0.0, color(glow, 0.5 * hot)), (1.0, color(glow, 0.0)),
             ]))
-        progress = weights[PROGRESS]
         if progress < 0.98:
             frame.layer(canvas, "mic", tint, lambda layer: self._draw_mic(layer, tint),
                         1.0 - progress)

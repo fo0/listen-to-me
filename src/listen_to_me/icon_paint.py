@@ -9,7 +9,8 @@ frame, so that only what really moves is drawn 30 to 60 times a second.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Hashable, Iterable
+from collections.abc import Callable, Hashable, Iterable, Iterator
+from contextlib import contextmanager
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
@@ -21,6 +22,7 @@ from PySide6.QtGui import (
     QGradient,
     QImage,
     QLinearGradient,
+    QPaintDevice,
     QPainter,
     QPainterPath,
     QPen,
@@ -65,7 +67,19 @@ def by_mode(weights: dict[str, float], colors: dict[str, Rgb]) -> Rgb:
     )
 
 
-# --------------------------------------------------------- brushes and strokes
+# --------------------------------------------------------- painters and strokes
+
+
+@contextmanager
+def painting(device: QPaintDevice) -> Iterator[QPainter]:
+    """A painter on `device` that is closed whatever happens: one that is still
+    open when its device goes takes the whole process down, so not even an
+    error in a style may leave one."""
+    painter = QPainter(device)
+    try:
+        yield painter
+    finally:
+        painter.end()
 
 
 def _filled(gradient: QGradient, stops: Stops) -> QBrush:
@@ -231,17 +245,13 @@ class Frame:
         )
 
     def _draw_on(self, image: QImage, draw: Callable[[QPainter], None], font: QFont) -> None:
-        canvas = QPainter(image)
-        try:
+        with painting(image) as canvas:
             canvas.setFont(font)
             canvas.setRenderHint(QPainter.RenderHint.Antialiasing)
             middle = self.scale * UNITS / 2.0
             canvas.translate(middle, middle)
             canvas.scale(self.scale, self.scale)
             draw(canvas)
-        finally:
-            # An image that goes while a painter is open on it is a crash.
-            canvas.end()
 
     def layer(self, canvas: QPainter, name: str, version: Hashable,
               draw: Callable[[QPainter], None], opacity: float = 1.0, zoom: float = 1.0) -> None:

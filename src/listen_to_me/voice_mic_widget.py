@@ -19,7 +19,6 @@ Signal(float, float, float) connection instead of calling it directly.
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QTimer, Slot
-from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QWidget
 
 from .icon_anim import IconAnimation, clamp01
@@ -27,6 +26,7 @@ from .icon_look_classic import ClassicLook
 from .icon_look_fancy import FancyLook
 from .icon_look_modern import ModernLook
 from .icon_look_standard import StandardLook
+from .icon_paint import painting
 from .icon_styles import DEFAULT_ICON_STYLE, icon_style
 
 _TICK_MS_RECORDING = 16  # ~60 fps while the icon follows the live levels
@@ -131,10 +131,5 @@ class VoiceMicWidget(QWidget):
         self.update()
 
     def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        try:
+        with painting(self) as painter:
             self._look.paint(painter, self.width(), self.height(), self.anim, self._opacity)
-        finally:
-            # A painter that is still open when its device goes takes the whole
-            # process down, so not even an error in a style may leave one.
-            painter.end()

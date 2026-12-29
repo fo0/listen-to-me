@@ -108,13 +108,13 @@ class ModernLook:
         self._frame.paint(painter, width, height, opacity, lambda canvas: self._draw(canvas, anim))
 
     def _draw(self, canvas: QPainter, anim: IconAnimation) -> None:
-        weights = anim.weights
+        weights, outside = anim.weights, anim.outside
         half = _HALF * (
             1.0
-            + 0.05 * weights[RECORDING] * anim.volume
+            + 0.05 * outside[RECORDING] * anim.volume
             + 0.008 * weights[IDLE] * math.sin(anim.t * 1.4)
         )
-        top, bottom = by_mode(weights, _TOP), by_mode(weights, _BOTTOM)
+        top, bottom = by_mode(outside, _TOP), by_mode(outside, _BOTTOM)
 
         self._draw_waves(canvas, anim, half, color(mix(top, bottom, 0.35)))
         self._frame.layer(canvas, "shadow", None, _draw_shadow,

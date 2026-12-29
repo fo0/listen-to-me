@@ -17,18 +17,11 @@ from PySide6.QtGui import (
 from .icon_anim import (
     IDLE, PROCESSING, PROGRESS, RECORDING, IconAnimation, lerp, progress_label, smoothstep,
 )
+from .icon_fancy_tints import Tints
 from .icon_paint import (
-    CENTER, WHITE, Frame, Number, Rgb, by_mode, color, disc, linear, mic_stand, mix, per_mode,
-    radial, ring, round_pen,
+    CENTER, WHITE, Frame, Number, color, disc, linear, mic_stand, painting, radial, ring,
+    round_pen,
 )
-
-_LIGHTS = (
-    per_mode("#6a4dff", "#ff2454", "#ffb21f", "#2f7bff"),
-    per_mode("#12c7e8", "#ff6a1f", "#ff7a18", "#19b8ff"),
-    per_mode("#16d08a", "#e8309c", "#ffd873", "#3ce0d0"),
-    per_mode("#ff5e8a", "#ffb03a", "#ff9d2e", "#6a5bff"),
-)
-_BASE = per_mode("#101240", "#2e0512", "#2c1504", "#04122e")
 
 _MAX_RADIUS = 27.0  # of the ball, at full volume
 _AURA_OFFSET = 3.5  # how far the lobes of the aura sit off the middle
@@ -52,42 +45,12 @@ _SPARKS = [
 ]
 
 
-def _spot(tint: Rgb, stops: tuple[tuple[float, float], ...]) -> QBrush:
-    """A round light of radius 1 around the origin."""
-    return radial(0, 0, 1, [(at, color(tint, alpha)) for at, alpha in stops])
-
-
-class _Tints:
-    """The colours of one mode (or of a moment between two) as ready brushes.
-    Kept while the mode lasts, which is nearly always."""
-
-    def __init__(self, weights: dict[str, float]) -> None:
-        lights = [by_mode(weights, table) for table in _LIGHTS]
-        self.base = color(by_mode(weights, _BASE))
-        self.aura = [_spot(c, ((0, 1), (0.64, 0.8), (1, 0))) for c in lights[:3]]
-        self.blobs = [_spot(c, ((0, 1), (0.45, 0.5), (1, 0))) for c in lights]
-        fade = ((0.0, 0.0), (0.24, 1.0), (0.76, 1.0), (1.0, 0.0))
-        self.ribbons = [
-            tuple(
-                linear(-1, 0, 1, 0, [(at, color(mix(c, WHITE, white), a)) for at, a in fade])
-                for white in (0.25, 0.82)
-            )
-            for c in lights[:3]
-        ]
-        self.sheen = mix(lights[1], WHITE, 0.62)
-        rim = QConicalGradient(CENTER, 0.0)
-        for i, light in enumerate((0, 3, 2, 1, 0)):
-            rim.setColorAt(i / 4, color(mix(lights[light], WHITE, 0.35), 0.95))
-        self.rim = QBrush(rim)
-        self.sparks = [(color(c, 0.35), color(mix(c, WHITE, 0.6))) for c in lights]
-
-
 class FancyLook:
     def __init__(self) -> None:
         self._frame = Frame()
         self._number = Number()
         self._tints_key: tuple[float, ...] = ()
-        self._tints: _Tints | None = None
+        self._tints: Tints | None = None
         # The aura and the blobs have no edges anywhere. Painted at one pixel
         # per unit and scaled up they look the same and cost a tenth.
         self._aura = QImage(64, 64, QImage.Format.Format_ARGB32_Premultiplied)
@@ -95,15 +58,15 @@ class FancyLook:
 
     def paint(self, painter: QPainter, width: float, height: float, anim: IconAnimation,
               opacity: float) -> None:
-        key = tuple(anim.weights.values())
+        key = (*anim.weights.values(), anim.take)
         if key != self._tints_key:
-            self._tints_key, self._tints = key, _Tints(anim.weights)
+            self._tints_key, self._tints = key, Tints(anim)
         self._frame.paint(painter, width, height, opacity, lambda canvas: self._draw(canvas, anim))
 
     def _draw(self, canvas: QPainter, anim: IconAnimation) -> None:
         weights, tints = anim.weights, self._tints
-        recording, processing = weights[RECORDING], weights[PROCESSING]
-        radius = (23.4 + recording * (0.6 + 3.0 * anim.volume)
+        processing = weights[PROCESSING]
+        radius = (23.4 + anim.outside[RECORDING] * (0.6 + 3.0 * anim.volume)
                   + weights[IDLE] * 0.35 * math.sin(anim.t * 1.3))
         canvas.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self._paint_aura(anim)
@@ -141,32 +104,30 @@ class FancyLook:
     def _paint_aura(self, anim: IconAnimation) -> None:
         """One lobe per band, turning around the ball."""
         self._aura.fill(Qt.GlobalColor.transparent)
-        soft = QPainter(self._aura)
-        recording = anim.weights[RECORDING]
-        soft.setOpacity(0.2 + recording * (0.12 + 0.55 * anim.volume)
-                        + anim.weights[PROCESSING] * 0.18)
         # Half a unit less than there is room for: scaling up spreads it.
         size = self._frame.reach - 0.5 - _AURA_OFFSET
-        for i, brush in enumerate(self._tints.aura):
-            angle = anim.spin * 0.8 + i * math.tau / 3
-            _soft_spot(soft, brush, 32 + math.cos(angle) * _AURA_OFFSET,
-                       32 + math.sin(angle) * _AURA_OFFSET, size)
-        soft.end()
+        with painting(self._aura) as soft:
+            soft.setOpacity(0.2 + anim.outside[RECORDING] * (0.12 + 0.55 * anim.volume)
+                            + anim.weights[PROCESSING] * 0.18)
+            for i, brush in enumerate(self._tints.aura):
+                angle = anim.spin * 0.8 + i * math.tau / 3
+                _soft_spot(soft, brush, 32 + math.cos(angle) * _AURA_OFFSET,
+                           32 + math.sin(angle) * _AURA_OFFSET, size)
 
     def _paint_blobs(self, anim: IconAnimation, radius: float) -> None:
         self._blobs.fill(self._tints.base)
-        soft = QPainter(self._blobs)
-        soft.setCompositionMode(_PLUS)
         recording, processing = anim.weights[RECORDING], anim.weights[PROCESSING]
-        for i, level in enumerate((anim.low, anim.mid, anim.high, anim.volume)):
-            angle = (anim.counter_spin if i % 2 else anim.spin) + i * 1.75
-            away = (radius * (0.5 + 0.12 * math.sin(anim.t * (0.7 + i * 0.23) + i))
-                    * lerp(1.0, 0.75, processing))
-            size = radius * (0.92 + 0.1 * math.sin(anim.t * 0.9 + i * 2) + 0.3 * level * recording)
-            soft.setOpacity(0.8 + 0.2 * level * recording)
-            _soft_spot(soft, self._tints.blobs[i], 28 + math.cos(angle) * away,
-                       28 + math.sin(angle) * away * lerp(0.9, 1.0, processing), size)
-        soft.end()
+        with painting(self._blobs) as soft:
+            soft.setCompositionMode(_PLUS)
+            for i, level in enumerate((anim.low, anim.mid, anim.high, anim.volume)):
+                angle = (anim.counter_spin if i % 2 else anim.spin) + i * 1.75
+                away = (radius * (0.5 + 0.12 * math.sin(anim.t * (0.7 + i * 0.23) + i))
+                        * lerp(1.0, 0.75, processing))
+                size = radius * (0.92 + 0.1 * math.sin(anim.t * 0.9 + i * 2)
+                                 + 0.3 * level * recording)
+                soft.setOpacity(0.8 + 0.2 * level * recording)
+                _soft_spot(soft, self._tints.blobs[i], 28 + math.cos(angle) * away,
+                           28 + math.sin(angle) * away * lerp(0.9, 1.0, processing), size)
 
     def _draw_whirl(self, canvas: QPainter, anim: IconAnimation, radius: float,
                     strength: float) -> None:
@@ -270,7 +231,7 @@ class FancyLook:
         ]))
 
     def _draw_sparks(self, canvas: QPainter, anim: IconAnimation, radius: float) -> None:
-        shown = (anim.weights[RECORDING] * smoothstep(0.12, 0.5, anim.peak)
+        shown = (anim.outside[RECORDING] * smoothstep(0.12, 0.5, anim.peak)
                  + anim.weights[PROCESSING] * 0.8)
         if shown <= 0.02:
             return

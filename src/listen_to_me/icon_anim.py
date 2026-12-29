@@ -49,6 +49,11 @@ def progress_label(fraction: float | None) -> str:
     return "…" if fraction is None else f"{int(fraction * 100)}%"
 
 
+def _fade(weight: float, target: float, step: float) -> float:
+    weight += (target - weight) * step
+    return target if abs(target - weight) < _FADE_DONE else weight
+
+
 class IconAnimation:
     """The animation state of one floating icon. `tick()` moves it on."""
 
@@ -74,6 +79,7 @@ class IconAnimation:
         self.phase = 0.0  # rad, the travelling of a wave
         self.jitter = 0.0  # slow random drift, so that no motion repeats
         self.weights = {mode: float(mode == IDLE) for mode in MODES}
+        self.take = 0.0  # like a weight: a take runs, seen or under a download
 
         self._t0 = time.perf_counter()
         self._levels = (0.0, 0.0, 0.0, 0.0)
@@ -83,13 +89,24 @@ class IconAnimation:
 
     @property
     def mode(self) -> str:
-        """The mode that is shown. A running download wins over transcribing:
-        the model is fetched while the take is already being processed."""
+        """The mode that is shown. A running download wins: the first take of all
+        starts it, and nothing comes of that take until the model is there."""
         if self.progress_active:
             return PROGRESS
         if self.processing:
             return PROCESSING
         return RECORDING if self.recording else IDLE
+
+    @property
+    def outside(self) -> dict[str, float]:
+        """`weights` for whatever surrounds the display of a download. It stays
+        with a take that runs meanwhile: an icon that listens has to say so."""
+        covered = self.weights[PROGRESS] * self.take
+        return {
+            **self.weights,
+            RECORDING: self.weights[RECORDING] + covered,
+            PROGRESS: self.weights[PROGRESS] - covered,
+        }
 
     @property
     def sweep(self) -> float:
@@ -119,7 +136,7 @@ class IconAnimation:
         self.peak = max(self.volume, self.peak - dt * _PEAK_FALL)
 
         self._fade_modes(dt)
-        recording, processing = self.weights[RECORDING], self.weights[PROCESSING]
+        recording, processing = self.take, self.weights[PROCESSING]
         turn = dt * (0.35 + 1.5 * recording * (0.4 + self.volume) + 3.4 * processing)
         self.spin += turn
         self.counter_spin += turn * lerp(-0.75, 1.0, processing)
@@ -148,6 +165,5 @@ class IconAnimation:
         shown = self.mode
         step = 1.0 - math.exp(-dt / _FADE_SECONDS)
         for mode, weight in self.weights.items():
-            target = 1.0 if mode == shown else 0.0
-            weight += (target - weight) * step
-            self.weights[mode] = target if abs(target - weight) < _FADE_DONE else weight
+            self.weights[mode] = _fade(weight, float(mode == shown), step)
+        self.take = _fade(self.take, float(self.recording and not self.processing), step)

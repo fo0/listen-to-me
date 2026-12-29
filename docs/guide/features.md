@@ -182,7 +182,9 @@ Everything Listen To Me does, in detail. The short version is in the
   the percentage in the middle**, so a multi-minute first download is
   visible at a glance instead of behind a notification that has long since
   disappeared. When the total size cannot be determined it shows a rotating
-  sweep instead of a made-up number. The tray tooltip carries the same line,
+  sweep instead of a made-up number. A recording that runs meanwhile can still be
+  seen: the icon moves with your voice, and in every style but Standard it
+  is red around the number. The tray tooltip carries the same line,
   for when the floating icon is switched off — and with the transcript anchored
   to the mouse pointer the previews keep working with the icon off as well, so
   switching it off costs you neither the download progress nor the text.
