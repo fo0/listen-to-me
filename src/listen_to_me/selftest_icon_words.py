@@ -20,13 +20,13 @@ _ENDLESS = "Donaudampfschifffahrtsgesellschaftskapitänsmütze" * 3
 # ------------------------------------------------------------------ the tools
 
 
-def _bare(shape: str, size: int = 64):
-    """An icon at rest on which only the words are painted."""
+def _bare(shape: str, size: int = 64, ink=None):
+    """An icon at rest on which only the words are painted, plainly or in `ink`."""
     from .icon_wide import Ink, WideLook
     from .icon_wide_standard import StandardWide
 
     class Bare(WideLook):
-        INK = Ink()
+        INK = ink or Ink()
         PLACES = StandardWide.PLACES
 
         def _draw(self, canvas, anim) -> None:
@@ -104,14 +104,19 @@ def _lines(widget) -> list[list[str]]:
             for row in range(len(page.lines))]
 
 
-def _fresh(shape: str, text: str, ratio: float = 2.0) -> bytes:
-    """What an icon paints that has never said anything but `text`."""
-    widget = _bare(shape)
+def _said(shape: str, text: str, ratio: float = 2.0, ink=None):
+    """An icon at rest that has never said anything but `text`."""
+    widget = _bare(shape, ink=ink)
     widget.set_recording(True)
     widget.set_live_text(text)
     _picture(widget, ratio)
     _wait(widget, 4)
-    return _picture(widget, ratio)[0]
+    return widget
+
+
+def _fresh(shape: str, text: str, ratio: float = 2.0) -> bytes:
+    """What an icon paints that has never said anything but `text`."""
+    return _picture(_said(shape, text, ratio), ratio)[0]
 
 
 # ----------------------------------------------------------------- the checks
@@ -120,8 +125,9 @@ def _fresh(shape: str, text: str, ratio: float = 2.0) -> bytes:
 def a_line_starts_at_one_end_and_keeps_the_other() -> None:
     """What was said first stands at the start of the line. Once there is more
     than fits, the last words stand at its end and the others leave softly. In
-    a script from right to left it is the other way round."""
-    for sign, word in ((1, _WORD), (-1, _WORD_FROM_RIGHT)):
+    a script from right to left it is the other way round, and a word of the
+    other direction has its place there like every other."""
+    for sign, word, other in ((1, _WORD, _WORD_FROM_RIGHT), (-1, _WORD_FROM_RIGHT, _WORD)):
         widget = _bare("line")
         widget.set_recording(True)
         widget.set_live_text(word)
@@ -137,13 +143,39 @@ def a_line_starts_at_one_end_and_keeps_the_other() -> None:
         assert frames[-1][end - 4] > 250, (word, "a new word does not come in")
         assert min(min(seen[2:20]) for seen in frames) > 250, (word, "the first word flickers")
 
-        widget.set_live_text(" ".join([word] * 9))
-        _wait(widget, 3)
-        seen = _strength(widget)[::sign]
-        assert min(seen[-20:-2]) > 250, (word, "the last word is not at the end", seen[-20:])
+        gap = frames[-1].index(0)
+        first = _columns(widget)[::sign][:gap]
+        widget.set_live_text(f"{word} {word}!!!")
+        for _ in _frames(widget, 0.4):
+            assert _columns(widget)[::sign][:gap] == first, (word, "the next word lies on it")
+        widget.set_live_text(word)
+        way = [max(_strength(widget)[::sign][gap:]) for _ in _frames(widget, 0.4)]
+        assert max(a - b for a, b in zip([255, *way], way)) < 80, (word, "it does not fade", way)
+        assert not way[-1], (word, "the last word stays", way)
+        widget.set_live_text(f"{word} {other}")
+        _wait(widget, 1)
+        ink = sum(_columns(widget))
+        alone = [sum(_columns(_said("line", one))) for one in (word, other)]
+        assert abs(ink - sum(alone)) < 0.04 * ink, (word, other, "are not both there", ink, alone)
+
+        for last in (other, word):
+            widget.set_live_text(" ".join([word] * 8 + [last]))
+            _wait(widget, 3)
+            seen = _strength(widget)[::sign]
+            assert min(seen[-20:-2]) > 250, (word, last, "is not at the end", seen[-20:])
         # 15 units are 30 pixels here.
         assert seen[1] < 40 and 60 < max(seen[10:20]) < 200 < max(seen[32:60]), (
             word, "no soft end", seen[:60])
+
+        # Of several new words one comes after the other.
+        widget.set_live_text("")
+        _wait(widget, 1)
+        widget.set_live_text(" ".join([word[0]] * 4))
+        frames = [_strength(widget)[::sign] for _ in _frames(widget, 0.6)]
+        there = [x for x, strong in enumerate(frames[-1]) if strong > 250]
+        came = [next(i for i, seen in enumerate(frames) if seen[x] > 128)
+                for x in (there[0], there[-1])]
+        assert came[1] >= came[0] + 3, (word, "all come at once", came)
 
 
 def corrected_text_keeps_its_place() -> None:
@@ -239,6 +271,46 @@ def rounds_of_a_recogniser_can_be_read_along() -> None:
     assert min(way[20:]) > 0.0, ("it stops", way)
     assert max(abs(a - b) for a, b in zip(way, way[1:])) <= 1.0, ("it jerks", way)
 
+    # Only a capital is another: the word goes over into it without a gap.
+    widget = _said("line", "HH hHHH HH")
+    word = _flow(widget)._page.words[1]
+    widget.set_live_text("HH HHHH HH")
+    for _ in _frames(widget, 0.5):
+        seen = min(_strength(widget)[int(word.left) + 4 : int(word.right) - 12])
+        assert seen > 100, ("a word that got a capital is gone meanwhile", seen)
+
+    # A word that is far from where it was does not run across those that come
+    # in between: it comes in where it is now.
+    text = "so go"
+    while (page := _flow(_said("line", text))._page).words[-1].left < 0.55 * page.room:
+        text = f"so {text}"
+    widget = _said("line", "go")
+    widget.set_live_text(text)
+    places = {round(_flow(widget)._seen_at(_flow(widget)._page.words[-1])[0])
+              for _ in _frames(widget, 0.5)}
+    assert not _flow(widget).cut_off and len(places) == 1, ("a word runs across", places)
+
+    # What was corrected and has faded away is not kept until the talking stops.
+    for count in range(20):
+        widget.set_live_text(" ".join([*more, *map(str, range(count)), "or", "so"]))
+        _wait(widget, 0.3)
+        flow = _flow(widget)
+        assert widget._look.moving, "nothing runs"
+        assert all(flow._now - ghost.since < 0.5 for ghost in flow._ghosts), "it is still kept"
+
+    # The end is taken back, all that was in sight or all but a short word: the
+    # line is not empty until the rest has run in from outside.
+    for said, more, stopped in ((_OFFER, " Thank you all for watching and see you again", False),
+                                (f"{_OFFER} It is at 5", "", True)):
+        widget = _said("line", said + more)
+        widget.set_live_text(said + more, stopped=stopped)
+        _wait(widget, 4)
+        widget.set_live_text(said)
+        full = sum(_columns(_said("line", said)))
+        ink = [sum(_columns(widget)) / full for _ in _frames(widget, 2)]
+        empty = sum(one < 0.4 for one in ink) * _TICK
+        assert empty < 0.25 and ink[-1] > 0.98, (said, "is empty for", empty, ink)
+
     widget = _bare("card")
     widget.set_recording(True)
     for i, words in enumerate(rounds):
@@ -292,6 +364,18 @@ def card_never_breaks_a_line_anew() -> None:
         off = middle - widget._look.places.words[2]
         assert abs(off) < 3, (count, "is not in the middle", off, inked)
         assert (inked[-1] - inked[0] < 30) == (len(now) == 1), (count, now, inked)
+
+    # One word more in front, and another has to go down to the next line. It
+    # comes in there: nothing flies from one line to the other.
+    page = _flow(_said("card", "llll"))._page
+    long = "l" * int(0.46 * page.room / (page.words[0].right / 4))
+    widget = _said("card", f"{long} or {long} a b")
+    widget.set_live_text(f"{long} {long} or {long} a b")
+    for _ in _frames(widget, 1):
+        flow = _flow(widget)
+        rows = [flow._seen_at(word)[1] - word.line * flow._page.pitch for word in flow._page.words]
+        assert max(rows) - min(rows) < 2, ("a word flies to the next line", _lines(widget), rows)
+    assert _lines(widget) == [[long, long], ["or", long, "a", "b"]], _lines(widget)
 
 
 def transcript_can_be_read_to_its_end() -> None:
@@ -357,6 +441,22 @@ def transcript_can_be_read_to_its_end() -> None:
     _wait(widget, 0.8)
     assert min(_strength(widget)[2:20]) > 250, "it does not start at its beginning"
 
+    # Its end was in sight: that goes before the beginning comes in, without a
+    # jump, and never can two texts be read on top of each other.
+    for shape in ("line", "card"):
+        widget = _said(shape, f"{_OFFER} {_OFFER} {_OFFER}")
+        widget.show()
+        before = _columns(widget)
+        widget.set_transcript(f"{_OFFER} {_OFFER} {_OFFER}", 1)
+        widget.set_recording(False)
+        for _ in _frames(widget, 0.8):
+            now, was = _columns(widget), before
+            before = now
+            jump = sum(map(abs, map(int.__sub__, now, was))) / max(sum(was), sum(now))
+            assert jump < 0.5, (shape, "the transcript is there at once", jump)
+            seen = sorted(layer.strength for layer in widget._look._words._layers)
+            assert not seen[:-1] or seen[-2] < 0.25, (shape, "two texts at once", seen)
+
     # The text so far was all of it: it only gets bright again, and the time the
     # app wants is kept.
     for shape in ("line", "card"):
@@ -401,6 +501,18 @@ def too_long_a_hotkey_ends_softly() -> None:
             assert not any(seen[end + math.ceil(size * ratio / 40) :]), (shape, size, "runs out")
             assert max(seen[end - 3 : end]) < 90 < 200 < max(seen[end // 2 : end - 20]), (
                 shape, size, ratio, "is cut off", seen[end - 30 : end])
+
+    # Beside the number of a download there is not always room for all the words.
+    # Then it is one of them, not all in smaller letters or without their end.
+    for size, ratio in ((48, 1.0), (64, 2.0)):
+        widget = _bare("line", size)
+        widget.set_progress(0.42, active=True)
+        _picture(widget, ratio)
+        _wait(widget, 1)
+        text, page = _flow(widget).text, _flow(widget)._page
+        wanted = max(11.0, page.slot.size * size / 64) * ratio
+        assert " " not in text or page.over < 0.03 * page.room and page.pixels > 0.9 * wanted - 1, (
+            size, ratio, text, page.over, page.pixels, wanted)
 
 
 def voice_makes_room_for_the_clock() -> None:
@@ -451,6 +563,8 @@ def words_at_rest_are_still_and_sharp() -> None:
     scaling of Windows. They come to rest without a last hop."""
     from PySide6.QtGui import QFont, QImage, QPainter
 
+    from .icon_wide import Ink
+
     for ratio in (1.0, 1.25, 1.5, 1.75, 2.0):
         widget = _bare("line")
         widget.set_recording(True)
@@ -496,6 +610,22 @@ def words_at_rest_are_still_and_sharp() -> None:
         # Of a long text only the part around the room is kept.
         size = sum(line._picture.sizeInBytes() for line in flow._page.lines if line._picture)
         assert size + flow._stage.image.sizeInBytes() < 300_000, (ratio, size)
+
+    # On a card no more than the two lines in sight, whatever was seen before.
+    widget = _said("card", _OFFER)
+    widget.set_live_text(" ".join([_OFFER] * 3))
+    for _ in _frames(widget, 4):
+        _picture(widget, 2.0)
+    kept = [row for row, line in enumerate(_flow(widget)._page.lines) if line._picture]
+    assert kept == [_flow(widget)._top, _flow(widget)._top + 1], ("lines that are gone", kept)
+
+    # What the ink of a style has around the letters is painted: a halo on all
+    # sides, a shade below.
+    plain = _inked(*_picture(_said("line", _WORD), 2.0))
+    halo = _inked(*_picture(_said("line", _WORD, ink=Ink(glow=0.5)), 2.0))
+    shade = _inked(*_picture(_said("line", _WORD, ink=Ink(shade=0.5)), 2.0))
+    assert halo[1] >= plain[1] + 2 and halo[2] >= plain[2] + 2, ("no halo", halo[1:], plain[1:])
+    assert shade[1] == plain[1] and shade[2] > plain[2], ("no shade", shade[1:], plain[1:])
 
 
 def words_keep_their_place_on_another_screen() -> None:
@@ -619,6 +749,12 @@ def caption_knows_what_is_to_be_read() -> None:
     assert says() == (None, "0:01")
     widget.set_live_text("Yes,\n  gladly")
     assert says() == ((LIVE, "", "Yes, gladly"), None)
+    widget.set_live_text("Yes, gladly", stopped=True)
+    assert says() == ((LIVE, "", "Yes, gladly (live text stopped)"), None)
+    # Too long a text loses its beginning, but not up to the only blank in it.
+    widget.set_live_text("日本語のテキストは続きます" * 30 + " はい")
+    assert len(says()[0][2]) > 200 and says()[0][2].endswith(" はい"), says()
+    widget.set_live_text("Yes,\n  gladly")
     widget.set_progress(0.42, active=True)
     assert says() == ((LOAD, "42%", "Downloading model"), None)
     widget.set_progress(None, active=False)
