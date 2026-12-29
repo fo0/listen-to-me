@@ -1,0 +1,72 @@
+name: Temporary Windows check
+
+# TEMPORARY (#577): records the pictures of the README on a real Windows desktop.
+# Removed again before the pull request is opened.
+
+on:
+  push:
+    branches: [claude/fervent-wright-s8n4p5]
+    paths:
+      - .github/workflows/tmp-windows-check.yml
+      - "scripts/tmp_windows/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmp-windows-check
+  cancel-in-progress: true
+
+jobs:
+  pictures:
+    name: ${{ matrix.what.parts }} ${{ matrix.what.style }} ${{ matrix.what.shape }}, ${{ matrix.what.model }} ${{ matrix.what.threads }}, take ${{ matrix.what.take }}
+    runs-on: windows-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        what:
+          - { parts: film, style: fancy, shape: card, scale: "1.75", model: tiny, threads: 3, take: 1 }
+          - { parts: film, style: fancy, shape: card, scale: "1.75", model: tiny, threads: 3, take: 2 }
+          - { parts: film, style: fancy, shape: card, scale: "1.75", model: tiny, threads: 2, take: 3 }
+          - { parts: film, style: fancy, shape: card, scale: "1.75", model: tiny, threads: 2, take: 4 }
+          - { parts: styles, style: fancy, shape: card, scale: "1.75", model: tiny, threads: 2, take: 1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet -r requirements.txt
+      # The scaling is set by a process of its own first: a program keeps the
+      # one it was started with for the frames of its windows.
+      - name: Record the real app
+        timeout-minutes: 12
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONUNBUFFERED: "1"
+          STYLE: ${{ matrix.what.style }}
+          SHAPE: ${{ matrix.what.shape }}
+          SCALE: ${{ matrix.what.scale }}
+          MODEL: ${{ matrix.what.model }}
+          THREADS: ${{ matrix.what.threads }}
+          PARTS: ${{ matrix.what.parts }}
+        run: |
+          python scripts/tmp_windows/set_screen.py 1920 1080 "$SCALE" || true
+          python scripts/tmp_windows/promo.py app "$SCALE" $PARTS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tmp-pictures-${{ matrix.what.parts }}-${{ matrix.what.style }}-${{ matrix.what.model }}-${{ matrix.what.threads }}-${{ matrix.what.take }}
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 2
