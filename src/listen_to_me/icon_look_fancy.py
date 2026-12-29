@@ -80,7 +80,7 @@ class FancyLook:
         canvas.drawImage(QRectF(-28, -28, 56, 56), self._blobs)
         canvas.setCompositionMode(_PLUS)
         if processing > 0.02:
-            self._draw_whirl(canvas, anim, radius, processing)
+            draw_whirl(canvas, self._frame.scale, anim.spin, radius, processing)
         self._draw_ribbons(canvas, anim, radius)
         canvas.setCompositionMode(_OVER)
         if weights[PROGRESS] > 0.02:
@@ -92,8 +92,8 @@ class FancyLook:
         ring(canvas, radius - 0.2, 1.5, tints.rim, turn=anim.spin)
         self._draw_sparks(canvas, anim, radius)
         if weights[IDLE] > 0.02:
-            self._frame.layer(canvas, "shade", None, _draw_shade, weights[IDLE])
-            self._frame.layer(canvas, "mic", None, _draw_mic, weights[IDLE])
+            self._frame.layer(canvas, "shade", None, draw_shade, weights[IDLE])
+            self._frame.layer(canvas, "mic", None, draw_mic, weights[IDLE])
         if weights[PROGRESS] > 0.02:
             if anim.progress is None:
                 self._draw_sweep(canvas, anim.sweep, radius, weights[PROGRESS])
@@ -127,31 +127,6 @@ class FancyLook:
                 soft.setOpacity(0.8 + 0.2 * level * recording)
                 _soft_spot(soft, self._tints.blobs[i], 28 + math.cos(angle) * away,
                            28 + math.sin(angle) * away * lerp(0.9, 1.0, processing), size)
-
-    def _draw_whirl(self, canvas: QPainter, anim: IconAnimation, radius: float,
-                    strength: float) -> None:
-        scale = self._frame.scale
-        glow = radial(0, 0, radius * scale, [
-            (0.0, QColor(255, 250, 232)), (0.45, QColor(255, 214, 120, 217)),
-            (1.0, QColor(255, 150, 40, 0)),
-        ])
-        canvas.save()
-        canvas.scale(1.0 / scale, 1.0 / scale)
-        for i in range(3):
-            turn = QTransform.fromScale(radius * scale, radius * scale)
-            turn.rotateRadians(anim.spin * 1.35 + i * math.tau / 3)
-            arm = turn.map(_WHIRL_ARM)
-            for alpha, width in ((0.34, 7.0), (0.95, 2.0)):
-                canvas.setOpacity(alpha * strength)
-                canvas.setPen(round_pen(glow, width * scale))
-                canvas.drawPolyline(arm)
-        canvas.restore()
-        canvas.setOpacity(strength)
-        disc(canvas, radius * 0.42, radial(0, 0, radius * 0.42, [
-            (0.0, QColor(255, 250, 235)), (0.35, QColor(255, 228, 150, 153)),
-            (1.0, QColor(255, 190, 90, 0)),
-        ]))
-        canvas.setOpacity(1.0)
 
     def _draw_ribbons(self, canvas: QPainter, anim: IconAnimation, radius: float) -> None:
         """The voice, one ribbon per band. Idle they lie nearly still."""
@@ -266,14 +241,41 @@ def _soft_spot(soft: QPainter, brush: QBrush, x: float, y: float, radius: float)
     soft.fillRect(QRectF(-1, -1, 2, 2), brush)
 
 
-def _draw_shade(layer: QPainter) -> None:
+def draw_whirl(canvas: QPainter, scale: float, spin: float, radius: float, strength: float,
+               thick: float = 1.0) -> None:
+    """Three arms of light around the origin, `thick` times as wide as in the
+    ball of the round icon. `scale` is that of the frame."""
+    glow = radial(0, 0, radius * scale, [
+        (0.0, QColor(255, 250, 232)), (0.45, QColor(255, 214, 120, 217)),
+        (1.0, QColor(255, 150, 40, 0)),
+    ])
+    canvas.save()
+    canvas.scale(1.0 / scale, 1.0 / scale)
+    for i in range(3):
+        turn = QTransform.fromScale(radius * scale, radius * scale)
+        turn.rotateRadians(spin * 1.35 + i * math.tau / 3)
+        arm = turn.map(_WHIRL_ARM)
+        for alpha, width in ((0.34, 7.0), (0.95, 2.0)):
+            canvas.setOpacity(alpha * strength)
+            canvas.setPen(round_pen(glow, width * thick * scale))
+            canvas.drawPolyline(arm)
+    canvas.restore()
+    canvas.setOpacity(strength)
+    disc(canvas, radius * 0.42, radial(0, 0, radius * 0.42, [
+        (0.0, QColor(255, 250, 235)), (0.35, QColor(255, 228, 150, 153)),
+        (1.0, QColor(255, 190, 90, 0)),
+    ]))
+    canvas.setOpacity(1.0)
+
+
+def draw_shade(layer: QPainter) -> None:
     """Dims the lights behind the microphone."""
     disc(layer, 17.0, radial(0, -1, 17, [
         (0.0, QColor(5, 7, 30, 158)), (0.55, QColor(5, 7, 30, 107)), (1.0, QColor(5, 7, 30, 0)),
     ]))
 
 
-def _draw_mic(layer: QPainter) -> None:
+def draw_mic(layer: QPainter) -> None:
     layer.setPen(Qt.PenStyle.NoPen)
     layer.setBrush(QColor(255, 255, 255))
     layer.drawRoundedRect(QRectF(-4.5, -13.2, 9.0, 15.8), 4.5, 4.5)
