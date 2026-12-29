@@ -11,7 +11,7 @@ fokussierten Feldes eingefügt.
     <img src="docs/images/dictation.webp" width="720" alt="Ein Diktat unter Windows: Der Hotkey wird gedrückt, das schwebende Icon hört zu und zeigt die Wörter, während sie gesprochen werden, der Hotkey wird noch einmal gedrückt, und der fertige Text steht an der Cursorposition im Editor.">
   </picture>
   <br>
-  <sub>So eingestellt unter Settings → Overlay: Stil Fancy, Form Two lines, Größe Large, Live-Text an.</sub>
+  <sub>So eingestellt unter Settings → Overlay: Fancy, Two lines, Large, Live-Text an, Text nach der Aufnahme aus.</sub>
 </p>
 
 > Dies ist eine deutschsprachige Kurzanleitung. Die vollständige Dokumentation

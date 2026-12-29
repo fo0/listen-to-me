@@ -12,7 +12,7 @@ Push-to-talk voice typing for your desktop — local by default, open source.
     <img src="docs/images/dictation.webp" width="720" alt="A dictation on Windows: the hotkey is pressed, the floating icon listens and shows the words as they are spoken, the hotkey is pressed again, and the finished text appears at the cursor in Notepad.">
   </picture>
   <br>
-  <sub>Set like this in Settings → Overlay: style Fancy, shape Two lines, size Large, live transcript preview on.</sub>
+  <sub>Set like this in Settings → Overlay: Fancy, Two lines, Large, live transcript preview on, text after the recording off.</sub>
 </p>
 
 Press a hotkey, speak, press it again: your words are transcribed by a **local
