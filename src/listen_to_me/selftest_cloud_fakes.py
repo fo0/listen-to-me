@@ -59,10 +59,12 @@ class Call:
             name, _, value = line.partition(": ")
             self.headers[name.lower()] = value
         self.received: list[dict] = []
+        self.behind = b""
         self.over = False
 
     def refuse(self, answer: str) -> None:
         self._sock.sendall(f"HTTP/1.1 {answer}\r\nContent-Length: 0\r\n\r\n".encode())
+        self.behind = self._file.read()  # what the app has to say to that
 
     def accept(self) -> None:
         seed = self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"

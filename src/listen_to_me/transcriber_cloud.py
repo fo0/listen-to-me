@@ -15,12 +15,14 @@ import io
 import logging
 import threading
 import wave
+from collections.abc import Callable
 
 from . import cloud_providers
 from .audio import SAMPLE_RATE
-from .cloud_client import KEY, REJECTED, UNREACHABLE, CloudError, list_models, transcribe
+from .cloud_client import list_models, transcribe
 from .cloud_dialects import joined
-from .cloud_stream import GivenUp, Stream
+from .cloud_errors import KEY, REJECTED, UNREACHABLE, CloudError, GivenUp
+from .cloud_stream import Stream
 from .config import clamp_setting
 from .failed_takes_wav import pcm16
 from .prompt_window import prompt_tail
@@ -158,7 +160,7 @@ class CloudTranscriber:
         unless that could only end the same way (`LiveStream.final`)."""
         with self._live_lock:
             live = self._live
-            if live is None or not live.recorded(audio):
+            if live is None or live.used != self.settings() or not live.recorded(audio):
                 return None
             self._live = None
         try:
@@ -197,10 +199,11 @@ class CloudTranscriber:
         every word once."""
         return None
 
-    def phrase(self, audio, conn: dict, model: str) -> str:
+    def phrase(self, audio, conn: dict, model: str, wanted: Callable[[], bool]) -> str:
         """The text of a few seconds of a take that is still being recorded.
-        For the preview alone: it neither holds up the take nor counts as it."""
-        return self._piece(audio, conn, model)[0]
+        For the preview alone: it neither holds up the take nor counts as it.
+        `GivenUp` once `wanted` says no."""
+        return self._piece(audio, conn, model, wanted)[0]
 
     def open_stream(self, conn: dict, model: str, wanted=lambda: True) -> tuple[Stream, dict]:
         """An open connection, and the hints it was opened with."""
@@ -243,10 +246,13 @@ class CloudTranscriber:
 
         return self._with_hints(conn, model, send)
 
-    def _piece(self, audio, conn: dict, model: str) -> tuple[str, dict]:
+    def _piece(
+        self, audio, conn: dict, model: str, wanted: Callable[[], bool] = lambda: True
+    ) -> tuple[str, dict]:
         """The text of `audio`, and the hints it was sent with."""
         wav = wav_bytes(audio)
-        limits = {"within": answer_within(self.cfg), "seconds": len(audio) / SAMPLE_RATE}
+        seconds = len(audio) / SAMPLE_RATE
+        limits = {"within": answer_within(self.cfg), "seconds": seconds, "wanted": wanted}
         return self._with_hints(
             conn,
             model,

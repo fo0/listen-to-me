@@ -51,8 +51,8 @@ def cloud_hanging_provider_is_waited_for_once() -> None:
     fallback engine is next, not the same wait again. Before the end of the
     take, nobody has waited yet."""
     from . import cloud_client, transcriber_cloud
-    from .cloud_client import UNREACHABLE
-    from .cloud_stream import Stream, TimedOut
+    from .cloud_errors import UNREACHABLE, TimedOut
+    from .cloud_socket import Line
 
     def mute(call) -> None:
         while (message := call.receive()) is not None:
@@ -89,17 +89,17 @@ def cloud_hanging_provider_is_waited_for_once() -> None:
         assert app.end() == "Heard 0.5 s." and len(server.calls) == 2
 
         # A dead host the system gave up on is no connection that broke.
-        _backend, conn, model = app.transcriber.settings()
-        stream = Stream("openai", conn, model, within=30)
+        line = Line("openai", {}, "OpenAI", ())
+        line._broken = ("Connection timed out", 0, "")
         for waited, late in ((0.0, False), (21.0, True)):
-            stream._began = time.monotonic() - waited
-            exc = stream._failure("Connection timed out", 0, "")
+            line._began = time.monotonic() - waited
+            exc = line.failure()
             assert exc.kind == UNREACHABLE and isinstance(exc, TimedOut) == late, (waited, exc)
 
 
 def cloud_save_in_mid_take_ends_its_live_text() -> None:
-    """Live text switched off, or another engine selected, while a take runs:
-    nothing more of it is sent before its end."""
+    """Live text switched off, another engine selected or another key entered
+    while a take runs: nothing more of it is sent before its end."""
     from . import transcriber_cloud
 
     def switched_off(app) -> None:
@@ -108,7 +108,10 @@ def cloud_save_in_mid_take_ends_its_live_text() -> None:
     def replaced(app) -> None:
         app.transcriber = types.SimpleNamespace(backend="faster-whisper")
 
-    for change in (switched_off, replaced):
+    def entered(app) -> None:
+        app.cfg["cloud"]["openai"]["api_key"] = "sk-another"
+
+    for change in (switched_off, replaced, entered):
         with provider(listens) as server:
             app = FakeApp("openai", server)
             engine = app.transcriber
@@ -118,8 +121,10 @@ def cloud_save_in_mid_take_ends_its_live_text() -> None:
             until(lambda: server.calls[0].over and not workers(), "the connection to be closed")
             assert engine._live is None and server.calls[0].audio == 0.5
             app.record(sound(1.0))
-            if change is switched_off:
+            if change is not replaced:
                 assert app.end() == "Heard 1.5 s." and len(server.calls) == 2
+                key = app.cfg["cloud"]["openai"]["api_key"]
+                assert server.calls[1].headers["authorization"] == f"Bearer {key}"
 
         with (
             provider(listens) as server,

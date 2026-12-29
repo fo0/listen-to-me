@@ -15,11 +15,15 @@ from urllib.parse import quote
 
 from . import cloud_client
 from .audio import SAMPLE_RATE
-from .cloud_client import BUSY, KEY, REJECTED, UNREACHABLE, CloudError
+from .cloud_errors import BUSY, KEY, REJECTED, UNREACHABLE, CloudError, refusal, unexpected
 from .cloud_providers import GOOGLE, LITELLM
 from .failed_takes_wav import pcm16
 
 _OPENAI_RATE = 24000  # the only rate OpenAI takes
+# What one turn consists of at the most, and the length of an item's name: a
+# server that sends more is not telling what was said.
+_MAX_PARTS = 1000
+_MAX_ID_CHARS = 200
 # How long Google may still send text after the end of the turn, the second while
 # its last word was only a guess.
 _LATE_TEXT_S = (1.0, 3.0)
@@ -62,7 +66,7 @@ def refused(who: str, kind: str, detail: str, secrets: tuple[str, ...]) -> Cloud
     HTTP 400 is to a request: the engine asks again without the hints."""
     if kind == KEY and re.search("(?i)key|token", detail):
         detail = ""  # it says no more, and often quotes a part of the key
-    error = cloud_client.refusal(who, kind, detail, secrets)
+    error = refusal(who, kind, detail, secrets)
     if kind == REJECTED:
         error.status = 400
     return error
@@ -83,14 +87,33 @@ class _Dialect:
     def _error(self, error) -> CloudError:
         """The `CloudError` for an error the server sent as a message."""
         error = error if isinstance(error, dict) else {"message": error}
-        code = f"{error.get('type') or ''} {error.get('code') or ''}".strip()
-        detail = str(error.get("message") or "")
+        kind, code, detail = (
+            value if isinstance(value, str) else ""
+            for value in map(error.get, ("type", "code", "message"))
+        )
+        code = f"{kind} {code}".strip()
         # The words only where there is no code: they may quote the prompt.
         return refused(self._who, meaning(code or detail) or REJECTED, detail, self._secrets)
 
     def beginning(self) -> list[dict]:
         """What goes out between the agreement and the audio."""
         return []
+
+    def _said(self, text, limit: int | None = None) -> str:
+        """`text`, if it is one: it ends up at the user's cursor."""
+        if not isinstance(text, str) or (limit is not None and len(text) > limit):
+            raise unexpected(self._who)
+        return text
+
+    @property
+    def text(self) -> str:
+        """What is understood so far."""
+        return joined(self._parts())
+
+    @property
+    def size(self) -> int:
+        """How long that is, without putting it together."""
+        return sum(map(len, self._parts()))
 
 
 class OpenAi(_Dialect):
@@ -144,23 +167,33 @@ class OpenAi(_Dialect):
         return {"type": "input_audio_buffer.commit"}
 
     def take(self, message: dict) -> None:
-        kind = str(message.get("type") or "")
-        item = str(message.get("item_id") or "")
+        kind = message.get("type")
+        kind = kind if isinstance(kind, str) else ""
         if kind == "session.updated":
             self.accepted = True
         elif kind == "error" or kind.endswith("input_audio_transcription.failed"):
             raise self._error(message.get("error"))
         elif kind == "input_audio_buffer.committed":
-            self._items.setdefault(item, "")
-        elif kind.endswith("input_audio_transcription.delta") and item not in self._final:
-            self._items[item] = self._items.get(item, "") + str(message.get("delta") or "")
+            self._item(message)
+        elif kind.endswith("input_audio_transcription.delta"):
+            item = self._item(message)
+            if item not in self._final:
+                self._items[item] += self._said(message.get("delta"))
         elif kind.endswith("input_audio_transcription.completed"):
-            self._items[item] = str(message.get("transcript") or "")
+            item = self._item(message)
+            self._items[item] = self._said(message.get("transcript"))
             self._final.add(item)
 
-    @property
-    def text(self) -> str:
-        return joined(self._items.values())
+    def _item(self, message: dict) -> str:
+        """The item `message` is about, known from now on."""
+        item = self._said(message.get("item_id", ""), _MAX_ID_CHARS)
+        self._items.setdefault(item, "")
+        if len(self._items) > _MAX_PARTS:
+            raise unexpected(self._who)
+        return item
+
+    def _parts(self):
+        return self._items.values()
 
     @property
     def settled(self) -> bool:
@@ -225,21 +258,25 @@ class Google(_Dialect):
         if not isinstance(content, dict):
             return
         guess, segment = map(content.get, ("interimInputTranscription", "inputTranscription"))
+        # An empty text is left out of the message.
         if isinstance(guess, dict):
-            self._partial = str(guess.get("text") or "")
+            self._partial = self._said(guess.get("text", ""))
         if isinstance(segment, dict):
-            self._segments.append(str(segment.get("text") or ""))
+            said = self._said(segment.get("text", ""))
             self._partial = ""
-            self._heard_out = self._ended and bool(self._segments[-1].strip())
+            if said.strip():
+                self._segments.append(said)
+                self._heard_out = self._ended
+            if len(self._segments) > _MAX_PARTS:
+                raise unexpected(self._who)
         if content.get("turnComplete"):
             self._turn_over = True
         over = self._turn_over or content.get("generationComplete")
         if over and self._over_at is None:
             self._over_at = time.monotonic()
 
-    @property
-    def text(self) -> str:
-        return joined((*self._segments, self._partial))
+    def _parts(self):
+        return (*self._segments, self._partial)
 
     @property
     def settled(self) -> bool:

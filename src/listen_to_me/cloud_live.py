@@ -26,9 +26,9 @@ from collections import deque
 
 from . import cloud_providers, transcriber_cloud
 from .audio import SAMPLE_RATE
-from .cloud_client import KEY, REJECTED, CloudError
 from .cloud_dialects import joined
-from .cloud_stream import BLOCK, SHORTEST, GivenUp, Stream, TimedOut
+from .cloud_errors import KEY, REJECTED, CloudError, GivenUp, TimedOut
+from .cloud_stream import BLOCK, SHORTEST, Stream
 from .diagnostics import _SILENT_PEAK, block_peaks
 from .engine_fallback_config import live_preview
 from .failed_takes_wav import pcm16
@@ -71,14 +71,16 @@ def start(app, take: int) -> bool:
     return True
 
 
-def _running(app, take: int, transcriber) -> bool:
+def _running(app, take: int, transcriber, used: tuple) -> bool:
     """Whether the take is still recorded and its words are wanted: a save in
-    the middle of it may have switched them off, or the engine."""
+    the middle of it may have switched them off, or changed the engine or what
+    `used` says it is reached with."""
     return (
         app._take_active(take)
         and not app._quitting
         and live_preview(app)
         and _takes(app, transcriber)
+        and transcriber.settings() == used
     )
 
 
@@ -210,7 +212,7 @@ class LiveStream:
             return False
         if self._claimed.is_set():
             return True
-        if not _takes(app, self._transcriber):
+        if not _takes(app, self._transcriber) or self._transcriber.settings() != self.used:
             return False
         if app._take_active(self._take):
             return live_preview(app)
@@ -298,7 +300,9 @@ class LiveStream:
 
     def _show(self, texts: list[str]) -> None:
         text = joined(texts)
-        if text != self._shown and _running(self._app, self._take, self._transcriber):
+        if text != self._shown and _running(
+            self._app, self._take, self._transcriber, self.used
+        ):
             self._shown = text
             self._app.post("preview_text", text)
 
@@ -331,15 +335,15 @@ def next_phrase(audio) -> tuple[int, int, int] | None:
 def phrases(app, take: int, transcriber) -> None:
     """Worker thread: send each phrase of the take once it is spoken, and show
     them all."""
-    _backend, conn, model = transcriber.settings()
+    used = _backend, conn, model = transcriber.settings()
     start, due, shown = 0, 0.0, []
     try:
-        while _running(app, take, transcriber):
+        while _running(app, take, transcriber, used):
             time.sleep(2 * _TICK_S)
             if time.monotonic() < due:
                 continue  # what is said meanwhile goes into the next phrase
             audio = app.recorder.snapshot(start_frame=start)
-            found = next_phrase(audio) if _running(app, take, transcriber) else None
+            found = next_phrase(audio) if _running(app, take, transcriber, used) else None
             if found is None:
                 continue
             begin, end, behind = found
@@ -347,10 +351,14 @@ def phrases(app, take: int, transcriber) -> None:
             if end == begin:
                 continue
             due = time.monotonic() + _APART_S
-            text = transcriber.phrase(audio[begin:end], conn, model)
-            if text and _running(app, take, transcriber):
+            text = transcriber.phrase(
+                audio[begin:end], conn, model, lambda: _running(app, take, transcriber, used)
+            )
+            if text and _running(app, take, transcriber, used):
                 shown.append(text)
                 app.post("preview_text", joined(shown))
+    except GivenUp:
+        pass
     except CloudError as exc:
         log.info("no more live text for this take: %s", exc)
     except Exception:

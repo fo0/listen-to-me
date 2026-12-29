@@ -210,9 +210,9 @@ def cloud_stream_survives_a_broken_connection() -> None:
     from .cloud_client import KEY, UNREACHABLE
 
     def take(server, backend="openai") -> FakeApp:
-        app = FakeApp(backend, server)
+        app, before = FakeApp(backend, server), len(server.calls)
         app.record(sound(1.0))
-        until(lambda: server.calls and server.calls[0].over, "the connection to break")
+        until(lambda: any(call.over for call in server.calls[before:]), "the connection to break")
         return app
 
     with provider(breaks, listens) as server:
@@ -331,7 +331,7 @@ def cloud_stream_is_ready_for_this_pc() -> None:
     _ensure_qapp()
     from PySide6.QtNetwork import QNetworkProxy, QSslSocket
 
-    from .cloud_stream import _direct, _proxy
+    from .cloud_socket import _direct, _proxy
 
     assert QSslSocket.supportsSsl(), "Qt has no TLS here"
     assert _direct().type() == QNetworkProxy.ProxyType.NoProxy
