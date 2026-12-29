@@ -8,8 +8,10 @@ fokussierten Feldes eingefügt.
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dictation-still.webp">
-    <img src="docs/images/dictation.webp" width="720" alt="Ein Diktat unter Windows: Das schwebende Icon hört zu und zeigt die Wörter, während sie gesprochen werden, danach steht der fertige Text an der Cursorposition im Editor.">
+    <img src="docs/images/dictation.webp" width="720" alt="Ein Diktat unter Windows: Der Hotkey wird gedrückt, das schwebende Icon hört zu und zeigt die Wörter, während sie gesprochen werden, der Hotkey wird noch einmal gedrückt, und der fertige Text steht an der Cursorposition im Editor.">
   </picture>
+  <br>
+  <sub>So eingestellt unter Settings → Overlay: Stil Fancy, Form Two lines, Größe Large, Live-Text an.</sub>
 </p>
 
 > Dies ist eine deutschsprachige Kurzanleitung. Die vollständige Dokumentation

@@ -9,8 +9,10 @@ Push-to-talk voice typing for your desktop — local by default, open source.
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dictation-still.webp">
-    <img src="docs/images/dictation.webp" width="720" alt="A dictation on Windows: the floating icon listens and shows the words as they are spoken, then the finished text appears at the cursor in Notepad.">
+    <img src="docs/images/dictation.webp" width="720" alt="A dictation on Windows: the hotkey is pressed, the floating icon listens and shows the words as they are spoken, the hotkey is pressed again, and the finished text appears at the cursor in Notepad.">
   </picture>
+  <br>
+  <sub>Set like this in Settings → Overlay: style Fancy, shape Two lines, size Large, live transcript preview on.</sub>
 </p>
 
 Press a hotkey, speak, press it again: your words are transcribed by a **local
@@ -19,11 +21,11 @@ in _every_ application, from a small system-tray app. No cloud and no account,
 unless you choose a cloud engine yourself.
 
 <p align="center">
-  <img src="docs/images/icon-styles.webp" width="720" alt="The floating icon in its four styles, Standard, Classic, Modern and Fancy, each of them round, with one line and with two lines of text.">
+  <img src="docs/images/icon-styles.webp" width="720" alt="The floating icon while it records, in its four styles Standard, Classic, Modern and Fancy, each of them round, with one line and with two lines of text.">
 </p>
 
 The floating icon comes in four styles, round or with your words on it.
-[More →](docs/guide/features.md#a-wide-icon-with-the-text-in-it)
+[More →](docs/guide/features.md#the-floating-icon-styles-and-shapes)
 
 ## Download (Windows)
 

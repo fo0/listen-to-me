@@ -124,17 +124,11 @@ Everything Listen To Me does, in detail. The short version is in the
   as F9 on any platform, and so does the keybind of an app muted by
   **push-to-mute**).
 - **Floating status icon** — a small animated always-on-top icon you can drag
-  anywhere, in one of three shapes, four styles and three sizes (Settings →
-  Overlay → _Icon shape_, _Icon style_, _Icon size_) and, if you like, faded
-  while idle (_Fade the icon while idle_ — solid again while recording,
-  transcribing, showing a transcript or under the pointer).
-  **Standard** is a wavy equalizer ring that shimmers gently while idle, pulses
-  with your live microphone levels while recording, and shows an orange mic glyph
-  while transcribing. **Classic** is a studio microphone in a ring of LEDs that
-  shows the level, **Modern** a flat tile whose colour shows the state and whose
-  microphone becomes a waveform while you speak, **Fancy** a glass ball that
-  glows and swirls with your voice. Two of the shapes, **One line** and **Two
-  lines**, [show the text in the icon itself](#a-wide-icon-with-the-text-in-it).
+  anywhere, in [four styles and three shapes](#the-floating-icon-styles-and-shapes),
+  two of them with the text in the icon itself, and in three sizes (Settings →
+  Overlay → _Icon size_). If you like, it is faded while idle (_Fade the icon
+  while idle_ — solid again while recording, transcribing, showing a transcript
+  or under the pointer).
   Click it to start/stop, right-click for a menu — whose entries follow the
   state like the tray menu's do, so the first one says whether it starts or
   stops the take and **Cancel recording** only appears while there is one to
@@ -431,12 +425,26 @@ Everything Listen To Me does, in detail. The short version is in the
 - **Cross-platform code base** — Windows first; Linux and macOS are prepared
   (see [platform notes](#platform-notes)).
 
-## A wide icon with the text in it
+## The floating icon: styles and shapes
 
-Settings → Overlay → **Icon shape** offers **One line** and **Two lines** beside
-the round icon, in every style. A wide icon is three times as wide as the round
-one of the same size, never more, and grows from its place towards the middle of
-the screen. It shows:
+<p align="center">
+  <img src="../images/icon-styles.webp" width="720" alt="The floating icon while it records, in its four styles Standard, Classic, Modern and Fancy, each of them round, with one line and with two lines of text.">
+</p>
+
+Settings → Overlay → **Icon style** changes how the icon looks:
+
+- **Standard** — a wavy equalizer ring that shimmers gently while idle, pulses
+  with your live microphone levels while recording, and shows an orange mic glyph
+  while transcribing.
+- **Classic** — a studio microphone in a ring of LEDs that shows the level.
+- **Modern** — a flat tile whose colour shows the state and whose microphone
+  becomes a waveform while you speak.
+- **Fancy** — a glass ball that glows and swirls with your voice.
+
+**Icon shape** offers **One line** and **Two lines** beside the round icon, in
+every style. A wide icon is three times as wide as the round one of the same
+size, never more, and grows from its place towards the middle of the screen. It
+shows:
 
 | State                            | What you see                                                                                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
