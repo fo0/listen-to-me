@@ -30,11 +30,12 @@ The authoritative schema is `DEFAULTS` in `src/listen_to_me/config.py` (deep-mer
 
 ## Consumed External Services
 
-### Hosted engines — OpenAI, LiteLLM, Google Gemini (`cloud_client.py`, optional, ADR-0015)
+### Hosted engines — OpenAI, LiteLLM, Google Gemini (`cloud_client.py`, `cloud_stream.py`, optional, ADR-0015, ADR-0016)
 
 - **Endpoints:** OpenAI and LiteLLM `POST /v1/audio/transcriptions` (multipart); Google `POST /v1beta/interactions` (JSON, the WAV as base64). Model lists: `GET /v1/models`, LiteLLM `GET /model/info` first (what a model does and what is behind an alias), Google `GET /v1beta/models`.
 - **Auth:** `Authorization: Bearer <key>`, Google `x-goog-api-key: <key>`, from `cfg["cloud"][provider]`. Never in a URL, a log line or an error message (`netutil.redact`; a `CloudError` carries no chained exception, whose text a traceback would log).
 - **Request:** the take as 16 kHz mono WAV in pieces of about five minutes, the language and the initial prompt. `gpt-transcribe` takes `languages[]` instead of `language`; Google takes `language_codes` with a region, `custom_vocabulary` instead of a prompt, and always `"store": false` (its default keeps the interaction for weeks). A model that answers 400/422 is asked once more without the hints, and from then on without them. The whole exchange runs under a wall clock (`_in_time`), since the timeouts of `requests` cover single waits only.
+- **Live connection:** `gpt-live-transcribe` (OpenAI, LiteLLM under that very name) and `gemini-transcribe-live-1` (Google) are reached over a WebSocket (`PySide6.QtWebSockets`) instead: realtime transcription and Google Live. Not yet tested with a real key. What is sent when: `agent_docs/key-patterns.md → Hosted engines`.
 - **Failure mode:** every failure is a `CloudError` with a `kind`: `unreachable` and `busy` (an outage that ends by itself), `key`, `rejected`. A wrong Google key is an HTTP 400 with the reason `API_KEY_INVALID`. What follows: `agent_docs/key-patterns.md → Hosted engines`.
 
 ### Assistant — OpenAI-compatible Chat Completions (`assistant.py`, optional)

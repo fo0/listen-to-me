@@ -42,6 +42,8 @@ flowchart TD
         TranscriberOV("OpenVinoTranscriber — OpenVINO GenAI (Intel GPU/NPU)"):::backend
         TranscriberPK("ParakeetTranscriber — Parakeet TDT via onnx-asr (v3 or the German fine-tune)"):::backend
         TranscriberCloud("CloudTranscriber — OpenAI, Google Gemini or LiteLLM, only if the user selects one (cloud_providers / cloud_client)"):::backend
+        CloudLive("cloud_live — live text of one take from a hosted engine: full stream, or a phrase per pause"):::backend
+        CloudStream("cloud_stream — WebSocket to a full-stream model: OpenAI / LiteLLM realtime, Google Live"):::backend
         EngineFallback("EngineFallback — swaps App.transcriber for a second engine while the NVIDIA card's VRAM is full or a hosted main engine does not answer; fallback-check thread reads NVML or asks the provider"):::backend
         ParakeetModels["parakeet_models — Parakeet model registry: which files a model needs, the pinned download"]:::backend
         Fillers("fillers — is the whole transcript one of the invented silence phrases?"):::backend
@@ -128,6 +130,14 @@ flowchart TD
     EngineFallback -->|"during an outage: ping()"| TranscriberCloud
     Recorder -->|"audio frames"| TranscriberCloud
     TranscriberCloud -->|"the finished take as WAV"| CloudSTT
+    App -->|"live_preview on + hosted engine: worker per take"| CloudLive
+    Recorder -->|"audio of the running take"| CloudLive
+    CloudLive -->|"full stream: audio while recording"| CloudStream
+    CloudLive -->|"partial stream: a phrase per pause, preview only"| CloudSTT
+    CloudLive -->|"post live text for the bubble"| Events
+    TranscriberCloud -->|"transcribe: claim the full stream of this take"| CloudLive
+    TranscriberCloud -->|"full-stream model, no stream to claim: the whole take"| CloudStream
+    CloudStream -->|"audio over one WebSocket per take"| CloudSTT
     TranscriberCloud -->|"verify="| Net
     Settings -->|"Test connection: list the models"| CloudSTT
     Settings -->|"Engine page: fallback card, status_text()"| EngineFallback

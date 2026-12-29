@@ -1,6 +1,6 @@
 # ADR-0015: Hosted engines are a choice of the user, never a default
 
-- **Status:** Accepted — supersedes ADR-0008
+- **Status:** Accepted — supersedes ADR-0008; partly superseded — "nothing is sent while a recording still runs" and the trade-off "no live preview" by ADR-0016
 - **Date:** 2026-12-28
 - **Decider(s):** user (owner request, #567) / agent (the design)
 - **Tags:** privacy, transcription, network, fallback
@@ -13,7 +13,7 @@ What it protected still counts: the hotkey records whatever is said at the desk,
 
 ## Decision
 
-We will offer hosted engines as further values of `backend`, and send a recording to a provider only while the user has selected that provider, as the main or as the fallback engine, and entered what it needs. A new installation, the setup wizard, _Auto-configure_ and _Recommend a fallback_ select engines on this PC only, and the Engine page names the server the recordings go to. Every request to Google carries `"store": false`, no request follows a redirect, and nothing is sent while a recording still runs.
+We will offer hosted engines as further values of `backend`, and send a recording to a provider only while the user has selected that provider, as the main or as the fallback engine, and entered what it needs. A new installation, the setup wizard, _Auto-configure_ and _Recommend a fallback_ select engines on this PC only, and the Engine page names the server the recordings go to. Every request to Google carries `"store": false`, no request follows a redirect, and nothing is sent while a recording still runs _(superseded by ADR-0016)_.
 
 ## Consequences
 
@@ -27,7 +27,7 @@ We will offer hosted engines as further values of `backend`, and send a recordin
 
 - "Nothing you say leaves this PC" is now true per configuration, not for the app as such.
 - The API keys lie in plain text in `config.json`, like the assistant's.
-- No live typing and no live preview with a hosted engine: each look at the running recording would be another paid request.
+- No live typing and no live preview _(superseded by ADR-0016)_ with a hosted engine: each look at the running recording would be another paid request.
 - The model ratings and prices in `cloud_providers.RATINGS` are a snapshot and have to be kept up by hand.
 
 ### Neutral

@@ -141,9 +141,10 @@ Everything Listen To Me does, in detail. The short version is in the
   ("Recording system audio 1:12…"), because an icon that just says
   "Recording…" cannot tell you which of the two takes it is about.
   Optionally shows the transcript in a bubble — after each recording and/or
-  as an experimental **live preview while you speak** — and you choose **where
-  that text appears**: beside the icon, or **at the mouse pointer**, which the
-  bubble then follows while you speak. That is the setting for dictating into a
+  as an experimental **live preview while you speak**, with a cloud engine too
+  ([kinds, cost and privacy](settings.md#live-text-while-you-speak)) — and you
+  choose **where that text appears**: beside the icon, or **at the mouse
+  pointer**, which the bubble then follows while you speak. That is the setting for dictating into a
   window on another screen, where the words otherwise show up in the corner the
   icon happens to live in. The pointer variant needs no icon at all — it works
   with the floating icon **switched off entirely**, which is arguably its most
@@ -369,9 +370,9 @@ Everything Listen To Me does, in detail. The short version is in the
   about half the CPU speed.
 - **Cloud engines** (Beta) — OpenAI, Google Gemini or a LiteLLM proxy instead of
   a model on this PC, each with your own API key (Settings → Engine). The model
-  list marks a recommendation, rates the models with up to three stars and hides
-  what cannot transcribe. Off unless you select one: a recording goes to the
-  provider you picked and to nobody else.
+  list marks a recommendation, rates quality with up to three stars and cost
+  with up to three `$`, and hides what cannot transcribe. Off unless you
+  select one: a recording goes to the provider you picked and to nobody else.
   Details: [Settings](settings.md#cloud-engines).
 - **A fallback engine for a provider that does not answer** — with a cloud
   engine as the main one, a second engine takes over when the provider cannot be

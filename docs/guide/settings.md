@@ -85,20 +85,69 @@ one replaces the model, device and folder rows with what a provider needs:
   as `gpt-transcribe`. **Stars** are the word error rate in the
   [Artificial Analysis](https://artificialanalysis.ai/speech-to-text) benchmark,
   which is mostly English: three below 2.5 %, two below 4 %, one above that or
-  for a model that is shut down soon. A model without an entry there is _not
-  rated_.
+  for a model that is shut down soon. **`$` signs** are the price per hour of
+  speech: one up to $0.30, two up to $0.60, three above that. A model without an
+  entry there is _not rated_.
+- **Live text while you speak** — off by default, see
+  [below](#live-text-while-you-speak). Prices and the recommendation in the model
+  list follow this switch.
 
-**What is sent:** the recording as a WAV file, the spoken language and your
-initial prompt, to the server named under the model. Google is told not to store
-it. Nothing is sent while you are still speaking, so live typing and the live
-preview stay off. Every take is billed to your key by the provider; recordings of
-more than about five minutes are sent in parts.
+**What is sent:** the recording, the spoken language and your initial prompt, to
+the server named under the model. Google is told not to store it, except on its
+[live connection](#live-text-while-you-speak), which has no such setting. Nothing
+is sent while you are still speaking, unless you switch live text on. Live typing
+at the cursor stays off. Every take is billed to your key by the provider;
+recordings of more than about five minutes are sent in parts.
 
 **How it travels:** encrypted, except to a LiteLLM address that starts with
 `http://` on another computer; the line under the model then says that the
 recordings and the key are not. If the system or an environment variable names a
 proxy, the connection goes through it, as in a browser, but never to a server on
 this PC.
+
+#### Live text while you speak
+
+Shows the words of a cloud engine in the transcript bubble while you are still
+speaking. It is the same switch as the live transcript preview on the **Overlay**
+page, where you also choose whether the bubble sits at the icon or at the mouse
+pointer. The model decides how it works:
+
+- **Full stream** — the audio is sent while you speak and the words appear as you
+  say them. That transcript is the final text, so the recording is paid for once.
+  Selecting such a model ticks the switch. With the switch off it still works, but
+  is sent only after the recording.
+- **Partial stream** — every other model. A phrase is sent and appears whenever
+  you pause. At the end the whole recording is sent again for the final text, so
+  it costs about twice as much.
+
+| Model                      | Provider | Word error rate | Live text      | Per hour, live text off | Per hour, live text on |
+| -------------------------- | -------- | --------------- | -------------- | ----------------------- | ---------------------- |
+| `gemini-transcribe-1`      | Google   | 2.1 % (★★★)     | Partial stream | $0.19 (`$`)             | about $0.38 (`$$`)     |
+| `gemini-transcribe-live-1` | Google   | 2.4 % (★★★)     | Full stream    | about $0.38 (`$$`)      | about $0.38 (`$$`)     |
+| `gpt-transcribe`           | OpenAI   | 3.2 % (★★)      | Partial stream | $0.27 (`$`)             | about $0.54 (`$$`)     |
+| `gpt-live-transcribe`      | OpenAI   | 3.8 % (★★)      | Full stream    | $1.02 (`$$$`)           | $1.02 (`$$$`)          |
+
+Read on 2026-12-29; the word error rates are from Artificial Analysis, for the two
+full-stream models from its streaming benchmark. `gpt-live-transcribe` also works
+through a LiteLLM proxy that offers it under that very name.
+
+**Recommendation:** for dictation `gemini-transcribe-1` or `gpt-transcribe`. For a
+full stream take Google's; OpenAI's costs almost four times as much as
+`gpt-transcribe` for no better text and only makes sense if it has to be OpenAI.
+
+**Privacy:** with the switch on, audio leaves the PC while the recording still
+runs, so a recording you cancel has already been sent in part. Google's live
+connection has no setting against storing; the app never switches on the session
+resumption that would keep the audio for up to 24 hours. OpenAI keeps logs of the
+endpoint `gpt-live-transcribe` uses for up to 30 days to detect abuse, and none of
+the one its other models use.
+
+**If the connection breaks,** the whole recording is sent again over a new one;
+after that the automatic second attempt and the fallback engine take over as
+usual. If a phrase of a partial stream fails, only the preview of that recording
+ends.
+
+The live connections have not been tested with a real API key yet.
 
 ### The fallback engine
 
@@ -335,7 +384,7 @@ processor count and `64`, a negative value counting as `0`.
 | `overlay.size`                                  | `"normal"`                    | How big the floating icon is drawn: `"small"` (48 px), `"normal"` (64 px) or `"large"` (96 px). Any other value degrades to `"normal"`                                                                                                                                                                                                                                                     |
 | `overlay.fade_when_idle`                        | `false`                       | Paint the floating icon see-through (40 %) while the app is idle; solid while recording, transcribing, downloading and under the pointer                                                                                                                                                                                                                                                   |
 | `overlay.show_preview`                          | `true`                        | Show the transcript in a bubble after a recording                                                                                                                                                                                                                                                                                                                                          |
-| `overlay.live_preview`                          | `false`                       | Experimental rolling preview while you speak (costs CPU)                                                                                                                                                                                                                                                                                                                                   |
+| `overlay.live_preview`                          | `false`                       | Experimental live text in the bubble while you speak. An engine on this PC spends computing time on it; a cloud engine sends audio while you speak and may cost more, see [Live text while you speak](#live-text-while-you-speak)                                                                                                                                                          |
 | `overlay.preview_seconds`                       | `6`                           | How long the finished transcript stays visible. Settings range: `2`–`60`                                                                                                                                                                                                                                                                                                                   |
 | `overlay.preview_anchor`                        | `"icon"`                      | Where **both** previews above are drawn. `"icon"` = beside the floating icon, wherever you dragged it; `"cursor"` = below-right of the mouse pointer, on whichever monitor it is on, following it while you speak — and it works with the icon switched off. Any other value degrades to `"icon"`                                                                                          |
 | `overlay.x` / `overlay.y`                       | `null`                        | Saved icon position as desktop coordinates; `null` = bottom right                                                                                                                                                                                                                                                                                                                          |
