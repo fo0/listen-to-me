@@ -487,9 +487,11 @@ own settings; Microsoft Teams has no global mute keybind (try Windows&nbsp;11
         "title": "Floating status icon & cursor preview",
         "body": """
 <p>The floating status icon shows live recording levels, transcribing status,
-and model/update download progress (with percentage ring). Click to start/stop,
-or right-click for quick actions.</p>
+and how far a model or update download is. Click to start/stop, or right-click
+for quick actions.</p>
 <ul>
+<li><b>Style:</b> choose Standard, Classic, Modern or Fancy under
+<b>Settings → Overlay → Icon style</b>. Point at one to see it record.</li>
 <li><b>Size &amp; placement:</b> choose small (48&nbsp;px), normal (64&nbsp;px),
 or large (96&nbsp;px) under <b>Settings → Overlay → Icon size</b>. The icon
 remembers which monitor you dragged it to, and an always-on-top watchdog brings

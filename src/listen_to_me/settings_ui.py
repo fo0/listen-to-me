@@ -12,7 +12,6 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QGuiApplication,
     QKeySequence,
     QShortcut,
     QTextCursor,
@@ -145,6 +144,7 @@ from .home_page import HomePage
 from .history import entry_timestamp, friendly_time, next_midnight
 from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
+from .icon_style_row import IconStyleRow
 from .integrations import modifier_hold_target, own_hotkey_fired
 from .keymap import readable_keys
 from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, StatusLabel, app_busy
@@ -187,6 +187,7 @@ from .qtutil import (
 # Qt-free and PortAudio-free at import time (`audio` is imported inside their
 # bodies), so both may live up here — the enumeration itself still happens on
 # the first visit to the Audio page, see _load_system_devices.
+from .screen_fit import fit_height
 from .system_audio import (
     device_label,
     loopback_candidates,
@@ -521,7 +522,7 @@ class SettingsWindow(QDialog):
         self.resize(980, 720)
         self.setMinimumSize(840, 600)
         # Both are desktop-monitor sizes; showEvent brings them down to what
-        # the screen actually offers (see _clamp_to_screen).
+        # the screen actually offers (screen_fit.fit_height).
         self._screen_clamped = False
         # …unless this window was open before in this session: then it comes
         # back where the user left it — the size they dragged it to, the spot
@@ -534,10 +535,12 @@ class SettingsWindow(QDialog):
         # only on purpose (see done()).
         remembered = getattr(app, "settings_geometry", None)
         if remembered is not None:
+            self.setMinimumHeight(0)  # on a low screen it was left below the 600
             try:
                 self._screen_clamped = bool(self.restoreGeometry(remembered))
             except Exception:
                 log.debug("could not restore the settings window geometry", exc_info=True)
+            self.setMinimumHeight(min(600, self.height()))
         # Whether input_combo holds the enumerated devices or only the
         # placeholder (see _load_devices / _selected_input_device).
         self._devices_loaded = False
@@ -2820,6 +2823,8 @@ class SettingsWindow(QDialog):
                 parent=size_row,
             )
         )
+        self.icon_style_row = IconStyleRow(ocfg.get("style"), self.icon_size_combo)
+        self.icon_style_row.add_to_form(form)
         size_label = QLabel("Icon size:")
         size_label.setBuddy(self.icon_size_combo)
         form.addRow(size_label, size_row)
@@ -8809,6 +8814,7 @@ class SettingsWindow(QDialog):
             "overlay": {
                 "enabled": self.chk_o_enabled.isChecked(),
                 "always_on_top": self.chk_o_on_top.isChecked(),
+                "style": self.icon_style_row.value(),
                 "size": self.icon_size_combo.currentData() or "normal",
                 "fade_when_idle": self.chk_o_fade.isChecked(),
                 "show_preview": self.chk_o_preview.isChecked(),
@@ -9324,39 +9330,7 @@ class SettingsWindow(QDialog):
         # show would undo that.
         if not self._screen_clamped:
             self._screen_clamped = True
-            self._clamp_to_screen()
-
-    def _clamp_to_screen(self) -> None:
-        """Keep the window inside the screen it opens on.
-
-        The 980×720 default and the 840×600 minimum are sized for a desktop
-        monitor. A 1366×768 laptop at 125 % scaling reports 614 logical pixels
-        of usable height, so both push the bottom of the window — and with it
-        the Save/Cancel row — under the taskbar, where it cannot be reached.
-        The minimum has to come down with it: Qt does not honour a resize
-        below its own minimum.
-
-        Height only, deliberately. The pages sit in scroll areas, so a window
-        shorter than its content costs a scroll and nothing else, while a
-        window narrower than the 840 the forms are laid out for clips them
-        outright — the worse of the two on a screen that is genuinely too
-        small either way.
-
-        Best effort by design: `screen()` only names a screen once the window
-        has been mapped, which is why this runs from showEvent and returns
-        without doing anything when Qt cannot name one.
-        """
-        screen = self.screen() or QGuiApplication.primaryScreen()
-        if screen is None:
-            return
-        max_h = screen.availableGeometry().height()
-        if max_h <= 0:
-            return
-        if self.minimumHeight() > max_h:
-            self.setMinimumSize(self.minimumWidth(), max_h)
-        if self.height() > max_h:
-            log.info("settings window height clamped to the available %dpx", max_h)
-            self.resize(self.width(), max_h)
+            fit_height(self)
 
     def reject(self) -> None:
         """Cancel / Esc / the window's close button: confirm before aborting an

@@ -3393,6 +3393,7 @@ class App:
             # and hides it, so visibility is (re-)applied afterwards.
             self.overlay.apply_always_on_top()
             self.overlay.apply_size()
+            self.overlay.apply_style()
             self.overlay.apply_fade()
             self.overlay.set_visible(bool(self.cfg["overlay"]["enabled"]))
         laps.lap("icons")

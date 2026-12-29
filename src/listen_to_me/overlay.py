@@ -1,9 +1,8 @@
 """Floating always-on-top status icon with an optional transcript bubble (Qt).
 
 A small frameless, translucent, draggable window that mirrors the app state
-through the animated VoiceMicWidget (idle = gently shimmering ring, recording
-= ring pulsing with the live microphone band levels + red mic glyph,
-transcribing = orange mic glyph):
+through the animated VoiceMicWidget (idle, recording with the live microphone
+band levels, transcribing, a download; how each looks is up to `overlay.style`):
 - left click (without dragging): start a dictation — or stop the running
   take, whichever of the two sources it records from
 - drag: move the icon; the position is saved, anchored to the monitor it was
@@ -694,6 +693,7 @@ class Overlay:
         # Before the position is restored: the clamps there keep the whole
         # icon on its monitor, which depends on how big it is.
         self.win.set_icon_size(icon_size(app.cfg["overlay"].get("size")))
+        self.apply_style()
         self.apply_fade()
         self._restore_position()
 
@@ -969,6 +969,11 @@ class Overlay:
         self.reposition_bubble()
         self.save_position()
 
+    def apply_style(self) -> None:
+        """Put the `overlay.style` setting into effect, now. Only the drawing
+        changes: the state, the levels and a running download stay."""
+        self.win.mic.set_icon_style(self.app.cfg["overlay"].get("style"))
+
     def set_visible(self, visible: bool) -> None:
         self._visible_wanted = bool(visible)
         if visible:
@@ -1215,7 +1220,7 @@ class Overlay:
     # -------------------------------------------------------------- state
 
     def set_progress(self, fraction: float | None, text: str | None) -> None:
-        """Show a running download on the icon: a progress ring plus the
+        """Show a running download on the icon: how far it is plus the
         percentage in place of the mic glyph, or an indeterminate sweep when
         the total size is unknown (#110). `text` (None ends the display) also
         becomes the tooltip, so the icon says *what* is downloading.

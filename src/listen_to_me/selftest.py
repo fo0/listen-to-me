@@ -29,6 +29,8 @@ from .selftest_cloud_live_guard import LIGHT_CHECKS as _CLOUD_LIVE_GUARD_CHECKS
 from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHECKS
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
+from .selftest_icon_style_row import LIGHT_CHECKS as _ICON_STYLE_ROW_CHECKS
+from .selftest_icon_styles import LIGHT_CHECKS as _ICON_STYLE_CHECKS
 from .selftest_plain_box import message_boxes_show_typed_text
 
 
@@ -17469,16 +17471,16 @@ def _voice_mic_widget():
     widget.set_processing(False)
     for fraction in (0.0, 0.07, 0.42, 1.0, None):
         widget.set_progress(fraction)
-        assert widget._progress_active is True
+        assert widget.anim.progress_active is True
         widget._on_tick()
         assert not widget.grab().isNull()
     # Out-of-range input is clamped, never drawn as "-40%" or "250%".
     widget.set_progress(-2.0)
-    assert widget._progress == 0.0
+    assert widget.anim.progress == 0.0
     widget.set_progress(9.0)
-    assert widget._progress == 1.0
+    assert widget.anim.progress == 1.0
     widget.set_progress(None, active=False)
-    assert widget._progress_active is False
+    assert widget.anim.progress_active is False
     widget._on_tick()
     assert not widget.grab().isNull()
     widget.deleteLater()
@@ -17842,12 +17844,12 @@ def _overlay_position_is_anchored_to_its_monitor():
                 # (#110). Reporting the end puts the state wording back.
                 overlay.set_state("processing")
                 overlay.set_progress(0.35, "Downloading small 35%")
-                assert overlay.win.mic._progress_active is True
+                assert overlay.win.mic.anim.progress_active is True
                 assert "35%" in overlay.win.toolTip()
                 overlay.set_state("processing")
                 assert "35%" in overlay.win.toolTip()
                 overlay.set_progress(None, None)
-                assert overlay.win.mic._progress_active is False
+                assert overlay.win.mic.anim.progress_active is False
                 assert "Transcribing" in overlay.win.toolTip()
                 overlay.set_state("idle")
                 assert "35%" not in overlay.win.toolTip()
@@ -20130,7 +20132,11 @@ def _settings_window_reopens_as_it_was_left():
 
     The offscreen screen is 800×800, so only the height is compared: Qt fits a
     restored width to the screen (and the 840 minimum then wins), while a
-    height that fits comes back exactly."""
+    height that fits comes back exactly. So does one below the 600 minimum, as
+    a low screen leaves it: the minimum pushed the Save/Cancel row under the
+    taskbar the second time (#574)."""
+    from PySide6.QtCore import QRect
+
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
 
@@ -20150,9 +20156,27 @@ def _settings_window_reopens_as_it_was_left():
         reopened = SettingsWindow(stub)
         try:
             assert reopened._screen_clamped, "a restored size was clamped like the default"
-            assert reopened.height() == 640, reopened.height()
+            assert (reopened.height(), reopened.minimumHeight()) == (640, 600)
         finally:
             reopened.deleteLater()
+
+        class _LowScreen:
+            def availableGeometry(self):
+                return QRect(0, 0, 1093, 566)
+
+        stub.settings_geometry = None
+        first = SettingsWindow(stub)
+        first.screen = lambda: _LowScreen()
+        first.show()
+        app.processEvents()
+        height = first.height()
+        first.done(0)
+        second = SettingsWindow(stub)
+        try:
+            assert height < 566 and second.height() == height, (height, second.height())
+            assert second.minimumHeight() <= height, second.minimumHeight()
+        finally:
+            _delete_now(app, first, second)
         assert "settings_geometry" not in stub.cfg.data
 
 
@@ -25055,7 +25079,8 @@ def _setup_wizard_shows_the_way_through():
             small.screen = lambda: _ShortScreen()
             small.show()
             app.processEvents()
-            assert small.height() <= 340 - 40, small.height()  # the title bar's
+            assert small.height() < 340, "no room for the title bar"
+            assert small.frameGeometry().height() <= 340, small.frameGeometry()
             next_button = small.button(button.NextButton)
             bottom = next_button.mapTo(small, next_button.rect().bottomLeft()).y()
             assert next_button.isVisible() and bottom < small.height(), bottom
@@ -27849,19 +27874,22 @@ def _gui_construction():
         app.processEvents()
         assert window.stack.currentIndex() == window._engine_index
 
-        # A window taller than its screen is brought back inside it, minimum
-        # included — a 1366x768 laptop at 125 % scaling offers 614 logical
-        # pixels of height, which puts the Save/Cancel row under the taskbar.
+        # A window taller than its screen is brought back inside it the next
+        # time it comes up, minimum and title bar included (#574) — a 1366x768
+        # laptop at 125 % scaling has some 566 logical pixels of height, which
+        # puts the Save/Cancel row under the taskbar.
         # Height only: the pages sit in scroll areas, so a short window costs a
         # scroll, while a narrow one clips the forms (asserted just above).
-        avail_h = window.screen().availableGeometry().height()
-        window.setMinimumSize(window.minimumWidth(), avail_h + 200)
-        window.resize(window.width(), avail_h + 200)
+        avail = window.screen().availableGeometry()
+        window.hide()
+        window.setMinimumSize(window.minimumWidth(), avail.height() + 200)
+        window.resize(window.width(), avail.height() + 200)
         window._screen_clamped = False
-        window._clamp_to_screen()
+        window.show()
         app.processEvents()
-        assert window.minimumHeight() <= avail_h, window.minimumHeight()
-        assert window.height() <= avail_h, window.height()
+        assert window.height() < avail.height(), "no room for the title bar"
+        frame = window.frameGeometry()
+        assert avail.top() <= frame.top() and frame.bottom() <= avail.bottom(), (frame, avail)
         window.setMinimumSize(840, 600)
 
         window._show_page("General")
@@ -33513,6 +33541,7 @@ _LIGHT_CHECKS = [
     ("menu button shows the combo chevron", _menu_button_shows_the_combo_chevron),
     ("card title stands above its card", _card_title_stands_above_its_card),
     ("voice mic widget", _voice_mic_widget),
+    *_ICON_STYLE_CHECKS,
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
     ("overlay fades while idle", _overlay_fades_while_idle),
@@ -33644,6 +33673,7 @@ _LIGHT_CHECKS = [
     *_CLOUD_LIVE_PHRASES_CHECKS,
     *_CLOUD_UI_CHECKS,
     *_CLOUD_UI_LIVE_CHECKS,
+    *_ICON_STYLE_ROW_CHECKS,
 ]
 
 def _insecure_hub_client_builds():

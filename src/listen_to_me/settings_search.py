@@ -21,6 +21,9 @@ from .qtutil import clear_on_escape, keep_return_in_field
 log = logging.getLogger(__name__)
 
 SEPARATOR = " — "  # between the option and its page, in every row
+# Property of a widget the index leads to: words that are in no label of its own
+# and still find it.
+SEARCH_TERMS = "searchTerms"
 
 
 def _clean_text(text: str) -> str:
@@ -86,12 +89,15 @@ def build_index(pages) -> dict[str, tuple[str, QWidget]]:
     return index
 
 
-def match_entries(query: str, keys) -> list[str]:
-    """The `keys` containing every word of `query`, ignoring case, in order."""
+def match_entries(query: str, keys, terms=None) -> list[str]:
+    """The `keys` containing every word of `query`, ignoring case, in order.
+    `terms` maps a key to words that find it as well."""
+    terms = terms or {}
     words = str(query or "").casefold().split()
     if not words:
         return []
-    return [key for key in keys if all(word in key.casefold() for word in words)]
+    found_by = {key: f"{key} {terms.get(key, '')}".casefold() for key in keys}
+    return [key for key, text in found_by.items() if all(word in text for word in words)]
 
 
 class SettingsSearch(QObject):
@@ -103,6 +109,7 @@ class SettingsSearch(QObject):
         super().__init__(edit)
         self._edit, self._pages, self._go_to = edit, pages, go_to
         self._index: dict[str, tuple[str, QWidget]] = {}
+        self._terms: dict[str, str] = {}
         self._model = QStringListModel(self)
         # setWidget, not QLineEdit.setCompleter: the popup lists exactly what
         # `match_entries` returns, so it and Enter never disagree — the
@@ -126,19 +133,26 @@ class SettingsSearch(QObject):
     def refresh(self) -> None:
         try:
             self._index = build_index(self._pages())
+            self._terms = {
+                key: widget.property(SEARCH_TERMS) or ""
+                for key, (_title, widget) in self._index.items()
+            }
         except Exception:  # a page torn down mid-walk costs the search, not the window
             log.debug("could not index the settings pages", exc_info=True)
             return
         # No complete(): focus returns here as the popup closes, re-opening it would trap it.
-        self._model.setStringList(match_entries(self._edit.text(), self._index))
+        self._model.setStringList(self._matches(self._edit.text()))
         self._describe(self._edit.text())
+
+    def _matches(self, text: str) -> list[str]:
+        return match_entries(text, self._index, self._terms)
 
     def _describe(self, text: str) -> None:
         """Voice the outcome on the field's accessible description: the popup
         just stays shut for a term that matches nothing, and focus never leaves
         the field, so a screen reader user could not tell a miss from a hit."""
         term = str(text or "").strip()
-        count = len(match_entries(term, self._index))
+        count = len(self._matches(term))
         if not term:
             description = ""
         elif count == 0:
@@ -150,7 +164,7 @@ class SettingsSearch(QObject):
         self._edit.setAccessibleDescription(description)
 
     def _filter(self, text: str) -> None:
-        matches = match_entries(text, self._index)
+        matches = self._matches(text)
         self._model.setStringList(matches)
         if matches and self._edit.hasFocus():
             self.completer.complete()
@@ -175,7 +189,7 @@ class SettingsSearch(QObject):
         return True
 
     def _open_first(self) -> None:
-        matches = match_entries(self._edit.text(), self._index)
+        matches = self._matches(self._edit.text())
         if matches:
             self.open(matches[0])
         elif self._edit.text().strip():

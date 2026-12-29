@@ -336,6 +336,9 @@ DEFAULTS: dict = {
         # degrades to "normal" (see overlay.icon_size): the default is a
         # string, so _coerce lets every string through.
         "size": "normal",
+        # How the icon is drawn: "standard", "classic", "modern" or "fancy"
+        # (icon_styles.ICON_STYLES). Anything else degrades to "standard".
+        "style": "standard",
         # Paint the icon faded (overlay.IDLE_OPACITY) while the app is idle, so
         # it no longer sits as a solid spot over the window underneath; it
         # turns solid for a take, a transcription, a download and while the
