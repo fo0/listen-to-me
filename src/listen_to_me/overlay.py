@@ -14,7 +14,8 @@ A "bubble" window can show text: a rolling live preview while recording (if
 enabled) and/or the finished transcript for a few seconds. Where it appears is
 `overlay.preview_anchor` — beside the icon (the default) or at the mouse
 pointer, which it then follows through App's 100 ms poll (#196). A bar shows
-the text itself, so nothing appears beside it.
+the text itself, so nothing appears beside it, unless `overlay.icon_transcript`
+leaves it the animation only.
 
 Both windows are created with WindowDoesNotAcceptFocus +
 WA_ShowWithoutActivating so clicking or showing them never steals keyboard
@@ -36,10 +37,12 @@ from PySide6.QtWidgets import QLabel, QMenu, QVBoxLayout, QWidget
 
 from . import APP_NAME
 from .audio import SAMPLE_RATE, band_levels
+from .bubble_place import clear_of_icon
 from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
 from .engine_fallback_config import live_preview
 from .history import preview_text
 from .icon_shapes import ROUND, icon_shape
+from .icon_text import icon_text
 from .keymap import hotkey_label
 from .menu_keys import menu_text
 from .overlay_place import IconPlace
@@ -703,6 +706,7 @@ class Overlay:
         self._sync_menu_state()
 
         self.apply_always_on_top()
+        self.apply_text()
         self.apply_style()
         self.apply_fade()
         self.place.restore()
@@ -754,7 +758,7 @@ class Overlay:
             return
         if self._has_bubble():
             self.reposition_bubble()
-        else:  # the icon has become a bar
+        else:  # the icon shows the text itself now
             self._hide_bubble()
 
     # --------------------------------------------------------- visibility
@@ -804,10 +808,19 @@ class Overlay:
 
     def apply_size(self) -> None:
         """Put `overlay.size` and `overlay.shape` into effect, now and
-        together: the icon moves once, however much of it changes."""
+        together: the icon moves once, however much of it changes. Before that
+        what it shows of a text, which decides whether a bubble comes along."""
+        self.apply_text()
         ocfg = self.app.cfg["overlay"]
         self.place.change(icon_size(ocfg.get("size")), icon_shape(ocfg.get("shape")))
         self._bubble_follows()  # it may have another anchor, too
+
+    def apply_text(self) -> None:
+        """Put `overlay.icon_transcript` and `overlay.icon_text_speed` into
+        effect, now, also in the middle of a take."""
+        tells, speed = icon_text(self.app.cfg["overlay"])
+        self.win.mic.set_tells_text(tells)
+        self.win.mic.set_text_speed(speed / 100)
 
     def apply_style(self) -> None:
         """Put the `overlay.style` setting into effect, now. Only the drawing
@@ -1281,10 +1294,9 @@ class Overlay:
         self._say_in_bubble(f"{text}\n{note}".strip() if note else text)
 
     def _has_bubble(self) -> bool:
-        """Whether text appears in a bubble: beside the round icon, and at the
-        mouse pointer whatever the icon looks like. A bar that shows the text
-        itself has none beside it."""
-        return self.win.mic.icon_shape == ROUND or self._anchor() == ANCHOR_CURSOR
+        """Whether text appears in a bubble: at the mouse pointer always, beside
+        the icon only if that does not show the text itself."""
+        return not self.win.mic.tells_text or self._anchor() == ANCHOR_CURSOR
 
     def _say_in_bubble(self, text: str) -> None:
         """Show/update the bubble, and only that: for "Listening…" and the like
@@ -1399,13 +1411,13 @@ class Overlay:
                 return
             # No pointer position to be had: place it at the icon rather than
             # leave it wherever it happened to be.
-        geo = self._screen_geometry()
-        self.bubble.move(
-            *icon_bubble_position(
-                self.win.x(), self.win.y(), width, height, geo,
-                self.win.width(), self.win.height(),
-            )
-        )
+        geo, icon = self._screen_geometry(), self.win.geometry()
+        spot = QRect(*icon_bubble_position(
+            icon.x(), icon.y(), width, height, geo, icon.width(), icon.height()
+        ), width, height)
+        if self.win.mic.icon_shape != ROUND:
+            spot = clear_of_icon(spot, icon, geo)
+        self.bubble.move(spot.topLeft())
 
     def tick_cursor_preview(self) -> None:
         """Follow the mouse pointer while a cursor-anchored bubble is up.

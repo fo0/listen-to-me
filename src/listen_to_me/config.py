@@ -343,14 +343,20 @@ DEFAULTS: dict = {
         # and "card" with two (icon_shapes.ICON_SHAPES). Anything else degrades
         # to "round".
         "shape": "round",
+        # Whether a bar shows the live text and the finished one itself. Off, it
+        # has only the animation, and they appear in the bubble as with "round".
+        "icon_transcript": True,
+        # How fast text runs through a bar, in percent of the usual speed, 50-300
+        # (clamped by icon_text.icon_text).
+        "icon_text_speed": 100,
         # Paint the icon faded (overlay.IDLE_OPACITY) while the app is idle, so
         # it no longer sits as a solid spot over the window underneath; it
         # turns solid for a take, a transcription, a transcript in it, a download
         # and while the pointer is on it. Off by default — the icon every install
         # knows.
         "fade_when_idle": False,
-        # Briefly show the transcribed text in a bubble after a recording;
-        # overlay.preview_anchor below decides where that bubble appears.
+        # Briefly show the transcribed text after a recording, in a bubble or in
+        # a bar; overlay.preview_anchor below decides where a bubble appears.
         "show_preview": True,
         # Experimental: transcribe in the background *while* recording and show
         # a rolling live preview of what was understood so far, in the same

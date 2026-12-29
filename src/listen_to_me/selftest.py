@@ -33,6 +33,7 @@ from .selftest_icon_shapes import LIGHT_CHECKS as _ICON_SHAPE_CHECKS
 from .selftest_icon_shapes_text import LIGHT_CHECKS as _ICON_SHAPE_TEXT_CHECKS
 from .selftest_icon_style_row import LIGHT_CHECKS as _ICON_STYLE_ROW_CHECKS
 from .selftest_icon_styles import LIGHT_CHECKS as _ICON_STYLE_CHECKS
+from .selftest_icon_text import LIGHT_CHECKS as _ICON_TEXT_CHECKS
 from .selftest_icon_wide import LIGHT_CHECKS as _ICON_WIDE_CHECKS
 from .selftest_icon_words import LIGHT_CHECKS as _ICON_WORDS_CHECKS
 from .selftest_icon_words_read import LIGHT_CHECKS as _ICON_WORDS_READ_CHECKS
@@ -18045,6 +18046,11 @@ def _overlay_fades_while_idle():
             assert mic._opacity == IDLE_OPACITY, "solid for good after a transcript"
             overlay.flash("Please check the offer.")
             assert mic._opacity == 1.0, "a transcript that arrives at rest is faded"
+            ocfg["icon_transcript"] = False
+            overlay.apply_size()
+            assert mic._opacity == IDLE_OPACITY, "solid without a transcript to be read"
+            overlay.flash("Please check the offer.")
+            assert mic._opacity == IDLE_OPACITY, "solid, and the text is in the bubble"
             overlay.set_visible(False)
             ocfg["shape"] = "round"
             overlay.apply_size()
@@ -33746,6 +33752,7 @@ _LIGHT_CHECKS = [
     *_CLOUD_UI_CHECKS,
     *_CLOUD_UI_LIVE_CHECKS,
     *_ICON_STYLE_ROW_CHECKS,
+    *_ICON_TEXT_CHECKS,
 ]
 
 def _insecure_hub_client_builds():
