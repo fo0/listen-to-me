@@ -257,6 +257,11 @@ def styles():
             picture(style, size, "recording")
             if size == "normal":
                 cost(style, "recording")
+            ui(lambda: app.overlay.set_progress(0.42, "Downloading"))
+            time.sleep(0.6)
+            picture(style, size, "recording + 42 %")
+            ui(lambda: app.overlay.set_progress(None, None))
+            time.sleep(0.3)
             app.post("toggle", "mic")
             wait(lambda: app.state == "processing")
             time.sleep(0.5)
@@ -268,7 +273,7 @@ def styles():
                 picture(style, size, state)
             ui(lambda: app.overlay.set_progress(None, None))
             time.sleep(0.2)
-    states = ["idle", "recording", "transcribing", "42 %", "unknown size"]
+    states = ["idle", "recording", "recording + 42 %", "transcribing", "42 %", "unknown size"]
     for size in ("small", "normal", "large"):
         px = max(im.width for (st, sz, *_), im in cells.items() if sz == size)
         zoom = max(1, round(230 / px))
@@ -289,7 +294,10 @@ def settings():
     check("Settings opens", wait(lambda: getattr(app, "_settings_window", None) is not None, 10))
     time.sleep(1.2)
     win = app._settings_window
-    ui(lambda: (win.move(40, 10), win._show_page("Overlay")))
+    ui(lambda: win._show_page("Overlay"))
+    time.sleep(0.5)
+    grab().save(OUT / f"settings_own_place_{SCALE}.png")
+    ui(lambda: win.move(40, 0))
     time.sleep(0.8)
     row = win.icon_style_row
     tiles = {tile.style_value: tile for tile in row.tiles}
