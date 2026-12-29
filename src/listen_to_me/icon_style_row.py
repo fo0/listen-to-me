@@ -10,10 +10,10 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QComboBox, QFormLayout, QLabel, QSizePolicy, QWidget,
+    QAbstractButton, QComboBox, QFormLayout, QLabel, QSizePolicy, QToolTip, QWidget,
 )
 
 from .icon_styles import ICON_STYLES, icon_style
@@ -108,6 +108,15 @@ class StyleTile(QAbstractButton):
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().resizeEvent(event)
         self.place_icon()
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            # Below the tiles: at the pointer it would lie on the preview and on
+            # the names. Qt adds some 20 px, the height of a pointer.
+            below = QPoint(0, self._row.height() - self.y() - 16)
+            QToolTip.showText(self.mapToGlobal(below), self.toolTip(), self)
+            return True
+        return super().event(event)
 
     def changeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().changeEvent(event)

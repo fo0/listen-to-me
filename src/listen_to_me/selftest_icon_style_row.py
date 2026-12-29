@@ -12,7 +12,7 @@ import tempfile
 import types
 from pathlib import Path
 
-from .selftest_icon_style_fit import tiles_fit_the_page
+from .selftest_icon_style_fit import tiles_fit_the_page, tooltip_covers_no_tile
 
 STYLES = ["standard", "classic", "modern", "fancy"]
 
@@ -306,5 +306,6 @@ LIGHT_CHECKS = [
     ("arrow keys move the icon style", keyboard_moves_the_selection),
     ("floating icon takes the style with Apply", floating_icon_takes_the_style_with_apply),
     ("icon style tiles fit the page", tiles_fit_the_page),
+    ("tooltip covers no icon style tile", tooltip_covers_no_tile),
     ("settings search finds the icon style", search_finds_the_icon_style),
 ]

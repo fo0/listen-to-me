@@ -1,4 +1,4 @@
-"""The self-test's check for how the "Icon style" tiles are laid out and coloured,
+"""The self-test's checks for how the "Icon style" tiles are laid out and coloured,
 listed with the others of that row in `selftest_icon_style_row.py`."""
 
 from __future__ import annotations
@@ -72,3 +72,27 @@ def tiles_fit_the_page() -> None:
                 _focus(modern, False)
         finally:
             theme.is_dark = real_scheme
+
+
+def tooltip_covers_no_tile() -> None:
+    """What a style looks like opens below the tiles, not on the preview that
+    the pointer rests on."""
+    from PySide6.QtCore import QEvent, QPoint
+    from PySide6.QtGui import QHelpEvent
+    from PySide6.QtWidgets import QApplication, QToolTip
+
+    from .selftest_icon_style_row import _window
+
+    with _window() as (window, _stub):
+        row = window.icon_style_row
+        for tile in row.tiles:
+            at = tile.rect().center()
+            QApplication.sendEvent(
+                tile, QHelpEvent(QEvent.Type.ToolTip, at, tile.mapToGlobal(at))
+            )
+            shown = [w for w in QApplication.topLevelWidgets()
+                     if w.inherits("QTipLabel") and w.isVisible()]
+            assert QToolTip.text() == tile.toolTip() and len(shown) == 1, tile.text()
+            lowest = row.mapToGlobal(QPoint(0, tile.geometry().bottom())).y()
+            assert shown[0].y() > lowest, (tile.text(), shown[0].y(), lowest)
+            QToolTip.hideText()
