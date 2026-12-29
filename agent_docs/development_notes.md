@@ -25,6 +25,10 @@ A named kernel mutex on Windows / an `flock`-ed file on POSIX (`singleinstance.p
 - Any in-app (re)launch of the exe must go through `updater._swap_env()` — a spawned copy otherwise inherits `_MEIPASS2` / `_PYI_*` and dies on startup once the parent's unpack dir is gone.
 - A new dependency with C extensions or data files usually needs a `--collect-all` in `desktop-release.yml`; verify with the built exe's `--selftest`.
 
+## The README's film and pictures
+
+`docs/images/` holds recordings of the real app on a `windows-latest` runner, not drawings: `dictation.webp` (the film), `dictation-still.webp` (shown instead to people who asked for less motion) and `icon-styles.webp`. Only the microphone was a stand-in, it heard a spoken sentence. When the icon changes its looks, record them again: commit `5160f3a` holds the workflow (`.github/workflows/tmp-windows-check.yml`) and its scripts (`scripts/tmp_windows/`: `promo.py` records, `pictures.py` makes the files, `voice.py` the voice). Restore them on a branch, name that branch in the workflow's `push` trigger, and remove them again before the pull request.
+
 ## Local Windows build
 
 Normally CI's job — run locally only when debugging packaging:

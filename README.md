@@ -2,14 +2,28 @@
 
 Push-to-talk voice typing for your desktop — local by default, open source.
 
+[**Download for Windows**](https://github.com/fo0/listen-to-me/releases/latest) · [Quickstart](#quickstart) · [Features](#features)
+
 > 🇩🇪 **Deutsch:** [Kurzanleitung auf Deutsch →](README.de.md)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dictation-still.webp">
+    <img src="docs/images/dictation.webp" width="720" alt="A dictation on Windows: the floating icon listens and shows the words as they are spoken, then the finished text appears at the cursor in Notepad.">
+  </picture>
+</p>
 
 Press a hotkey, speak, press it again: your words are transcribed by a **local
 Whisper model** and inserted **at the cursor of whatever field is focused** —
 in _every_ application, from a small system-tray app. No cloud and no account,
 unless you choose a cloud engine yourself.
 
-<!-- TODO: screenshot or GIF of a dictation (tray icon + floating icon + inserted text) -->
+<p align="center">
+  <img src="docs/images/icon-styles.webp" width="720" alt="The floating icon in its four styles, Standard, Classic, Modern and Fancy, each of them round, with one line and with two lines of text.">
+</p>
+
+The floating icon comes in four styles, round or with your words on it.
+[More →](docs/guide/features.md#a-wide-icon-with-the-text-in-it)
 
 ## Download (Windows)
 
