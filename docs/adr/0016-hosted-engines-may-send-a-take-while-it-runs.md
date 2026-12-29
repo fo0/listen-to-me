@@ -46,4 +46,4 @@ We will send audio to the selected provider while a recording still runs, but on
 
 ## References
 
-- `cloud_stream.py`, `cloud_live.py`, `cloud_providers.RATINGS`; `agent_docs/key-patterns.md` → _Hosted engines_; prices and word error rates: `docs/guide/settings.md` → _Live text while you speak_.
+- `cloud_stream.py`, `cloud_dialects.py`, `cloud_live.py`, `cloud_providers.RATINGS`; `agent_docs/key-patterns.md` → _Hosted engines_; prices and word error rates: `docs/guide/settings.md` → _Live text while you speak_.
