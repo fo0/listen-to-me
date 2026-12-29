@@ -412,7 +412,7 @@ def film():
     EVENTS.append((time.time(), "key"))
     app.post("toggle", "mic")
     check("the take runs", wait(lambda: app.state == "recording"))
-    while recorder.seconds < SPOKEN + 0.6:
+    while recorder.seconds < SPOKEN + 1.1:
         time.sleep(0.02)
     EVENTS.append((time.time(), "key"))
     live = ui(lambda: mic.caption.live)
