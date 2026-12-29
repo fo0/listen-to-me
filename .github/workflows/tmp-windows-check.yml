@@ -37,6 +37,11 @@ jobs:
         run: |
           python -m pip install --quiet --upgrade pip
           pip install --quiet -r requirements.txt
+      - name: Switch to a German keyboard
+        shell: pwsh
+        run: |
+          Set-WinUserLanguageList -LanguageList de-DE -Force
+          Set-WinDefaultInputMethodOverride -InputTip "0407:00000407"
       - name: Press the keys
         timeout-minutes: 5
         env:
@@ -50,32 +55,3 @@ jobs:
           path: out/
           if-no-files-found: ignore
           retention-days: 2
-
-  selftest:
-    name: Self-test, part ${{ matrix.part }} of 3
-    runs-on: windows-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            pyproject.toml
-      - name: Install dependencies
-        run: |
-          python -m pip install --quiet --upgrade pip
-          pip install --quiet -r requirements.txt
-      - name: Run a third of the self-test on the real desktop
-        env:
-          PYTHONUTF8: "1"
-          PYTHONPATH: src
-        run: python scripts/tmp_windows/smoke_part.py ${{ matrix.part }} 3

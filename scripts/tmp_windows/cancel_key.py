@@ -30,6 +30,7 @@ if sys.argv[1:] == ["pad"]:  # the other program: a text field with a German key
     r = tk.Tk()
     r.title("LTM pad")
     r.geometry("420x220+5+5")
+    r.attributes("-topmost", True)
     t = tk.Text(r, font=("Segoe UI", 12))
     t.pack(fill="both", expand=True)
     t.focus_force()
@@ -103,6 +104,25 @@ def front():
     b = ctypes.create_unicode_buffer(200)
     u32.GetWindowTextW(u32.GetForegroundWindow(), b, 200)
     return b.value
+
+
+def screen(w, h):
+    """The runner starts with 1024x768, smaller than the settings window needs."""
+    import struct
+
+    mode = ctypes.create_string_buffer(220)
+    struct.pack_into("<H", mode, 68, 220)
+    if u32.EnumDisplaySettingsW(None, -1, mode):
+        struct.pack_into("<I", mode, 72, 0x180000)
+        struct.pack_into("<II", mode, 172, w, h)
+        u32.ChangeDisplaySettingsW(mode, 0)
+    return [u32.GetSystemMetrics(i) for i in (0, 1)]
+
+
+def layout():
+    """The keyboard of the window in front, 0x407 is German."""
+    u32.GetKeyboardLayout.restype = ctypes.c_size_t
+    return hex(u32.GetKeyboardLayout(u32.GetWindowThreadProcessId(u32.GetForegroundWindow(), None)) & 0xFFFF)
 
 
 def wait(good, timeout=3.0):
@@ -305,6 +325,11 @@ def middle(widget):
     return ui(look)
 
 
+def title(win):
+    """A spot on the window's title bar."""
+    return ui(lambda: (win.frameGeometry().x() + 200, win.frameGeometry().y() + 12))
+
+
 def keys():
     check("the old check box became Esc", app.cfg["cancel_hotkey"] == "<esc>" and "esc_cancels" not in app.cfg.data)
     pad()
@@ -340,6 +365,27 @@ def keys():
     time.sleep(0.3)
     check("Ctrl+Alt+C: C alone cancels while Ctrl+Alt are still held from the start", started and cancels("c"))
     release("ctrl+alt")
+
+
+def informative():
+    """What Windows itself and the dictation hotkey do, to compare with."""
+    use("")
+    pad()
+    tap("ctrl+alt+esc")
+    time.sleep(0.5)
+    print("   INFO Ctrl+Alt+Esc without any cancel hotkey: in front was the pad, now", repr(front()), flush=True)
+    pad()
+    tap("altgr+space")
+    print("   INFO AltGr+Space with the dictation hotkey Ctrl+Alt+Space:", "starts" if wait(recording, 1.2) else "does nothing", flush=True)
+    if recording():
+        app.post("cancel")
+        wait(lambda: app.state == "idle")
+    use("<ctrl>+<alt>+<f8>")
+    pad()
+    take()
+    tap("altgr+f8")
+    print("   INFO AltGr+F8 with the cancel hotkey Ctrl+Alt+F8:", "cancels" if wait(lambda: app.state == "idle", 1) else "does nothing", flush=True)
+    check("Ctrl+Alt+F8 cancels", not recording() or cancels("ctrl+alt+f8"))
 
 
 def lost_release():
@@ -434,8 +480,8 @@ def settings():
     take()
     check("Settings: Esc cancels right away", cancels("esc"))
     take()
-    click(*[a + b for a, b in zip(middle(lambda: win), (0, 0))]) if False else ui(lambda: (win.raise_(), win.activateWindow()))
-    time.sleep(0.5)
+    click(*title(win))
+    check("   (the settings window is in front)", "Listen To Me" in front(), front())
     tap("esc")
     time.sleep(0.8)
     check("Esc in the own window closes that and not the take", recording() and not ui(win.isVisible), (app.state, front()))
@@ -451,6 +497,9 @@ def settings():
         got = pick(combo)
         print("   picker:", combo, "gives", got, "stored as", ui(row.edit.combo), "| reason:", ui(row.problem), flush=True)
     shot("4_reason")
+    ui(lambda: row.edit.setText("C"))
+    time.sleep(0.3)
+    shot("5_reason_long")
     ui(lambda: row.edit.setText("AltGr + C"))
     print("   typed: AltGr + C is stored as", ui(row.edit.combo), "| reason:", ui(row.problem), flush=True)
     ui(lambda: row.edit.clear())
@@ -459,12 +508,14 @@ def settings():
 
 
 def drive():
+    print("   screen", screen(1920, 1080), flush=True)
     other = subprocess.Popen([sys.executable, __file__, "pad"])
     try:
         check("the app comes up", wait(lambda: app.state == "idle" and getattr(app, "_poll_timer", None) is not None, 30))
         time.sleep(2.5)
-        print("   screen", [u32.GetSystemMetrics(i) for i in (0, 1)], "in front:", front(), flush=True)
-        for part in (keys, lost_release, hold, settings):
+        pad()
+        print("   screen", [u32.GetSystemMetrics(i) for i in (0, 1)], "in front:", front(), "keyboard:", layout(), flush=True)
+        for part in (keys, informative, lost_release, hold, settings):
             try:
                 part()
             except Exception:
