@@ -1,6 +1,6 @@
 # ADR-0015: Hosted engines are a choice of the user, never a default
 
-- **Status:** Accepted — supersedes ADR-0008; partly superseded — "nothing is sent while a recording still runs" and the trade-off "no live preview" by ADR-0016
+- **Status:** Accepted — supersedes ADR-0008; partly superseded — "nothing is sent while a recording still runs", the trade-off "no live preview" and `"store": false` for Google's live connection by ADR-0016
 - **Date:** 2026-12-28
 - **Decider(s):** user (owner request, #567) / agent (the design)
 - **Tags:** privacy, transcription, network, fallback
@@ -13,7 +13,7 @@ What it protected still counts: the hotkey records whatever is said at the desk,
 
 ## Decision
 
-We will offer hosted engines as further values of `backend`, and send a recording to a provider only while the user has selected that provider, as the main or as the fallback engine, and entered what it needs. A new installation, the setup wizard, _Auto-configure_ and _Recommend a fallback_ select engines on this PC only, and the Engine page names the server the recordings go to. Every request to Google carries `"store": false`, no request follows a redirect, and nothing is sent while a recording still runs _(superseded by ADR-0016)_.
+We will offer hosted engines as further values of `backend`, and send a recording to a provider only while the user has selected that provider, as the main or as the fallback engine, and entered what it needs. A new installation, the setup wizard, _Auto-configure_ and _Recommend a fallback_ select engines on this PC only, and the Engine page names the server the recordings go to. Every request to Google carries `"store": false` _(its live connection has no such field: ADR-0016)_, no request follows a redirect, and nothing is sent while a recording still runs _(superseded by ADR-0016)_.
 
 ## Consequences
 

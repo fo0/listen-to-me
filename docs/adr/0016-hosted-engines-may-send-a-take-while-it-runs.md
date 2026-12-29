@@ -1,6 +1,6 @@
 # ADR-0016: A hosted engine may send a take while it still runs
 
-- **Status:** Accepted — supersedes ADR-0015 in part: only "nothing is sent while a recording still runs" and the trade-off "no live preview with a hosted engine". Everything else in ADR-0015 stays in force.
+- **Status:** Accepted — supersedes ADR-0015 in part: only "nothing is sent while a recording still runs", the trade-off "no live preview with a hosted engine" and, for Google's live connection, which has no such field, `"store": false`. Everything else in ADR-0015 stays in force.
 - **Date:** 2026-12-29
 - **Decider(s):** user (owner request, #569) / agent (the design)
 - **Tags:** privacy, transcription, network, preview

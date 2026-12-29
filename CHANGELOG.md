@@ -21,6 +21,13 @@ changes at a glance.
   what the proxy says about them. Nothing changes unless you select one, and the
   page names the server your recordings go to. Saved as `cloud` and
   `cloud_model`. (#567)
+- **Live text while you speak, with a cloud engine too.** OpenAI's
+  `gpt-live-transcribe` and Google's `gemini-transcribe-live-1` show every word
+  as you say it; with the other models a phrase appears whenever you pause, which
+  about doubles their cost. One switch, the live transcript preview, now also
+  below the model on Settings → Engine; while it is on, audio is sent before the
+  recording ends. The model list shows the cost with up to three `$`, and its
+  prices and recommendation follow the switch. (#569)
 - **The fallback engine covers a cloud provider that does not answer.** The
   recording that ran into it is transcribed with the fallback engine, and the
   app returns to the provider by itself. The card on the Engine page is now
