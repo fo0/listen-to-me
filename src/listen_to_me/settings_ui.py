@@ -145,6 +145,7 @@ from .home_page import HomePage
 from .history import entry_timestamp, friendly_time, next_midnight
 from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
+from .icon_style_row import IconStyleRow
 from .integrations import modifier_hold_target, own_hotkey_fired
 from .keymap import readable_keys
 from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, StatusLabel, app_busy
@@ -2820,6 +2821,8 @@ class SettingsWindow(QDialog):
                 parent=size_row,
             )
         )
+        self.icon_style_row = IconStyleRow(ocfg.get("style"), self.icon_size_combo)
+        self.icon_style_row.add_to_form(form)
         size_label = QLabel("Icon size:")
         size_label.setBuddy(self.icon_size_combo)
         form.addRow(size_label, size_row)
@@ -8809,6 +8812,7 @@ class SettingsWindow(QDialog):
             "overlay": {
                 "enabled": self.chk_o_enabled.isChecked(),
                 "always_on_top": self.chk_o_on_top.isChecked(),
+                "style": self.icon_style_row.value(),
                 "size": self.icon_size_combo.currentData() or "normal",
                 "fade_when_idle": self.chk_o_fade.isChecked(),
                 "show_preview": self.chk_o_preview.isChecked(),
