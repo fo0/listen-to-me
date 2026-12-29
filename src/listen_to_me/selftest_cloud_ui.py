@@ -420,7 +420,8 @@ def live_text_decides_the_prices() -> None:
 
 def streaming_model_brings_live_text() -> None:
     """A model with a stream, picked by hand, switches live text on: nothing
-    else is worth its price. Loaded, it does not, and off stays off."""
+    else is worth its price. Loaded, it does not, and off stays off. The next
+    model without one takes back only what the last one did."""
 
     def stored(cfg) -> None:
         _providers(cfg)
@@ -441,6 +442,17 @@ def streaming_model_brings_live_text() -> None:
         _pick_model(combo, "gemini-transcribe-live-1")
         window.cloud_fields.test_button.click()
         assert not live.isChecked(), "switched off by hand"
+        _pick_model(combo, "gemini-transcribe-1")
+        _pick_model(combo, "gemini-transcribe-live-1")
+        assert live.isChecked()
+        _pick_model(window.fallback_card.cloud_fields.model_combo, "gemini-transcribe-1")
+        assert live.isChecked(), "the other card's model did not switch it on"
+        _pick_model(combo, "gemini-transcribe-1")
+        assert not live.isChecked(), "it would double the cost, and nobody asked for it"
+        live.click()
+        _pick_model(combo, "gemini-transcribe-live-1")
+        _pick_model(combo, "gemini-transcribe-1")
+        assert live.isChecked(), "switched on by hand"
 
     listed = [("gpt-transcribe", None, ""), ("gpt-live-transcribe", None, "")]
     with _window(stored, listed) as window:

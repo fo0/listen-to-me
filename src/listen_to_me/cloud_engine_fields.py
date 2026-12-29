@@ -262,10 +262,8 @@ class CloudEngineFields:
             self._models[self._provider] = self.model_combo.model_id()
 
     def _on_model_picked(self, _index: int) -> None:
-        """Somebody chose a model by hand. One with a stream costs more for
-        nothing but live text, so that goes on with it."""
-        if cloud_providers.streams(self._provider, self.model_combo.model_id()):
-            self._connections.set_live_text(True)
+        streams = cloud_providers.streams(self._provider, self.model_combo.model_id())
+        self._connections.follow_model(self, streams)
 
     def _on_connection_changed(self, provider: str) -> None:
         if provider == self._provider:
