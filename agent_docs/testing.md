@@ -44,10 +44,11 @@ A window a check leaves open is destroyed as soon as the check is over (`_delete
 
 ## Looking at the UI from a container
 
-A page can be judged from a picture without a display: `QT_QPA_PLATFORM=offscreen`, `SettingsWindow(selftest._StubApp(tmp))`, `_show_page(title)`, `grab().save(...)`. Two traps:
+A page can be judged from a picture without a display: `QT_QPA_PLATFORM=offscreen`, `SettingsWindow(selftest._StubApp(tmp))`, `_show_page(title)`, `grab().save(...)`. Three traps:
 
 - The offscreen platform ignores `setColorScheme`; for dark mode replace `theme.is_dark` **before** `apply_theme()`.
 - The container's font is not Segoe UI: a line is 16 px high instead of 17, so a page that just fits there scrolls on Windows. The npm package `@fontsource/selawik` (OFL) has Segoe UI's widths: convert its `.woff` files with fontTools, name the family “Segoe UI”, give `hhea` the ascent 2210 and the descent −514, and point `FONTCONFIG_FILE` at a config that includes the folder. The checks run with it as well, which is the closest a container gets to the packaged self-test on Windows.
+- Windows gives every letter a width of whole pixels, so a text laid out for one scaling does not stand exactly where the ratio puts it at another. An application font with `QFont.HintingPreference.PreferFullHinting` does the same here: run a check that measures painted words with two or three of the installed families that way, or it fails first in the release (#576).
 
 ## Constraints (autonomy + zero-cost)
 
