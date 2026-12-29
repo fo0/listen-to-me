@@ -22,6 +22,7 @@ STILL = "still"  # stands at its beginning, smaller if it is too long
 TAIL = "tail"  # grows, its end is seen
 READ = "read"  # runs from its beginning to its end
 
+_RUN_BACK = 1 / 3  # how much of its room the only line runs back at most
 _BEFORE_READING, _AFTER_READING = 0.9, 1.2  # s it rests at its beginning and its end
 
 
@@ -163,6 +164,12 @@ class Flow(Scene):
         for word, old in twins:
             (x, y), (now_x, now_y) = self._rest(word.line), seen[id(old)]
             ways.append((now_x - x - page.edge(word), now_y - y))
+        if page.rows == 1 and before.over and ways:
+            # The end was taken back. From too far off the rest does not run in:
+            # there would be nothing to read meanwhile.
+            back = ways[leader([way[0] for way in ways])][0] * page.forth
+            if back > _RUN_BACK * page.room:
+                twins, ways = [], []
         if before.over or page.over or page.rows > 1:
             # Else it stands at its beginning, and only makes room in between.
             self._lead_on(twins, ways)
