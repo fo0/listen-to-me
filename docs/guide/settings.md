@@ -94,10 +94,18 @@ one replaces the model, device and folder rows with what a provider needs:
 
 **What is sent:** the recording, the spoken language and your initial prompt, to
 the server named under the model. Google is told not to store it, except on its
-[live connection](#live-text-while-you-speak), which has no such setting. Nothing
-is sent while you are still speaking, unless you switch live text on. Live typing
-at the cursor stays off. Every take is billed to your key by the provider;
-recordings of more than about five minutes are sent in parts.
+[live connection](#live-text-while-you-speak), which has no such setting; what
+Google may do with it depends on your key, see below. Nothing is sent while you
+are still speaking, unless you switch live text on. Live typing at the cursor stays
+off. Every take is billed to your key by the provider; recordings of more than about
+five minutes are sent in parts.
+
+**Google and your data**
+([terms](https://aistudio.google.com/docs/terms), read on 2026-12-29): with a key
+of a project without active billing, Google may use what is sent and the text to
+improve its products, and human reviewers may read both. With active billing it does
+not, but logs both for a limited time against abuse. In the European Economic Area,
+Switzerland and the United Kingdom the rules for paid keys also hold for unpaid ones.
 
 **How it travels:** encrypted, except to a LiteLLM address that starts with
 `http://` on another computer; the line under the model then says that the

@@ -213,11 +213,18 @@ def base_url(provider: str, conn: dict) -> str:
     return re.sub(r"/v1$", "", url.rstrip("/"))
 
 
+def _is_broken(url: str) -> bool:
+    """Whether something stands in `url` that no address has: a line break or a
+    space from the clipboard, a character nobody sees. `urlsplit` drops some of
+    them silently and then names a host that was never entered."""
+    return any(char.isspace() or not char.isprintable() for char in url)
+
+
 def server_name(provider: str, conn: dict) -> str:
     """The host the recordings go to, for the line that names it. "" while no
     usable address is entered."""
     url = base_url(provider, conn)
-    if netutil.host_is_doubtful(url):
+    if _is_broken(url) or netutil.host_is_doubtful(url):
         return ""
     try:
         parts = urlsplit(url)
@@ -230,8 +237,9 @@ def server_name(provider: str, conn: dict) -> str:
 
 def on_this_pc(provider: str, conn: dict) -> bool:
     """Whether the server of `conn` runs on this PC, going by its address."""
+    url = base_url(provider, conn)
     try:
-        host = urlsplit(base_url(provider, conn)).hostname or ""
+        host = "" if _is_broken(url) else urlsplit(url).hostname or ""
     except ValueError:
         return False
     if host == "localhost" or host.endswith(".localhost"):
@@ -254,9 +262,11 @@ def problem(provider: str, conn: dict, model: str) -> tuple[str, str] | None:
     window asks on Save, the engine before every take, since a hand-edited
     config.json never passed the window. The reason never shows the value."""
     if provider == LITELLM:
-        url = conn.get("base_url") or ""
+        url = str(conn.get("base_url") or "").strip()
         if not url:
             return ("base_url", "no server address is set")
+        if _is_broken(url):
+            return ("base_url", "the server address contains a space or a line break")
         if not url.lower().startswith(("http://", "https://")):
             return ("base_url", "the server address must start with http:// or https://")
         if not server_name(provider, conn):

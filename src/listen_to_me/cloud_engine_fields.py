@@ -41,7 +41,10 @@ _LIVE_TIP = (
 )
 _KEY_TIPS = {
     "openai": "An API key from platform.openai.com. A ChatGPT subscription has none.",
-    "google": "An API key from aistudio.google.com.",
+    "google": (
+        "An API key from aistudio.google.com. Without billing, Google may use what it gets "
+        "to improve its products, except in the EEA, Switzerland and the UK."
+    ),
     LITELLM: "The master key or a virtual key of the proxy. Empty if it runs without one.",
 }
 
@@ -274,6 +277,7 @@ class CloudEngineFields:
         if self._provider:
             selected = self.model_combo.model_id()
             self.model_combo.renew_models(self._connections.models(self._provider, selected))
+            self._show_destination()
 
     def _on_list_opened(self) -> None:
         if self._provider:
@@ -298,10 +302,16 @@ class CloudEngineFields:
         self.test_button.setEnabled(state.kind != TESTING)
         self.model_combo.set_state_text("Loading…" if state.kind == TESTING else "")
         self._list_models()
-        host = cloud_providers.server_name(provider, conn)
-        text = f"Recordings are sent to {host or 'this server'}"
+        self._show_destination()
+
+    def _show_destination(self) -> None:
+        provider, conn = self._provider, self._connections.get(self._provider)
+        host = cloud_providers.server_name(provider, conn) or "this server"
+        text = f"Recordings are sent to {host}"
         if self._prefix:
-            text += " while it runs"
+            # The switch for live text is on the main engine's card, if anywhere.
+            live = " as you speak" if self._connections.live_text else ""
+            text = f"Recordings are sent{live} to {host} while it runs"
         if cloud_providers.travels_in_clear(provider, conn):
             text += " over plain http: they and the API key travel unencrypted"
         elif not (netutil.verify() or cloud_providers.on_this_pc(provider, conn)):

@@ -176,7 +176,8 @@ def streaming_model_brings_live_text() -> None:
 
 def fallback_model_leaves_live_text_alone() -> None:
     """A streaming model for the fallback engine, which may never run, does not
-    double what the main one costs, nor does it start a local one's live text."""
+    switch the main one's live text on, nor a local one's. With live text on, its
+    card says that the recordings are sent as the user speaks."""
     listed = [(name, None, "") for name in (
         "gemini-transcribe-1", "gemini-transcribe-live-1", "gpt-transcribe", "gpt-live-transcribe",
     )]
@@ -197,6 +198,11 @@ def fallback_model_leaves_live_text_alone() -> None:
             for name in ("gemini-transcribe-live-1", "gemini-transcribe-1"):
                 _pick_model(combo, name)
                 assert not window.chk_o_live.isChecked(), (main, name)
+            destination = window.fallback_card.cloud_fields.destination
+            for said in (True, False):
+                window.chk_o_live.click()
+                assert ("as you speak" in destination.text()) == said, destination.text()
+                assert "googleapis.com while it runs" in destination.text(), destination.text()
     with _window(engines("openai"), listed) as window:
         _pick_model(window.cloud_fields.model_combo, "gpt-live-transcribe")
         _pick_model(window.fallback_card.cloud_fields.model_combo, "gemini-transcribe-live-1")

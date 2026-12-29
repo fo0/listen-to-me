@@ -127,6 +127,15 @@ def hosted_engine_shows_its_own_rows() -> None:
         assert not fields.status.text(), "the answer was about the old key"
         assert window._collect()["cloud"]["litellm"]["api_key"] == "sk-other"
 
+        # A pasted line break stays in the field: no other host is shown for it.
+        address = fields.server_edit.text()
+        window.cloud.set("litellm", "base_url", "http://192.168.1.\n5")
+        assert "192.168" not in fields.destination.text(), fields.destination.text()
+        assert fields.problem()[0] is fields.server_edit
+        fields.test_button.click()
+        assert "address" in fields.status.text(), fields.status.text()
+        window.cloud.set("litellm", "base_url", address)
+
         # OpenAI has no address to enter, and nothing of LiteLLM's is lost.
         pick_backend(window, "openai")
         assert not form.isRowVisible(fields.server_edit) and not fields.key_edit.text()

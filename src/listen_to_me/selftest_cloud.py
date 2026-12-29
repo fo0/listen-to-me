@@ -134,6 +134,15 @@ def cloud_connections_are_checked() -> None:
     for url in ("", "llm.example.com", "https://", "ftp://llm", "http://[::1", "http://a:b:c"):
         field, _reason = providers.problem("litellm", {"base_url": url}, "m")
         assert field == "base_url", url
+    # A line break from the clipboard: `urlsplit` drops it and names another host.
+    for url in ("http://192.168.1.\n5", "http://127.0.0.\t1", "https://llm .example.com",
+                "https://llm\u200b.example.com", "https://llm\x7f.example.com"):
+        conn = {"base_url": f" {url}\n"}
+        field, reason = providers.problem("litellm", conn, "m")
+        assert field == "base_url" and "line break" in reason, (url, reason)
+        assert providers.server_name("litellm", conn) == "", url
+        assert not providers.on_this_pc("litellm", conn), url
+    assert providers.problem("litellm", {"base_url": " https://llm\n"}, "m") is None
     field, reason = providers.problem("openai", {"api_key": "sk-se\ncret"}, "m")
     assert field == "api_key" and "cret" not in reason, reason
 
