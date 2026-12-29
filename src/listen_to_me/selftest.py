@@ -18017,7 +18017,7 @@ def _overlay_fades_while_idle():
             overlay.flash("Please check the offer.")
             overlay.set_state("idle")
             assert mic._opacity == 1.0, "a transcript to be read is never faded"
-            mic._drop_transcript()  # what the icon does once it has run through
+            mic.drop_transcript()  # what the icon does once it has run through
             assert mic._opacity == IDLE_OPACITY, "solid for good after a transcript"
             overlay.flash("Please check the offer.")
             assert mic._opacity == 1.0, "a transcript that arrives at rest is faded"

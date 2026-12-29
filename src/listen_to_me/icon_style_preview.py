@@ -51,7 +51,7 @@ class TakePreview(QObject):
         if self.icon is not None:
             self.icon.set_recording(False)
             self.icon.set_processing(False)
-            self.icon.set_transcript("", 0)
+            self.icon.drop_transcript()
         self.icon = icon
         if icon is None:
             self._feed.stop()

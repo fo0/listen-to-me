@@ -279,7 +279,7 @@ def wide_previews_play_a_take_as_set() -> None:
                         assert time.monotonic() - preview._began > transcribed, (
                             when, "the next take began before the icon had shown it all",
                         )
-                        icon._drop_transcript()
+                        icon.drop_transcript()
                     # At rest for a moment, then from the start.
                     preview._feed.timeout.emit()
                     assert -2 < time.monotonic() - preview._began < -0.5, when

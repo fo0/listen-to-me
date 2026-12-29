@@ -126,7 +126,7 @@ Everything Listen To Me does, in detail. The short version is in the
 - **Floating status icon** — a small animated always-on-top icon you can drag
   anywhere, in one of three shapes, four styles and three sizes (Settings →
   Overlay → _Icon shape_, _Icon style_, _Icon size_) and, if you like, faded while idle (_Fade the icon while
-  idle_ — solid again while recording, transcribing or under the pointer).
+  idle_ — solid again while recording, transcribing, showing a transcript or under the pointer).
   **Standard** is a wavy equalizer ring that shimmers gently while idle, pulses
   with your live microphone levels while recording, and shows an orange mic glyph
   while transcribing. **Classic** is a studio microphone in a ring of LEDs that

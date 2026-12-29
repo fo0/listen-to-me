@@ -32,8 +32,8 @@ _SENT_TIP = (
     "Engines on this PC send nothing."
 )
 _LIVE_TIP = (
-    "The text appears in the bubble while you speak. For that the recording is sent "
-    "while you speak, also one you cancel.\n"
+    "The text appears in the bubble or in a wide icon while you speak. For that the "
+    "recording is sent while you speak, also one you cancel.\n"
     "Full stream: word by word.\n"
     "Partial stream: a phrase at a time, about five seconds or longer and up to a clear "
     "pause.\n"

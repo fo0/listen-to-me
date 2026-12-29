@@ -100,7 +100,7 @@ class VoiceMicWidget(QWidget):
         if shape != self.icon_shape:
             self.icon_shape = shape
             if shape == ROUND:
-                self._drop_transcript()
+                self.drop_transcript()
             self._change_look()
 
     def _change_look(self) -> None:
@@ -116,7 +116,7 @@ class VoiceMicWidget(QWidget):
         """True while a take runs. The start of one ends whatever was to be
         read of the last."""
         if active and not self.anim.recording:
-            self._drop_transcript()
+            self.drop_transcript()
             self.caption.begin_take()
         self.anim.recording = active
         self._keep_pace()
@@ -131,7 +131,10 @@ class VoiceMicWidget(QWidget):
             self.update()
 
     def set_processing(self, active: bool) -> None:
-        """True while transcribing."""
+        """True while transcribing. A file and a recording from the History have
+        no take before them: what was to be read of the last one ends here."""
+        if active and not self.anim.processing:
+            self.drop_transcript()
         self.anim.processing = active
 
     def set_progress(self, fraction: float | None, active: bool = True) -> None:
@@ -184,7 +187,8 @@ class VoiceMicWidget(QWidget):
     def shows_transcript(self) -> bool:
         return self.caption.has_transcript
 
-    def _drop_transcript(self) -> None:
+    def drop_transcript(self) -> None:
+        """Nobody waits for the finished transcript any more."""
         if self.caption.has_transcript:
             self.caption.drop_transcript()
             self.transcript_over.emit()
@@ -198,9 +202,9 @@ class VoiceMicWidget(QWidget):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        # The transcript stays: the floating icon is hidden and shown again when
+        # its window needs a repair.
         self._timer.stop()
-        # Shown again in an hour, nobody waits for it any more.
-        self._drop_transcript()
 
     def _keep_pace(self) -> None:
         """Faster while the picture moves with the voice or words run."""

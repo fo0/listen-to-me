@@ -252,7 +252,7 @@ class IconPlace:
             return None
         return coord
 
-    def _saved_screen(self, x: int | None, y: int | None):
+    def _saved_screen(self, x: int | None, y: int | None, rel_x: int | None, rel_y: int | None):
         """The monitor the icon was last left on, matched by identity — or None
         when none was saved or that monitor is not connected right now."""
         key = self._app.cfg["overlay"].get("screen")
@@ -261,7 +261,13 @@ class IconPlace:
         matches = [s for s in QGuiApplication.screens() if _screen_key(s) == key]
         if len(matches) > 1 and x is not None and y is not None:
             # Two monitors of the same model without an EDID serial share an
-            # identity; the saved desktop coordinates break the tie.
+            # identity; the saved desktop coordinates break the tie. Where the
+            # offset fits them, that is the monitor it was measured from: the
+            # home of a bar near the border can be on the other one.
+            for screen in matches:
+                geo = screen.geometry()
+                if (x - geo.left(), y - geo.top()) == (rel_x, rel_y):
+                    return screen
             return self._screen_of((x, y), matches) or matches[0]
         return matches[0] if matches else None
 
@@ -275,7 +281,7 @@ class IconPlace:
         """
         x, y = self._saved_int("x"), self._saved_int("y")
         rel_x, rel_y = self._saved_int("rel_x"), self._saved_int("rel_y")
-        screen = self._saved_screen(x, y)
+        screen = self._saved_screen(x, y, rel_x, rel_y)
         if screen is not None and rel_x is not None and rel_y is not None:
             geo = screen.geometry()
             # Clamped to that monitor: a resolution smaller than at save time

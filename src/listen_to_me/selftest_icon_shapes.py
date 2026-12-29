@@ -214,6 +214,8 @@ def shape_alone_never_moves_the_icon() -> None:
                             assert _is_whole(overlay, area), (case, "sticks out")
                         if shape == start:
                             assert _at(overlay) == spot, (case, "not back")
+                        if "round" not in (shape, start):
+                            assert overlay.win.x() == spot[0], (case, "overhang lost")
                     overlay.reapply_position()
                     again = _at(overlay)
                     for shape in (start, *_SHAPES, start):
@@ -354,6 +356,17 @@ def wide_icon_finds_its_way_back() -> None:
                 assert (_at(overlay) == first) is not parked, (shape, x, y, _at(overlay))
                 assert _is_whole(overlay, main.availableGeometry()), (shape, x, y)
 
+        # Two monitors nothing tells apart: dropped across their border, the
+        # icon stays on the one that has its middle.
+        twins = (("TWIN", 0, 0, 1920, 1080), ("TWIN", 1920, 0, 1920, 1080))
+        with _screens(twins) as screens, _overlay(shape=shape) as (overlay, _stub, _saved):
+            for x in range(1700, 1950, 20):
+                _drop(overlay, x, 500)
+                middle = overlay.win.geometry().center()
+                its_own = next(s for s in screens if s.geometry().contains(middle))
+                overlay.reapply_position()
+                assert _is_whole(overlay, its_own.geometry()), (shape, x, _at(overlay))
+
 
 def held_icon_stays_under_the_pointer() -> None:
     """Whatever is saved or plugged in while the icon is dragged waits until it
@@ -442,25 +455,56 @@ def texts_reach_the_icon_or_the_bubble() -> None:
             assert (bubble() is None) is (anchor == "icon"), (case, bubble())
 
 
-def transcript_time_on_the_icon_is_bounded() -> None:
-    """A hand-edited number of seconds counts for the icon as for the bubble."""
+def transcript_stays_on_the_icon_for_its_time() -> None:
+    """A hand-edited number of seconds counts for the icon as for the bubble. No
+    repair of the window cuts it short. It ends early where the next one is made,
+    also without a take, and with the icon or its room for text."""
     with _overlay(shape="card", preview_anchor="cursor") as (overlay, stub, _saved):
+        ocfg, mic = stub.cfg["overlay"], overlay.win.mic
         overlay.set_visible(True)
         for stored, seconds in ((6, 6), (-1, 2), (10**12, 600), ("soon", 6), (None, 6)):
-            stub.cfg["overlay"]["preview_seconds"] = stored
+            ocfg["preview_seconds"] = stored
             overlay.flash("Please check the offer.")
-            assert overlay.win.mic.caption.seconds == seconds, stored
+            assert mic.caption.seconds == seconds, stored
             assert overlay._flash_timer.interval() == seconds * 1000, stored
+
+        def other_level() -> None:
+            ocfg["always_on_top"] = not ocfg["always_on_top"]
+            overlay.apply_always_on_top()
+
+        for name, change, stays in (
+            ("a repair of the window", lambda: overlay._reassert(hard=True), True),
+            ("other monitors", overlay._on_screens_settled, True),
+            ("no longer on top", other_level, True),
+            ("another shape", lambda: _become(overlay, stub, "line"), True),
+            ("the next job, without a take", lambda: overlay.set_state("processing"), False),
+            ("the round shape", lambda: _become(overlay, stub, "round"), False),
+            ("switched off", lambda: overlay.set_visible(False), False),
+        ):
+            _become(overlay, stub, "card")
+            overlay.set_state("idle")
+            overlay.set_visible(True)
+            overlay.flash("Please check the offer.")
+            assert mic.shows_transcript, name
+            change()
+            assert mic.shows_transcript is stays, name
+            kind = mic.caption.wanted(mic.anim, True).kind
+            assert (kind == "done") is stays, (name, kind)
 
 
 def bubble_goes_when_the_icon_becomes_a_bar() -> None:
-    """Saved in the middle of a take, the bar has the words at once and the
-    bubble is gone; round again, the next words bring it back."""
+    """The bubble comes along when the app moves the icon. Saved in the middle of
+    a take, a bar has the words at once and the bubble is gone; round again, the
+    next words bring it back."""
     with _overlay(live_preview=True) as (overlay, stub, _saved):
         overlay.set_visible(True)
         overlay.set_state("recording")
         overlay.show_live("Please check")
         assert overlay.bubble.isVisible()
+        beside = overlay.bubble.pos() - overlay.win.pos()
+        _drop(overlay, 300, 300)
+        overlay.reset_position()
+        assert overlay.bubble.pos() - overlay.win.pos() == beside, "the bubble stayed behind"
         _become(overlay, stub, "line")
         assert not overlay.bubble.isVisible(), "a bubble beside a bar"
         assert overlay.win.mic.caption.live == "Please check"
@@ -522,7 +566,7 @@ LIGHT_CHECKS = [
     ("wide icon finds its way back", wide_icon_finds_its_way_back),
     ("held icon stays under the pointer", held_icon_stays_under_the_pointer),
     ("texts reach the icon or the bubble", texts_reach_the_icon_or_the_bubble),
-    ("transcript time on the icon is bounded", transcript_time_on_the_icon_is_bounded),
+    ("transcript stays on the icon for its time", transcript_stays_on_the_icon_for_its_time),
     ("bubble goes when the icon becomes a bar", bubble_goes_when_the_icon_becomes_a_bar),
     ("icon at rest names the saved hotkey", icon_at_rest_names_the_saved_hotkey),
 ]

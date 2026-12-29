@@ -2786,7 +2786,7 @@ class SettingsWindow(QDialog):
             ocfg.get("fade_when_idle", False),
             "Draws the icon see-through while nothing is happening, so it no longer covers "
             "what is underneath. It turns solid while you record, while a transcript is "
-            "being made and whenever the pointer is on it.",
+            "being made or shown in it and whenever the pointer is on it.",
         )
         form.addRow(self.chk_o_fade)
         size_row = QWidget()

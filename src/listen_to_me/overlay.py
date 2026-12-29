@@ -824,6 +824,7 @@ class Overlay:
                 # the next state change still bound how long it stays.
                 self._hide_bubble()
             self.win.hide()
+            self.win.mic.drop_transcript()
 
     def _watchdog_tick(self) -> None:
         now = time.monotonic()
