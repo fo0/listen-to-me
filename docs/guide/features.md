@@ -443,8 +443,8 @@ Settings → Overlay → **Icon style** changes how the icon looks:
 
 **Icon shape** offers **One line** and **Two lines** beside the round icon, in
 every style. A wide icon is three times as wide as the round one of the same
-size, never more, and grows from its place towards the middle of the screen. With
-**Show the transcript** on, as it is by default, it shows:
+size, never more, and grows from its place towards the middle of the screen. It
+shows:
 
 | State                            | What you see                                                                                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -454,10 +454,10 @@ size, never more, and grows from its place towards the middle of the screen. Wit
 | After the recording              | The finished text for the display time, if **Show the transcribed text after each recording** is on. A long one runs through; of a very long one, the opening |
 | Downloading a model or an update | How far it is and, if there is room for it, which of the two                                                                                                  |
 
-With **Icon text → Show the transcript** off, a wide icon has just your voice and
-the clock while you record, and the words appear in the bubble as with the round
-one. **Speed** is how fast text runs through the icon, from 0.5× to 3×. While you
-point at that row, the selected style shows what is set there.
+With **Icon text → Show the transcript** off, only the words you spoke leave the
+icon: they appear in the bubble, as with the round one. **Speed** is how fast text
+runs through the icon, from 0.5× to 3×. While you point at that row, the selected
+style shows what is set there.
 
 No bubble opens beside a wide icon that shows the transcript. With **Show the
 transcript at** set to **The mouse pointer** the bubble there stays as well.
