@@ -19,6 +19,7 @@ import wave
 from . import cloud_providers
 from .audio import SAMPLE_RATE
 from .cloud_client import KEY, REJECTED, UNREACHABLE, CloudError, list_models, transcribe
+from .cloud_dialects import joined
 from .cloud_stream import GivenUp, Stream
 from .config import clamp_setting
 from .failed_takes_wav import pcm16
@@ -145,7 +146,7 @@ class CloudTranscriber:
                 send = self._streamed if streams else self._piece
                 sent = [send(piece, conn, model) for piece in pieces(audio)]
                 self.last_prompt = sent[-1][1].get("prompt", "")
-                text = " ".join(filter(None, (part for part, _hints in sent)))
+                text = joined(part for part, _hints in sent)
         log.info(
             "transcribed %.1fs -> %d chars (%s)", len(audio) / SAMPLE_RATE, len(text), self.backend
         )
@@ -153,7 +154,8 @@ class CloudTranscriber:
 
     def _heard_live(self, audio) -> str | None:
         """The text of the connection that was fed while `audio` was recorded.
-        None without one, or when it broke: the whole recording is sent then."""
+        None without one, or when it broke: the whole recording is sent then,
+        unless that could only end the same way (`LiveStream.final`)."""
         with self._live_lock:
             live = self._live
             if live is None or not live.recorded(audio):
@@ -162,10 +164,8 @@ class CloudTranscriber:
         try:
             text = live.finish(audio)
         except CloudError as exc:
-            # A refusal would only be repeated, unless it was about the hints
-            # or what the provider is reached with has been changed since.
-            final = exc.kind == KEY or (exc.kind == REJECTED and not any(live.hints.values()))
-            if final and live.used == self.settings():
+            # What the provider is reached with may have been changed since.
+            if live.final and live.used == self.settings():
                 self.used = live.used
                 raise
             log.info("%s — sending the whole recording", exc)

@@ -37,6 +37,9 @@ from .cloud_dialects import dialect, meaning, refused
 log = logging.getLogger(__name__)
 
 BLOCK = SAMPLE_RATE // 10  # samples in one message
+# The shortest turn. OpenAI refuses one below a tenth of a second, and exactly that
+# is a sample short of it once it is resampled.
+SHORTEST = BLOCK * 11 // 10
 _SLICE_S = 0.1  # how often a wait asks whether anybody still wants the text
 # How long to wait for the word that the session is as asked for. LiteLLM may
 # not pass it on, and what a server refuses comes back at once.
@@ -47,7 +50,16 @@ _MAX_TEXT_CHARS = 500_000
 
 
 class GivenUp(Exception):
-    """Nobody wants the text any more: the take was cancelled, or the app quits."""
+    """Nobody wants the text any more: the take was cancelled, live text was
+    switched off in the middle of it, or the app quits."""
+
+
+class TimedOut(CloudError):
+    """The provider used up the time it has. To ask it again at once would cost
+    the user the same wait once more."""
+
+    def __init__(self, message: str):
+        super().__init__(message, UNREACHABLE)
 
 
 _closing = threading.Event()
@@ -82,6 +94,7 @@ class Stream:
         self._inbox: deque = deque()
         self._connected = self._untrusted = self._draining = False
         self._broken: tuple[str, int, str] | None = None  # error, close code, reason
+        self._began = 0.0  # when the connection was asked for
         self._sent = 0  # samples
         self._blocked = 0.0  # seconds spent waiting for the line to take them
 
@@ -114,6 +127,7 @@ class Stream:
             reason = netutil.describe_error(exc, self._secrets)
             kind = REJECTED if isinstance(exc, ValueError) else UNREACHABLE
             raise CloudError(f"{self._who}: {reason}", kind) from None
+        self._began = time.monotonic()
         self._socket.open(request)
         self._wait(lambda: self._connected, connect)
         self._say(self._dialect.greeting())
@@ -135,8 +149,8 @@ class Stream:
 
     def finish(self) -> str:
         """End the turn and wait for its final text."""
-        if self._sent < BLOCK:
-            return ""  # the servers refuse a turn without audio
+        if self._sent < SHORTEST:
+            return ""
         self._say(self._dialect.ending())
         self._drain(0)
         self._wait(
@@ -193,7 +207,7 @@ class Stream:
             left = deadline - time.monotonic()
             if left <= 0:
                 if required:
-                    raise CloudError(f"{self._who} did not answer in time", UNREACHABLE)
+                    raise TimedOut(f"{self._who} did not answer in time")
                 return
             self.pump(min(left, _SLICE_S))
 
@@ -215,7 +229,7 @@ class Stream:
                 if now - moved > self._within or (
                     blocked > self._within + self._sent / SAMPLE_RATE
                 ):
-                    raise CloudError(f"{self._who} took the recording too slowly", UNREACHABLE)
+                    raise TimedOut(f"{self._who} took the recording too slowly")
         finally:
             self._draining = False
             self._blocked += time.monotonic() - began
@@ -311,7 +325,11 @@ class Stream:
                 return cloud_client.refused_status(self._who, 401, "", self._secrets)
             if re.search("processHandshake|handshake request", error):
                 return cloud_client.unexpected(self._who)
-            return CloudError(f"{self._who}: {self._no_way(error)}", UNREACHABLE)
+            text = f"{self._who}: {self._no_way(error)}"
+            # The system gives up on a dead host by itself, perhaps before `open`.
+            if time.monotonic() - self._began > cloud_client._MIN_CONNECT_S:
+                return TimedOut(text)
+            return CloudError(text, UNREACHABLE)
         if reason:
             # 1007 and 1008 are about what was sent, the others about the server.
             kind = meaning(reason) or (REJECTED if code in (1007, 1008) else UNREACHABLE)

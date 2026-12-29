@@ -20,7 +20,16 @@ from .cloud_providers import GOOGLE, LITELLM
 from .failed_takes_wav import pcm16
 
 _OPENAI_RATE = 24000  # the only rate OpenAI takes
-_LATE_TEXT_S = 1.0  # what Google may still send after the end of the turn
+# How long Google may still send text after the end of the turn, the second while
+# its last word was only a guess.
+_LATE_TEXT_S = (1.0, 3.0)
+# The scripts that put no space between words: Thai, Lao, Burmese, Khmer, Chinese
+# and Japanese with their punctuation. Korean has spaces.
+_UNSPACED = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u19e0-\u19ff\ua9e0-\ua9ff\uaa60-\uaa7f"
+    "\u2e80-\u2fdf\u3001-\u312f\u31a0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+    "\uff01-\uff9f\U00020000-\U0003ffff]"
+)
 
 # What a server means by the code or the words it ends a session with.
 _MEANINGS = (
@@ -30,6 +39,16 @@ _MEANINGS = (
         r"server_error|internal|unavailable|overloaded|deadline|time[d ]*out|expired|inactiv"
     )),
 )  # fmt: skip
+
+
+def joined(parts) -> str:
+    """The text that came in `parts`: a space goes between two of them, unless
+    both sides are of a script without any."""
+    text = ""
+    for part in filter(None, map(str.strip, parts)):
+        together = text and _UNSPACED.match(text[-1]) and _UNSPACED.match(part)
+        text += part if together or not text else f" {part}"
+    return text
 
 
 def meaning(said: str) -> str:
@@ -141,7 +160,7 @@ class OpenAi(_Dialect):
 
     @property
     def text(self) -> str:
-        return " ".join(filter(None, self._items.values()))
+        return joined(self._items.values())
 
     @property
     def settled(self) -> bool:
@@ -162,8 +181,8 @@ class Google(_Dialect):
         super().__init__(*args)
         self._segments: list[str] = []
         self._partial = ""
-        self._turn_over = False
-        self._late: float | None = None  # until when more text may come
+        self._turn_over = self._heard_out = False
+        self._over_at: float | None = None
 
     def signature(self, key: str) -> tuple[bytes, str]:
         return b"x-goog-api-key", key
@@ -191,7 +210,8 @@ class Google(_Dialect):
         return {"realtimeInput": {"audio": {"data": data, "mimeType": kind}}}
 
     def ending(self) -> dict:
-        self._ended, self._turn_over, self._late = True, False, None
+        self._ended, self._over_at = True, None
+        self._turn_over = self._heard_out = False
         return {"realtimeInput": {"activityEnd": {}}}
 
     def take(self, message: dict) -> None:
@@ -210,26 +230,30 @@ class Google(_Dialect):
         if isinstance(segment, dict):
             self._segments.append(str(segment.get("text") or ""))
             self._partial = ""
+            self._heard_out = self._ended and bool(self._segments[-1].strip())
         if content.get("turnComplete"):
             self._turn_over = True
         over = self._turn_over or content.get("generationComplete")
-        if over and self._late is None:
-            self._late = time.monotonic() + _LATE_TEXT_S
+        if over and self._over_at is None:
+            self._over_at = time.monotonic()
 
     @property
     def text(self) -> str:
-        return " ".join(filter(None, map(str.strip, (*self._segments, self._partial))))
+        return joined((*self._segments, self._partial))
 
     @property
     def settled(self) -> bool:
-        return self._ended and self._late is not None
+        return self._ended and self._over_at is not None
 
     @property
     def done(self) -> bool:
-        # The text has no fixed place in the order of the messages, so a turn
-        # that seems to lack some is given a moment.
-        complete = self._turn_over and any(self._segments) and not self._partial
-        return self.settled and (complete or time.monotonic() >= self._late)
+        # The text has no fixed place in the order of the messages: the last
+        # words may come after the turn is said to be over.
+        if not self.settled:
+            return False
+        if self._turn_over and self._heard_out and not self._partial:
+            return True
+        return time.monotonic() - self._over_at >= _LATE_TEXT_S[bool(self._partial)]
 
 
 def dialect(provider: str, *args) -> _Dialect:

@@ -10,8 +10,10 @@ two kinds is the model's doing alone (`cloud_providers.streams`):
   sent as a recording of its own, for the bubble alone. The final text still
   comes from the whole recording.
 
-Neither can cost a take: what fails here ends the live text, and the end of the
-take goes its usual way. Qt-free.
+What fails here ends the live text, and the end of the take goes its usual way.
+But every phrase counts towards the number of requests the provider allows in a
+minute and in a day, and the take needs one of them, too. That is why phrases keep
+a distance (`_APART_S`), and why a noise is none. Qt-free.
 """
 
 from __future__ import annotations
@@ -24,9 +26,11 @@ from collections import deque
 
 from . import cloud_providers, transcriber_cloud
 from .audio import SAMPLE_RATE
-from .cloud_client import CloudError
-from .cloud_stream import BLOCK, GivenUp, Stream
+from .cloud_client import KEY, REJECTED, CloudError
+from .cloud_dialects import joined
+from .cloud_stream import BLOCK, SHORTEST, GivenUp, Stream, TimedOut
 from .diagnostics import _SILENT_PEAK, block_peaks
+from .engine_fallback_config import live_preview
 from .failed_takes_wav import pcm16
 from .silence_trim import speech_bounds
 
@@ -34,11 +38,15 @@ log = logging.getLogger(__name__)
 
 _STATE_PROCESSING = "processing"  # app.STATE_PROCESSING — app.py imports this module
 _TICK_S = 0.05  # how often the recording is asked for more
+# Between the beginnings of two phrase requests: Google's free tier allows 30
+# requests a minute.
+_APART_S = 5.0
 # In blocks of a tenth of a second, which is what `block_peaks` measures.
 _PAUSE = 6  # quiet for so long, a phrase is over
 _PAD = 3  # kept around a phrase, for a soft first or last sound
 _SHORTEST = 10  # a phrase
 _SILENCE = 30  # without speech for so long, nothing of it is worth keeping
+_SPOKEN = 3  # loud for so long without a gap: a key click or a knock is not
 _LONGEST = 150  # a phrase without a pause
 _CUT_WITHIN = 50  # the end of such a one, where its quietest spot is looked for
 _LOUD = 0.1  # the peak of a tenth of a second that is speech in any room
@@ -63,8 +71,15 @@ def start(app, take: int) -> bool:
     return True
 
 
-def _running(app, take: int) -> bool:
-    return app._take_active(take) and not app._quitting
+def _running(app, take: int, transcriber) -> bool:
+    """Whether the take is still recorded and its words are wanted: a save in
+    the middle of it may have switched them off, or the engine."""
+    return (
+        app._take_active(take)
+        and not app._quitting
+        and live_preview(app)
+        and _takes(app, transcriber)
+    )
 
 
 def _takes(app, transcriber) -> bool:
@@ -90,6 +105,12 @@ def _speech(peaks) -> tuple[int, int] | None:
     return speech_bounds(peaks, relative=0.1, floor=max(_SILENT_PEAK, min(3 * noise, _LOUD)))
 
 
+def _spoken(peaks) -> bool:
+    """Whether somebody speaks in `peaks`, rather than only clicks and knocks."""
+    runs = zip(*(peaks[at:] for at in range(_SPOKEN)))
+    return _speech(map(min, runs)) is not None
+
+
 def _quiet_for(peaks) -> int:
     """For how many blocks nobody has spoken."""
     bounds = _speech(peaks)
@@ -110,7 +131,10 @@ class LiveStream:
     def __init__(self, app, take: int, transcriber):
         self._app, self._take, self._transcriber = app, take, transcriber
         self.used = transcriber.settings()  # what the recording is sent with
-        self.hints: dict = {}
+        self.hints: dict | None = None  # of the last connection that stood
+        # Whether what this failed with is the answer to the take, instead of a
+        # reason to send the recording again at once.
+        self.final = False
         self._sent = 0  # frames of the recording, over all connections
         self._digest = hashlib.blake2b()  # of these frames
         self._sending = threading.Lock()  # guards the two
@@ -163,6 +187,12 @@ class LiveStream:
             pass
         except CloudError as exc:
             log.info("no more live text for this take: %s", exc)
+            # Waited for in vain after the take, or refused before any of it was
+            # sent: once more would bring the same, after the same wait.
+            self.final = (
+                self._claimed.is_set() if isinstance(exc, TimedOut)
+                else self.hints is None and exc.kind in (KEY, REJECTED)
+            )
             self._failure = exc
         except Exception:
             log.exception("the live text of this take failed")
@@ -178,13 +208,13 @@ class LiveStream:
         app = self._app
         if app._quitting:
             return False
-        if self._claimed.is_set() or app._take_active(self._take):
+        if self._claimed.is_set():
             return True
-        return (
-            app.state == _STATE_PROCESSING
-            and app._recording_id == self._take
-            and _takes(app, self._transcriber)
-        )
+        if not _takes(app, self._transcriber):
+            return False
+        if app._take_active(self._take):
+            return live_preview(app)
+        return app.state == _STATE_PROCESSING and app._recording_id == self._take
 
     def _stream(self) -> str:
         _backend, conn, model = self.used
@@ -198,7 +228,7 @@ class LiveStream:
                 stream.close()
             self._show(texts)
             if not self._goes_on():
-                return " ".join(filter(None, texts))
+                return joined(texts)
 
     def _feed(self, stream: Stream, texts: list[str]) -> None:
         """Send the recording as it grows, until this connection has carried
@@ -222,7 +252,7 @@ class LiveStream:
                 return
             stream.pump(_TICK_S)
             self._show([*texts, stream.text])
-            if stream.leaving and self._sent - began >= BLOCK:
+            if stream.leaving and self._sent - began >= SHORTEST:
                 return
 
     @staticmethod
@@ -258,7 +288,7 @@ class LiveStream:
         it is known."""
         while True:
             whole = self._recording
-            if len(self._waiting(whole)) >= BLOCK:
+            if len(self._waiting(whole)) >= SHORTEST:
                 return True
             if whole is not None:
                 return False
@@ -267,8 +297,8 @@ class LiveStream:
             self._claimed.wait(_TICK_S)
 
     def _show(self, texts: list[str]) -> None:
-        text = " ".join(filter(None, texts))
-        if text != self._shown and _running(self._app, self._take):
+        text = joined(texts)
+        if text != self._shown and _running(self._app, self._take, self._transcriber):
             self._shown = text
             self._app.post("preview_text", text)
 
@@ -282,7 +312,7 @@ def next_phrase(audio) -> tuple[int, int, int] | None:
     speech, None while the speaker is not through."""
     peaks = [peak for peak, _seconds in block_peaks(audio[: len(audio) // BLOCK * BLOCK])]
     bounds = _speech(peaks)
-    if bounds is None:
+    if bounds is None or not _spoken(peaks):
         # The end may be the start of a word.
         return (0, 0, (len(peaks) - _SHORTEST) * BLOCK) if len(peaks) >= _SILENCE else None
     first = max(0, bounds[0] - _PAD)
@@ -302,20 +332,25 @@ def phrases(app, take: int, transcriber) -> None:
     """Worker thread: send each phrase of the take once it is spoken, and show
     them all."""
     _backend, conn, model = transcriber.settings()
-    start, shown = 0, []
+    start, due, shown = 0, 0.0, []
     try:
-        while _running(app, take):
+        while _running(app, take, transcriber):
             time.sleep(2 * _TICK_S)
+            if time.monotonic() < due:
+                continue  # what is said meanwhile goes into the next phrase
             audio = app.recorder.snapshot(start_frame=start)
-            found = next_phrase(audio) if _running(app, take) else None
+            found = next_phrase(audio) if _running(app, take, transcriber) else None
             if found is None:
                 continue
             begin, end, behind = found
             start += behind
-            text = transcriber.phrase(audio[begin:end], conn, model) if end > begin else ""
-            if text and _running(app, take):
+            if end == begin:
+                continue
+            due = time.monotonic() + _APART_S
+            text = transcriber.phrase(audio[begin:end], conn, model)
+            if text and _running(app, take, transcriber):
                 shown.append(text)
-                app.post("preview_text", " ".join(shown))
+                app.post("preview_text", joined(shown))
     except CloudError as exc:
         log.info("no more live text for this take: %s", exc)
     except Exception:

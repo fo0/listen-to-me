@@ -10,8 +10,10 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import types
 from array import array
+from unittest import mock
 
 from .audio import SAMPLE_RATE
 from .selftest_cloud_fakes import (
@@ -392,8 +394,12 @@ def cloud_phrases_end_in_a_pause() -> None:
         # Never without speech, and never too short to be sent.
         assert seconds(silence(2)) is None and seconds(silence(4)) == (0, 0, 3.0)
         assert seconds(scaled(sound(4), 0.04)) == (0, 0, 3.0)
-        assert seconds(silence(0.1), sound(0.2), silence(0.6)) is None
-        assert seconds(silence(0.1), sound(0.2), silence(0.7)) == (0, 1.0, 1.0)
+        assert seconds(sound(0.3), silence(0.6)) is None
+        assert seconds(sound(0.3), silence(0.7)) == (0, 1.0, 1.0)
+        # Nor for a key click or a knock, wherever in a tenth of a second it falls.
+        click = sound(0.1)
+        assert seconds(silence(0.95), click, silence(1.5)) is None
+        assert seconds(silence(0.95), click, silence(0.95), click, silence(1)) == (0, 0, 2.1)
         # Nobody pauses: at the quietest spot of the last seconds.
         begin, end, behind = seconds(sound(12), silence(0.1), sound(2.9))
         assert begin == 0 and end == behind and 12.0 <= end <= 12.1, end
@@ -401,39 +407,45 @@ def cloud_phrases_end_in_a_pause() -> None:
 
 def cloud_phrases_are_only_a_preview() -> None:
     """A model without a stream shows a phrase per pause. A request that fails
-    ends that, and the final text always comes from the whole recording."""
-    from . import transcriber_cloud
+    ends that, and the final text always comes from the whole recording. The
+    phrases keep a distance, so that this one request is not one too many."""
+    from . import cloud_live, transcriber_cloud
     from .cloud_client import BUSY, CloudError
 
+    assert cloud_live._APART_S >= 5, "too many requests for a free account"
     sent: list[float] = []
+    begun: list[float] = []
     fails = threading.Event()
 
     def answer(_provider_name, _conn, _model, wav, **_kw) -> str:
+        begun.append(time.monotonic())
         sent.append(round((len(wav) - 44) / 2 / SAMPLE_RATE, 1))
         if fails.is_set():
             raise CloudError("OpenAI is at its limit", BUSY)
         return f"{len(sent)}: {sent[-1]} s"
 
-    real, transcriber_cloud.transcribe = transcriber_cloud.transcribe, answer
-    try:
-        with provider(listens) as server:
-            app = FakeApp("openai", server, "gpt-transcribe")
-            before = app.transcriber.used
-            app.record(sound(1.5), silence(0.6))
-            until(lambda: app.shown == ["1: 1.8 s"], "the first phrase")
-            app.record(silence(1), sound(1), silence(0.6))
-            until(lambda: app.shown[-1] == "1: 1.8 s 2: 1.6 s", "the second phrase")
-            assert app.transcriber.used is before and app.transcriber.last_prompt == ""
-            fails.set()
-            app.record(sound(1), silence(0.6))
-            until(lambda: not workers(), "the preview to end")
-            fails.clear()
-            app.record(sound(2), silence(1))
-            assert app.end() == "4: 9.3 s", sent
-            assert len(app.shown) == 2 and len(sent) == 4, (app.shown, sent)
-            assert not server.calls, "a model without a stream was connected to"
-    finally:
-        transcriber_cloud.transcribe = real
+    with (
+        provider(listens) as server,
+        mock.patch.object(transcriber_cloud, "transcribe", answer),
+        mock.patch.object(cloud_live, "_APART_S", 0.6),
+    ):
+        app = FakeApp("openai", server, "gpt-transcribe")
+        before = app.transcriber.used
+        app.record(sound(1.5), silence(0.6))
+        until(lambda: app.shown == ["1: 1.8 s"], "the first phrase")
+        app.record(silence(1), sound(1), silence(0.6))
+        until(lambda: app.shown[-1] == "1: 1.8 s 2: 1.6 s", "the second phrase")
+        assert app.transcriber.used is before and app.transcriber.last_prompt == ""
+        fails.set()
+        app.record(sound(1), silence(0.6))
+        until(lambda: not workers(), "the preview to end")
+        apart = [later - earlier for earlier, later in zip(begun, begun[1:])]
+        assert min(apart) > 0.4, apart
+        fails.clear()
+        app.record(sound(2), silence(1))
+        assert app.end() == "4: 9.3 s", sent
+        assert len(app.shown) == 2 and len(sent) == 4, (app.shown, sent)
+        assert not server.calls, "a model without a stream was connected to"
 
 
 LIGHT_CHECKS = [

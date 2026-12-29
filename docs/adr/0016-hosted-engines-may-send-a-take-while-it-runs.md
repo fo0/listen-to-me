@@ -13,7 +13,7 @@ The app can use such a stream with two models, `gpt-live-transcribe` (OpenAI, or
 
 ## Decision
 
-We will send audio to the selected provider while a recording still runs, but only while the user has switched on `overlay.live_preview` (default off). The model decides how: one with a stream gets the audio over one WebSocket per take, whose transcript is the result (**full stream**); any other gets a phrase whenever the speaker pauses, for the preview only, and the whole recording at the end for the text (**partial stream**).
+We will send audio to the selected provider while a recording still runs, but only while the user has switched on `overlay.live_preview` (default off). The model decides how: one with a stream gets the audio over one WebSocket per take, whose transcript is the result (**full stream**); any other gets a phrase whenever the speaker pauses, at most one every five seconds, for the preview only, and the whole recording at the end for the text (**partial stream**). Switched off, or with another engine selected, while a recording runs, nothing more of it is sent before its end.
 
 ## Consequences
 
@@ -21,13 +21,13 @@ We will send audio to the selected provider while a recording still runs, but on
 
 - Live text works with every hosted model, in the same bubble and behind the same switch as with a local engine.
 - A full stream is paid once: no second request for the final text.
-- A broken stream costs no recording: the whole take is sent again over a new connection, then auto retry and the fallback engine follow as before. A phrase that fails only ends the preview of that take.
+- A broken stream, or a session refused in the middle, costs no recording: the whole take is sent again over a new connection, then auto retry and the fallback engine follow as before. A provider that hangs is not waited for a second time: they follow at once. A phrase that fails only ends the preview of that take.
 - No new dependency: `PySide6.QtWebSockets` is part of Qt.
 
 ### Negative / Trade-offs
 
 - With the switch on, a take that is cancelled has already been sent in part.
-- A partial stream costs about twice the price of the model.
+- A partial stream costs about twice the price of the model, and every phrase counts towards the provider's limit on requests (Google's free tier: 30 a minute, 300 a day).
 - A full stream is no gain in quality. OpenAI's costs almost four times as much as `gpt-transcribe` for a slightly higher word error rate; Google's costs what its partial stream does.
 - ADR-0015's `"store": false` goes out with every Google request that has the field; the live connection has none. Session resumption, which would keep the audio for up to 24 hours, is therefore never switched on. OpenAI keeps abuse-monitoring logs of its realtime endpoint for up to 30 days, of its transcription endpoint none ("Your data" page, read 2026-12-29).
 - **Unverified:** neither live connection was tested with a real API key.

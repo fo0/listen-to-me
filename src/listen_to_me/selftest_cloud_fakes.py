@@ -151,7 +151,8 @@ def breaks(call: Call) -> None:
 @contextlib.contextmanager
 def provider(*behaviour):
     """A server that meets each connection with the next of `behaviour`, the
-    last one again and again: the status line of a refusal, or a function."""
+    last one again and again: the status line of a refusal, a function, or None
+    for one that never answers the handshake."""
     from . import cloud_live, cloud_providers, cloud_stream, resample
     from .selftest import _ensure_qapp
 
@@ -169,7 +170,9 @@ def provider(*behaviour):
             call = Call(sock)
             server.calls.append(call)
             try:
-                if isinstance(meet, str):
+                if meet is None:
+                    call.receive()
+                elif isinstance(meet, str):
                     call.refuse(meet)
                 else:
                     call.accept()
@@ -235,6 +238,7 @@ class FakeApp:
         from .transcriber import create_transcriber
 
         self.cfg = cloud_config(backend, enabled=True)
+        self.cfg["overlay"]["live_preview"] = True
         self.cfg["cloud"]["litellm"].update(base_url=server.url, api_key=SECRET)
         self.cfg["cloud_model"] = _STREAMS[backend] if model is None else model
         self.transcriber = create_transcriber(self.cfg)
