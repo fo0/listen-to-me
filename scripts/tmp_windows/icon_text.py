@@ -366,6 +366,55 @@ def pace():
     ui(lambda: [w.close() for w in keep])
 
 
+def live():
+    """A whole take with its text in the icon, spoken faster than it runs there."""
+    mic, keep = app.overlay.win.mic, ui(ground)
+    for style, shape, speed in (("modern", "line", 100), ("standard", "card", 100), ("fancy", "line", 300)):
+        use(style=style, size="normal", shape=shape, preview_anchor="icon", icon_transcript=True, icon_text_speed=speed)
+        ui(lambda: app.overlay.win.move(60, 130))
+        Slow.speaks = True
+        INSERTED.clear()
+        COST.clear()
+        frames, box, changes, late = [], ui(lambda: rect(app.overlay.win, 6)), [], []
+        app.post("toggle", "mic")
+        wait(lambda: app.state == "recording")
+        began = time.monotonic()
+
+        def look():
+            layers = mic._look._words._layers
+            flow = layers[-1].flows[-1] if layers and mic.caption.live else None
+            if flow is None:
+                return None
+            seen = [w.text for w in flow._page.words if flow._in_sight(w)]
+            return flow._changed, seen, mic.caption.live.split()
+
+        while time.monotonic() - began < 14.0:
+            got = ui(look)
+            now = time.monotonic() - began
+            if got and got[0] and (not changes or got[0] != changes[-1][1]):
+                changes.append((round(now, 1), got[0]))
+            if got and got[1]:
+                late.append((round(now, 1), len(got[2]) - 1 - max((i for i, w in enumerate(got[2]) if w == got[1][-1]), default=-1)))
+            if not frames or now - frames[-1][0] >= 0.4:
+                frames.append((now, grab(box)))
+            time.sleep(0.03)
+        app.post("toggle", "mic")
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            frames.append((time.monotonic() - began, grab(box)))
+            time.sleep(0.4)
+        check(f"{style} {shape} {speed} %: a take ends with the finished text in the icon", ui(lambda: mic.shows_transcript), app.state)
+        check(f"{style} {shape} {speed} %: the text went out once", INSERTED == [TEXT], len(INSERTED))
+        times = COST.get("paint at", [])
+        gaps = sorted(1000 * (b - a) for a, b in zip(times, times[1:]))
+        print(f"   LIVE {style:9} {shape:5} {speed:3d} % : soft changes at {[at for at, _ in changes]}, words behind the voice {[n for _, n in late][::12]}, gaps ms median {gaps[len(gaps) // 2]:.1f} 99 % {gaps[int(len(gaps) * .99)]:.1f}", flush=True)
+        sheet(frames, f"live_{style}_{shape}_{speed}", 6)
+        wait(lambda: not mic.shows_transcript, 40)
+    Slow.speaks = False
+    use(icon_text_speed=100)
+    ui(lambda: [w.close() for w in keep])
+
+
 def drag(x0, y0, x1, y1, leave=0):
     """Press, move, let go; `leave` pixels lower at the end."""
     steps = 14
@@ -499,7 +548,7 @@ def run():
     try:
         wait(lambda: getattr(app, "overlay", None) is not None, 20)
         time.sleep(1.0)
-        for part in (quiet, flip, bubble, pace, settings):
+        for part in (quiet, flip, bubble, pace, live, settings):
             if part.__name__ in sys.argv or len(sys.argv) < 3:
                 part()
     except Exception:
