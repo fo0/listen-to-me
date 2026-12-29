@@ -2050,6 +2050,12 @@ def _history_preview_cuts_long_transcripts():
     shown, truncated = preview_text(token)
     assert truncated and shown.startswith("x" * 20), shown[:30]
 
+    # Japanese has a blank only here and there. One near the start must not cost
+    # the row everything behind it.
+    unspaced = "こんにちは " + "日本語のテキストは続きます。" * PREVIEW_CHARS
+    shown, truncated = preview_text(unspaced)
+    assert truncated and len(shown) > PREVIEW_CHARS // 2, shown
+
     # Untrusted input: history.json is hand-editable, so a non-string must not
     # raise here — the row would take the whole page with it.
     assert preview_text(None) == ("", False)
