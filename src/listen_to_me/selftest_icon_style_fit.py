@@ -3,6 +3,8 @@ listed with the others of that row in `selftest_icon_style_row.py`."""
 
 from __future__ import annotations
 
+import time
+
 
 def tiles_fit_the_page() -> None:
     """Four tiles in a line in the window as it opens, at every size; two where
@@ -19,6 +21,11 @@ def tiles_fit_the_page() -> None:
     with _window(style="modern") as (window, _stub):
         row, combo = window.icon_style_row, window.icon_size_combo
         view = window.stack.currentWidget().findChild(QScrollArea).viewport()
+
+        def gap_below() -> int:
+            bottom = row.mapTo(view, QPoint(0, row.height())).y()
+            return combo.mapTo(view, QPoint(0, 0)).y() - bottom
+
         for width, size, columns in (
             (980, "small", 4), (980, "normal", 4), (980, "large", 4), (840, "large", 2),
             (980, "large", 4),  # and back
@@ -27,6 +34,12 @@ def tiles_fit_the_page() -> None:
             window.resize(width, window.minimumHeight())
             combo.setCurrentIndex(combo.findData(size))
             for _ in range(3):
+                QApplication.processEvents()
+            # A real window system answers later, and the rows below move last.
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and (
+                (window.width(), row.columns) != (width, columns) or gap_below() < 0
+            ):
                 QApplication.processEvents()
             assert window.width() == width and row.columns == columns, (when, row.columns)
             tiles = [tile.geometry() for tile in row.tiles]
@@ -38,9 +51,7 @@ def tiles_fit_the_page() -> None:
             left = row.mapTo(view, QPoint(0, 0)).x()
             assert left == combo.mapTo(view, QPoint(0, 0)).x(), "not in line with the field below"
             assert left + row.width() <= view.width(), when
-            assert combo.mapTo(view, QPoint(0, 0)).y() >= (
-                row.mapTo(view, QPoint(0, row.height())).y()
-            ), "the row lies on the one below"
+            assert gap_below() >= 0, (when, "the row lies on the one below")
             for tile in row.tiles:
                 assert row.rect().contains(tile.geometry()), (when, tile.geometry())
                 need, icon = tile.sizeHint(), tile.icon.geometry()
@@ -56,6 +67,7 @@ def tiles_fit_the_page() -> None:
 
                 def seen(tile, x: int) -> QColor:
                     image = tile.grab().toImage()
+                    x = round((x + 0.5) * image.devicePixelRatio() - 0.5)
                     return image.pixelColor(x, image.height() // 2)
 
                 assert seen(modern, 1) == QColor(theme.ACCENT), "no accent on the selected tile"

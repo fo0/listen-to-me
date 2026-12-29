@@ -84,8 +84,10 @@ class StyleTile(QAbstractButton):
     def event(self, event) -> bool:
         if event.type() == QEvent.Type.ToolTip:
             # Below the tiles: at the pointer it would lie on the preview and on
-            # the names. Qt adds some 20 px, the height of a pointer.
-            below = QPoint(0, self._row.height() - self.y() - 16)
+            # the names. Qt adds the height of the pointer, which is 16 pixels
+            # of the screen or more.
+            pointer = int(16 / self.devicePixelRatioF())
+            below = QPoint(0, self._row.height() - self.y() - pointer)
             QToolTip.showText(self.mapToGlobal(below), self.toolTip(), self)
             return True
         return super().event(event)
