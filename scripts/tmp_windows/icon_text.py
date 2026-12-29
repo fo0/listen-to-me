@@ -435,7 +435,9 @@ def late():
     """Two long phrases of a hosted engine right after each other: the first one is
     cut off at once, and the icon is not empty meanwhile."""
     mic, keep = app.overlay.win.mic, ui(ground)
-    words = (TEXT + " " + GERMAN + " " + TEXT).split()
+    words = (TEXT + " After that my colleagues collect all comments on these new icons, send a final version out to our "
+             "first customers, and decide on Thursday what is still missing before it goes live in January, unless somebody "
+             "finds another mistake or two in one of those smaller details.").split()
     for shape in ("line", "card"):
         use(style="modern", size="normal", shape=shape, preview_anchor="icon", icon_transcript=True, icon_text_speed=100)
         ui(lambda: app.overlay.win.move(60, 130))
@@ -452,7 +454,7 @@ def late():
         ui(lambda: mic.set_live_text(" ".join(words[:30])))
         time.sleep(0.5)
         full, frames, seen = ink(grab(area)), [], []
-        ui(lambda: mic.set_live_text(" ".join(words[:78])))
+        ui(lambda: mic.set_live_text(" ".join(words[:58])))
         began = time.perf_counter()
         while time.perf_counter() - began < 2.4:
             im = grab(area)
