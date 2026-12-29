@@ -49,6 +49,10 @@ def silence(seconds: float) -> array:
 # --------------------------------------------------------------- the provider
 
 
+def refusal(answer: str) -> bytes:
+    return f"HTTP/1.1 {answer}\r\nContent-Length: 0\r\n\r\n".encode()
+
+
 class Call:
     """One connection, as the server sees it."""
 
@@ -64,7 +68,10 @@ class Call:
         self.over = False
 
     def refuse(self, answer: str) -> None:
-        self._sock.sendall(f"HTTP/1.1 {answer}\r\nContent-Length: 0\r\n\r\n".encode())
+        self._sock.sendall(refusal(answer))
+        self.listen()
+
+    def listen(self) -> None:
         while (more := self._file.read1()):  # what the app has to say to that
             self.behind += more
 
@@ -153,10 +160,11 @@ def breaks(call: Call) -> None:
 
 
 @contextlib.contextmanager
-def provider(*behaviour):
+def provider(*behaviour, early: bool = False):
     """A server that meets each connection with the next of `behaviour`, the
     last one again and again: the status line of a refusal, a function, or None
-    for one that never answers the handshake."""
+    for one that never answers the handshake. `early`: a refusal is sent before
+    the request was read."""
     from . import cloud_providers, cloud_stream, resample, speech_pauses
     from .selftest import _ensure_qapp
 
@@ -171,11 +179,15 @@ def provider(*behaviour):
     def serve(sock, meet) -> None:
         with contextlib.suppress(OSError), sock:
             sock.settimeout(20)
+            if early:
+                sock.sendall(refusal(meet))
             call = Call(sock)
             server.calls.append(call)
             try:
                 if meet is None:
                     call.receive()
+                elif early:
+                    call.listen()
                 elif isinstance(meet, str):
                     call.refuse(meet)
                 else:
@@ -218,9 +230,10 @@ def workers() -> list:
     return [t for t in threading.enumerate() if t.name in ("live-stream", "live-phrases")]
 
 
-def _measure(audio) -> list[tuple[float, float]]:
+def _measure(audio, whole: bool = False) -> list[tuple[float, float]]:
     size = SAMPLE_RATE // 10
-    blocks = [audio[at : at + size] for at in range(0, len(audio), size)]
+    end = len(audio) // size * size if whole else len(audio)
+    blocks = [audio[at : at + size] for at in range(0, end, size)]
     return [(math.sqrt(sum(x * x for x in block) / size), max(map(abs, block))) for block in blocks]
 
 
@@ -242,7 +255,7 @@ class FakeApp:
         from .transcriber import create_transcriber
 
         self.cfg = cloud_config(backend, enabled=True)
-        self.cfg["overlay"]["live_preview"] = True
+        self.cfg["overlay"].update(live_preview=True, live_preview_cloud_told=True)
         self.cfg["cloud"]["litellm"].update(base_url=server.url, api_key=SECRET)
         self.cfg["cloud_model"] = _STREAMS[backend] if model is None else model
         self.transcriber = create_transcriber(self.cfg)

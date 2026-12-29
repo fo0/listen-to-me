@@ -28,6 +28,7 @@ from listen_to_me import (
 )
 from listen_to_me.cloud_errors import CloudError
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 app = QCoreApplication(sys.argv[:1])
 failed = 0
 
@@ -154,6 +155,67 @@ for secure in (None, TLS12, TLS13):
         seen, error = challenge(schemes, secure)
         good = isinstance(error, CloudError) and error.kind == "key" and len(seen) == 1
         report(f"a 401 with {schemes} over {secure}", good, f"{seen} {error!r}")
+
+
+
+def hasty(secure):
+    """The same from a server that says so with its last word of the agreement
+    on TLS, before it has read anything."""
+    answer = b"HTTP/1.1 401 No\r\nWWW-Authenticate: NTLM\r\nContent-Length: 0\r\n\r\n"
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(CERT, KEY)
+    context.minimum_version = context.maximum_version = secure
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(12)
+    seen = []
+
+    def serve():
+        line, _ = listener.accept()
+        line.settimeout(3)
+        into, out = ssl.MemoryBIO(), ssl.MemoryBIO()
+        tls = context.wrap_bio(into, out, server_side=True)
+        try:
+            while True:
+                try:
+                    tls.do_handshake()
+                    break
+                except ssl.SSLWantReadError:
+                    line.sendall(out.read())
+                    into.write(line.recv(65536))
+            tls.write(answer)
+            line.sendall(out.read())
+            heard = b""
+            while True:
+                try:
+                    heard += tls.read(4096)
+                except ssl.SSLWantReadError:
+                    more = line.recv(65536)
+                    if not more:
+                        break
+                    into.write(more)
+                while b"\r\n\r\n" in heard:
+                    head, _, heard = heard.partition(b"\r\n\r\n")
+                    rows = head.decode("latin-1").split("\r\n")
+                    seen.append([r[:26] for r in rows if r.lower().startswith("authorization")])
+                    if len(seen) > 1:
+                        tls.write(answer)
+                        line.sendall(out.read())
+        except OSError:
+            pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    conn = {"base_url": f"https://localhost:{listener.getsockname()[1]}", "api_key": "sk-probe"}
+    with mock.patch.object(netutil, "verify", lambda: False):
+        found = opened("litellm", conn, "gpt-live-transcribe")
+    listener.close()
+    return seen, found.get("error")
+
+
+for secure in (TLS12, TLS13):
+    for _ in range(5):
+        seen, error = hasty(secure)
+        good = isinstance(error, CloudError) and error.kind == "key" and len(seen) <= 1
+        report(f"a 401 before the request over {secure}", good, f"{seen} {error!r}")
 
 # A certificate nobody vouches for gets nothing.
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

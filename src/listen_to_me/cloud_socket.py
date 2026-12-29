@@ -9,7 +9,8 @@ asked for a server on this PC, no error carries the API key.
 And one of its own. Qt answers a 401 by itself: to "NTLM" or "Negotiate" with the
 login of the Windows user, which any server could ask for. That cannot be switched
 off, so Qt does not get to see the answer to the handshake before `_judge` has
-found it to be an agreement.
+found it to be an agreement. A proxy that asks for such a login does get it: it is
+the one the system names, and every browser on the PC does the same.
 
 A `Line` is created, used and hung up on one thread. Qt is imported by the first.
 """
@@ -17,6 +18,7 @@ A `Line` is created, used and hung up on one thread. Qt is imported by the first
 from __future__ import annotations
 
 import base64
+import functools
 import logging
 import os
 import re
@@ -40,6 +42,7 @@ log = logging.getLogger(__name__)
 
 _HANDSHAKE_TICK_S = 0.005  # how often the answer to the handshake is looked for
 _STATUS_BYTES = 13  # "HTTP/1.1 101" and what follows
+_GOODBYE_BYTES = 16 * 1024
 _MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 
 
@@ -51,6 +54,7 @@ class Line:
         self._who, self._secrets = who, secrets
         self._loop = self._timer = self._socket = None
         self._tcp = None  # what Qt reads from, until the handshake is answered
+        self._gate = None  # what hears that the connection stands
         self._held = False  # whether it is kept from reading
         self._status: int | None = None  # of that answer
         self._began = 0.0
@@ -108,10 +112,10 @@ class Line:
                     self._socket.close()
                 self._socket.abort()
         finally:
-            for thing in (self._socket, self._timer, self._loop):
+            for thing in (self._socket, self._gate, self._timer, self._loop):
                 if thing is not None:
                     shiboken6.delete(thing)
-            self._socket = self._timer = self._loop = self._tcp = None
+            self._socket = self._gate = self._timer = self._loop = self._tcp = None
             self._held = False
 
     def failure(self) -> CloudError:
@@ -150,7 +154,7 @@ class Line:
         secure = parts.scheme == "https"
         address = f"{host}{parts.path}{path}"
         url = QUrl(f"{'wss' if secure else 'ws'}://{address}")
-        if re.search(r"[\s\x00-\x1f\x7f-\x9f]", base) or not host or not url.isValid():
+        if cloud_providers._is_broken(base) or not host or not url.isValid():
             raise CloudError(f"{self._who}: the server address is not a usable URL", REJECTED)
         request = QNetworkRequest(url)
         if signature is not None:
@@ -190,14 +194,17 @@ class Line:
         if self._tcp is None:  # nothing was sent yet
             raise CloudError(f"{self._who}: this version of Qt cannot be used for it", REJECTED)
         socket.bytesWritten.connect(self._on_written)
-        # A connection to this PC may stand at once, with the request on its way.
-        connected = self._tcp.state() == QTcpSocket.SocketState.ConnectedState
-        if connected and not secure and not self._tcp.bytesToWrite():
+        # Qt's own slot is the first of the signal and hands the request over.
+        # Later is too late: a server may answer before it has read anything.
+        self._gate = _gate_class()(self._hold)
+        (self._tcp.encrypted if secure else self._tcp.connected).connect(self._gate.shut)
+        # A connection to this PC may stand at once.
+        if not secure and self._tcp.state() == QTcpSocket.SocketState.ConnectedState:
             self._hold()
 
     def _hold(self) -> None:
-        """The request has just gone out: from here on Qt hears nothing of the
-        answer, until `_judge` lets it."""
+        """The connection stands: from here on Qt hears nothing of what the
+        server says, until `_judge` lets it."""
         self._held = True
         self._tcp.blockSignals(True)
 
@@ -213,8 +220,19 @@ class Line:
             return
         answer = re.fullmatch(rb"HTTP/\d\.\d (\d{3})[ \r]", head)
         self._status = int(answer[1]) if answer else 0
-        if self._status != 101 or gone:
+        if self._status != 101:
             self._broken = (f"HTTP status {self._status}", 0, "")
+            return
+        if gone:
+            # Qt takes no agreement from a connection that is over, so the reason
+            # the server hung up for is read here: the frame behind the answer.
+            self.connected = True
+            _, _, frame = bytes(tcp.peek(_GOODBYE_BYTES).data()).partition(b"\r\n\r\n")
+            code, reason = 0, ""
+            if len(frame) >= 4 and frame[0] == 0x88:
+                code = int.from_bytes(frame[2:4], "big")
+                reason = frame[4 : 2 + frame[1]].decode("utf-8", "replace")
+            self._broken = ("", code, reason)
             return
         self._held = False
         tcp.blockSignals(False)
@@ -245,9 +263,6 @@ class Line:
         self._loop.quit()
 
     def _on_written(self, _count: int) -> None:
-        # The first that is no part of the agreement on TLS is the request.
-        if self._status is None and getattr(self._tcp, "isEncrypted", lambda: True)():
-            self._hold()
         if self._draining:
             self._loop.quit()
 
@@ -259,6 +274,23 @@ class Line:
             socket = self._socket
             self._broken = (socket.errorString(), socket.closeCode().value, socket.closeReason())
         self._loop.quit()
+
+
+@functools.cache
+def _gate_class():
+    """The slot of a Qt object. For any other, PySide adds a connection of its
+    own, and Qt writes a warning when it cuts that together with the socket."""
+    from PySide6.QtCore import QObject
+
+    class Gate(QObject):
+        def __init__(self, shut):
+            super().__init__()
+            self._shut = shut
+
+        def shut(self) -> None:
+            self._shut()
+
+    return Gate
 
 
 # ---------------------------------------------------------------- the way out

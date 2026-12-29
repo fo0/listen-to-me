@@ -16,7 +16,6 @@ recording is sent then. Qt-free.
 
 from __future__ import annotations
 
-import time
 from collections import deque
 
 from . import cloud_providers, speech_pauses, transcriber_cloud
@@ -41,7 +40,26 @@ def start(app, take: int) -> bool:
         backend, _conn, model = transcriber.settings()
         kind = LiveStream if cloud_providers.streams(backend, model) else LivePhrases
         kind(app, take, transcriber).start()
+        _say_it_is_sent(app, backend)
     return True
+
+
+def _say_it_is_sent(app, backend: str) -> None:
+    """Once per config, with the first take that is sent before it is over: until
+    #569 the switch did nothing with a hosted engine. Without notifications nobody
+    would see it, so it then stays to be said."""
+    cfg = app.cfg
+    if cfg["overlay"]["live_preview_cloud_told"] or not cfg["notifications"]:
+        return
+    # The Engine page has the switch for a hosted main engine only.
+    page = "Engine" if cloud_providers.is_cloud(cfg["backend"]) else "Overlay"
+    app.notify(
+        f"Live text is on: {cloud_providers.provider_name(backend)} gets your words "
+        "while you speak, also of a recording you cancel. Switch it off under "
+        f"Settings → {page}."
+    )
+    cfg["overlay"]["live_preview_cloud_told"] = True
+    cfg.save()  # logs its own failure
 
 
 class LiveStream(LiveTake):
@@ -183,7 +201,7 @@ class LivePhrases(LiveTake):
         # the last word: a request to wait for, and words made up for it. Only a
         # rest that begins in a pause shows how loud that noise is.
         if self._in_pause and len(rest):
-            if speech_pauses.is_room_alone(speech_pauses.measure(rest)):
+            if speech_pauses.is_room_alone(speech_pauses.measure(rest, whole=True)):
                 return list(self._parts), len(self._recording)
         return list(self._parts), self._reached
 
@@ -199,7 +217,7 @@ class LivePhrases(LiveTake):
         size, snapshot = speech_pauses.BLOCK, self._app.recorder.snapshot
         levels: list = []  # of the recording from the last cut on
         while self._running():
-            time.sleep(2 * _TICK_S)
+            self._claimed.wait(2 * _TICK_S)
             audio = snapshot(start_frame=self._sent + len(levels) * size)
             if self._running():
                 levels += speech_pauses.measure(audio[: len(audio) // size * size])

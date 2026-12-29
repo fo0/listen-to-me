@@ -132,7 +132,6 @@ from .config import (
 from .device_picks import Pick
 from .diagnostics import DiagnosticsEngine, model_cache_status
 from .duration_spin import DurationSpinBox
-from .engine_fallback_config import note_live_text_seen
 from .failed_takes_text import (
     MAX_RETENTION_DAYS,
     MIN_RETENTION_DAYS,
@@ -9141,7 +9140,6 @@ class SettingsWindow(QDialog):
                 # this is belt and braces) — merging into it would raise.
                 section = cfg[name] = {}
             self._merge_section(section, values[name])
-        note_live_text_seen(cfg)
         # With what the values cannot say: whether the device is missing.
         device_picks.store(self.cfg, SOURCE_MIC, self._selected_microphone())
         device_picks.store(self.cfg, SOURCE_SYSTEM, self._selected_system_pick())

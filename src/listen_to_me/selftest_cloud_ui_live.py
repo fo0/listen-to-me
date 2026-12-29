@@ -8,6 +8,7 @@ import contextlib
 import tempfile
 import types
 from pathlib import Path
+from unittest import mock
 
 from .selftest_cloud import pick_backend
 from .selftest_cloud_ui import _LISTED, _litellm, _window
@@ -323,8 +324,8 @@ def _take(backend: str, model: str):
     """An app whose config has live text on, and `take`: the notifications of
     one recording by `App._start_recording`, with nothing sent."""
     from . import app as app_module
-    from . import cloud_live
     from .choices import SOURCE_MIC
+    from .cloud_live_take import LiveTake
     from .config import Config
     from .transcriber import create_transcriber
 
@@ -352,17 +353,13 @@ def _take(backend: str, model: str):
             assert self._recording_id, "no recording was started"
             return self.notes
 
-    start = cloud_live.start
-    cloud_live.start = lambda app, _take: app.transcriber.backend != "faster-whisper"
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            app = _App(Path(tmp) / "config.json")
-            _providers(app.cfg)
-            app.cfg["backend"], app.cfg["cloud_model"] = backend, model
-            app.cfg["overlay"]["live_preview"] = True
-            yield app
-    finally:
-        cloud_live.start = start
+    unsent = mock.patch.object(LiveTake, "start", lambda _self: None)
+    with unsent, tempfile.TemporaryDirectory() as tmp:
+        app = _App(Path(tmp) / "config.json")
+        _providers(app.cfg)
+        app.cfg["backend"], app.cfg["cloud_model"] = backend, model
+        app.cfg["overlay"]["live_preview"] = True
+        yield app
 
 
 def sent_live_text_is_said_once() -> None:
@@ -410,33 +407,6 @@ def sent_live_text_is_said_once() -> None:
         assert notification_target(note) == ("page", "Overlay"), note
 
 
-def saved_engine_page_has_said_it() -> None:
-    """Saved with a hosted engine and live text on: the Engine page says what is
-    sent, so no notification follows. Any other save leaves it to be said."""
-
-    def ticked(cfg) -> None:
-        _providers(cfg)
-        cfg["overlay"]["live_preview"] = True
-
-    def told(window) -> bool:
-        window._validate = lambda _values: True  # pynput needs a display
-        window._offer_model_download = lambda _previous: False
-        assert window._apply_values()
-        return window.cfg["overlay"]["live_preview_cloud_told"]
-
-    with _window(ticked, _LISTED) as window:
-        assert window._collect() == window._saved_snapshot
-        window.chk_o_live.click()
-        assert not told(window), "off"
-        window.chk_o_live.click()
-        pick_backend(window, "faster-whisper")
-        assert not told(window), "an engine on this PC"
-        pick_backend(window, "google")
-        assert told(window)
-        window.chk_o_live.click()
-        assert told(window), "for good"
-
-
 LIGHT_CHECKS = [
     ("live text is one switch", live_text_is_one_switch),
     ("live text decides the prices", live_text_decides_the_prices),
@@ -445,5 +415,4 @@ LIGHT_CHECKS = [
     ("fallback model leaves live text alone", fallback_model_leaves_live_text_alone),
     ("arrow keys reach every model", arrow_keys_reach_every_model),
     ("sent live text is said once", sent_live_text_is_said_once),
-    ("saved engine page has said it", saved_engine_page_has_said_it),
 ]

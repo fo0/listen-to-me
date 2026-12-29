@@ -32,6 +32,8 @@ With `cloud_final_pass` (default off) the phrases are for the preview only and t
 
 - With the switch on, a take that is cancelled has already been sent in part.
 - The model hears each phrase of a partial stream on its own. The text can be worse where two of them meet, and with the language on automatic a short phrase can be taken for another language. `cloud_final_pass` avoids both and costs double.
+- What a model makes up for a noise between the last word and the hotkey, a cough or some typing, stays in the text: the app looks for that in a piece only when nobody seems to speak in it, else in the whole text alone.
+- A proxy that asks for the login of the Windows user gets it from Qt, unlike with `requests`. It is the proxy the system names, and a browser does the same; a server never gets it.
 - Every phrase counts towards the provider's limit on requests (Google's free tier: 30 a minute, 300 a day). The five seconds keep to the first, nothing to the second.
 - A stream that breaks, and a take whose phrases or rest fail for good, is sent again as a whole, so that part of it is paid for twice.
 - A full stream is no gain in quality. OpenAI's costs almost four times as much as `gpt-transcribe` for a slightly higher word error rate; Google's costs twice as much as `gemini-transcribe-1`.

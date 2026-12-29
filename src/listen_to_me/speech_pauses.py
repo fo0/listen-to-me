@@ -31,12 +31,14 @@ _SEARCH = 100
 _NOBODY = 2400  # and this is how long nobody has to speak for the same
 
 
-def measure(audio) -> list[tuple[float, float]]:
+def measure(audio, whole: bool = False) -> list[tuple[float, float]]:
     """(mean, peak) of every block of `audio`, the last one filled up with
-    silence."""
+    silence. That one passes for a quieter room, so with `whole` it is left out."""
     import numpy as np
 
     samples = np.abs(np.asarray(audio, dtype="float32"))
+    if whole:
+        samples = samples[: len(samples) // BLOCK * BLOCK]
     blocks = np.pad(samples, (0, -len(samples) % BLOCK)).reshape(-1, BLOCK)
     means = np.sqrt(np.mean(np.square(blocks), axis=1, dtype="float64"))
     return list(zip(means.tolist(), blocks.max(axis=1).tolist()))
@@ -53,9 +55,9 @@ def _noise(levels) -> float:
     return sorted(mean for mean, _peak in levels)[len(levels) // 10]
 
 
-def _contrast(levels, run: int = _RUN) -> float:
+def _contrast(levels) -> float:
     """How often the loudest sound that lasts is as loud as the room."""
-    loudest = max(_lasting(levels, run), default=0.0)
+    loudest = max(_lasting(levels, _RUN), default=0.0)
     return loudest / max(_noise(levels), _FLOOR / _MAX_OVER_NOISE) if loudest >= _FLOOR else 0.0
 
 
@@ -66,8 +68,9 @@ def somebody_speaks(levels) -> bool:
 
 def is_room_alone(levels) -> bool:
     """Whether not even a short word is in `levels`, which begin in a pause. In
-    doubt it is one: this decides what is left out of the text."""
-    return bool(levels) and _contrast(levels, _SHORT) < _NOTHING
+    doubt it is one: this decides what is left out of the text. Only the ratio
+    counts, however quiet the microphone is."""
+    return max(_lasting(levels, _SHORT), default=0.0) <= _NOTHING * _noise(levels or [(0.0, 0.0)])
 
 
 def is_quiet_moment(levels) -> bool:

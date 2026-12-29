@@ -184,10 +184,18 @@ def cloud_phrases_are_the_final_text() -> None:
     # Nor behind a pause is the noise of the room, but a soft word in it is.
     draw = random.Random(5)
     room = array("f", (draw.uniform(-0.01, 0.01) for _ in range(SAMPLE_RATE)))
+    hush = array("f", (sample * 0.01 for sample in room))
     soft = array("f", (sample * 0.05 for sample in _speech(0.2, 2)))
-    for behind, text in ((room + room, "1."), (room + soft + room[:3200], "1. 2.")):
+    # As quiet as a room elsewhere, but for its peaks.
+    faint = array("f", (0.0055 if at % 40 == 0 else 0.0015 for at in range(SAMPLE_RATE)))
+    for quiet, behind, text in (
+        (room, room + room, "1."),
+        (room, room[:4900], "1."),  # over in the middle of a block
+        (room, room + soft + room[:3200], "1. 2."),
+        (hush, hush + faint + hush, "1. 2."),  # a microphone that hears little
+    ):
         with _take() as (app, engine):
-            app.record(_speech(4.5), room)
+            app.record(_speech(4.5), quiet)
             until(lambda app=app: app.shown, "the first phrase")
             app.record(behind)
             assert app.end() == text, (text, len(engine.pieces))

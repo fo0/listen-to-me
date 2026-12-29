@@ -54,7 +54,7 @@ from .autoupdate import EVENT as AUTO_UPDATE_EVENT
 from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
 from .engine_fallback import EVENT as ENGINE_FALLBACK_EVENT
 from .engine_fallback import EngineFallback
-from .engine_fallback_config import live_preview, say_live_text_is_sent
+from .engine_fallback_config import live_preview
 from .esc_cancel import EscCancel
 from .choices import (
     LANGUAGES,
@@ -2056,8 +2056,6 @@ class App:
                 self._warm_up_model()
         laps.lap("showing it")
         log.info("take started in %s", laps)
-        if want_preview:
-            say_live_text_is_sent(self)  # last: it may write the config
 
     def _live_typing_gate(self) -> str | None:
         """Why live typing must stay off for this take (None = it can run).

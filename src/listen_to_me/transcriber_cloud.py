@@ -214,7 +214,7 @@ class CloudTranscriber:
         filler = self.cfg["filler_filter"] and is_filler(text, self.cfg["filler_phrases"])
         if filler == EMPTY_TRANSCRIPT:
             return "", hints
-        if not speech_pauses.somebody_speaks(speech_pauses.measure(audio)) and (
+        if not speech_pauses.somebody_speaks(speech_pauses.measure(audio, whole=True)) and (
             filler or implausible_reason(text, None, hints.get("prompt", ""))
         ):
             log.info("left out a phrase without speech: %d chars", len(text))

@@ -59,38 +59,6 @@ def live_preview(app) -> bool:
     return bool(app.cfg["overlay"]["live_preview"])
 
 
-def say_live_text_is_sent(app) -> None:
-    """Tell the user, once per config, that the live text of the take that has
-    just begun goes to a hosted engine before the take is over. Main thread.
-    Without notifications nobody would see it, so it then stays to be said."""
-    cfg, transcriber = app.cfg, getattr(app, "transcriber", None)
-    if cfg["overlay"]["live_preview_cloud_told"] or not cfg["notifications"]:
-        return
-    if not cloud_providers.is_cloud(getattr(transcriber, "backend", None)):
-        return
-    fallback = getattr(app, "engine_fallback", None)
-    if not transcriber.loaded or (
-        fallback is not None and fallback.engine_for_take(transcriber) is not transcriber
-    ):
-        return  # `cloud_live.start` sends nothing then
-    who = cloud_providers.provider_name(transcriber.backend)
-    # The Engine page has the switch for a hosted main engine only.
-    page = "Engine" if cloud_providers.is_cloud(cfg["backend"]) else "Overlay"
-    app.notify(
-        f"Live text is on: {who} gets your words while you speak, also of a recording "
-        f"you cancel. Switch it off under Settings → {page}."
-    )
-    cfg["overlay"]["live_preview_cloud_told"] = True
-    cfg.save()  # logs its own failure
-
-
-def note_live_text_seen(cfg) -> None:
-    """The Settings window was saved: with a hosted engine and live text on, its
-    Engine page has just said what `say_live_text_is_sent` would."""
-    if cfg["overlay"]["live_preview"] and cloud_providers.is_cloud(cfg["backend"]):
-        cfg["overlay"]["live_preview_cloud_told"] = True
-
-
 def enabled(cfg) -> bool:
     return bool(cfg["vram_fallback"]["enabled"])
 
