@@ -14,6 +14,7 @@ import threading
 from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QCheckBox
 
 from . import cloud_providers
 from .cloud_client import CloudError, list_models
@@ -35,9 +36,13 @@ class State:
 
 
 class CloudConnections(QObject):
-    """`changed` names the provider whose values, models or state are new."""
+    """`changed` names the provider whose values, models or state are new,
+    `live_changed` says that live text was switched on or off, `costs_changed`
+    that this or the final pass was: the two that decide what a model costs."""
 
     changed = Signal(str)
+    live_changed = Signal(bool)
+    costs_changed = Signal()
     _answered = Signal(int, str, object, str)  # generation, provider, models, error
 
     def __init__(self, cfg, parent=None):
@@ -52,6 +57,9 @@ class CloudConnections(QObject):
         self._states: dict[str, State] = {}
         self._running: dict[str, int] = {}
         self._generation = 0
+        self.live_text = bool(cfg["overlay"]["live_preview"])
+        self.final_pass = bool(cfg["cloud_final_pass"])
+        self._live_by_model = False  # a streaming model switched it on, not the user
         self._answered.connect(self._on_answered)
 
     # ----------------------------------------------------------------- values
@@ -76,6 +84,39 @@ class CloudConnections(QObject):
         self._states.pop(provider, None)
         self.changed.emit(provider)
 
+    # -------------------------------------------------------------- live text
+
+    def set_live_text(self, on: bool) -> None:
+        if on != self.live_text:
+            self.live_text, self._live_by_model = on, False
+            self.live_changed.emit(on)
+            self.costs_changed.emit()
+
+    def set_final_pass(self, on: bool) -> None:
+        """Whether the whole recording is sent again after its phrases."""
+        if on != self.final_pass:
+            self.final_pass = on
+            self.costs_changed.emit()
+
+    def follow_model(self, streams: bool, picked: bool = False) -> None:
+        """The main engine has another model now, `picked` by hand or not. One
+        with a stream costs more for nothing but live text, so picking it
+        switches that on. As soon as the model has none it goes off again: nobody
+        asked for that one's recordings to be sent before they are over. What the
+        user switched stays."""
+        if picked and streams and not self.live_text:
+            self.set_live_text(True)
+            self._live_by_model = True
+        elif not streams and self._live_by_model:
+            self.set_live_text(False)
+
+    def mirror_live_text(self, box: QCheckBox) -> None:
+        """Make `box` a switch for live text: the Engine page and the Overlay
+        page each have one, since it decides what is sent when."""
+        box.setChecked(self.live_text)
+        box.toggled.connect(self.set_live_text)
+        self.live_changed.connect(box.setChecked)
+
     # ------------------------------------------------------------ the provider
 
     def state(self, provider: str) -> State:
@@ -85,10 +126,11 @@ class CloudConnections(QObject):
         """The provider's models, or the ones the app knows until it was asked —
         with `selected` among them in any case: it is what the config says."""
         listed = self._listed.get(provider)
-        rows = cloud_providers.models(provider, listed)
+        costs = {"live_text": self.live_text, "final_pass": self.final_pass}
+        rows = cloud_providers.models(provider, listed, **costs)
         if selected and all(row.id != selected for row in rows):
             if listed is None:
-                (row,) = cloud_providers.models(provider, [(selected, None, "")])
+                (row,) = cloud_providers.models(provider, [(selected, None, "")], **costs)
                 row = replace(row, recommended=False)
             else:
                 row = CloudModel(selected, UNKNOWN, note="Not offered by the provider")

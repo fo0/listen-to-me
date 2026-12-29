@@ -22,7 +22,12 @@ from pathlib import Path
 from .selftest_cloud import LIGHT_CHECKS as _CLOUD_CHECKS
 from .selftest_cloud import pick_backend as _pick_backend
 from .selftest_cloud_fallback import LIGHT_CHECKS as _CLOUD_FALLBACK_CHECKS
+from .selftest_cloud_live import LIGHT_CHECKS as _CLOUD_LIVE_CHECKS
+from .selftest_cloud_live_ends import LIGHT_CHECKS as _CLOUD_LIVE_ENDS_CHECKS
+from .selftest_cloud_live_guard import LIGHT_CHECKS as _CLOUD_LIVE_GUARD_CHECKS
+from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHECKS
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
+from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
 from .selftest_plain_box import message_boxes_show_typed_text
 
 
@@ -33439,7 +33444,12 @@ _LIGHT_CHECKS = [
     ("Qt UI construction", _gui_construction),
     *_CLOUD_CHECKS,
     *_CLOUD_FALLBACK_CHECKS,
+    *_CLOUD_LIVE_CHECKS,
+    *_CLOUD_LIVE_ENDS_CHECKS,
+    *_CLOUD_LIVE_GUARD_CHECKS,
+    *_CLOUD_LIVE_PHRASES_CHECKS,
     *_CLOUD_UI_CHECKS,
+    *_CLOUD_UI_LIVE_CHECKS,
 ]
 
 def _insecure_hub_client_builds():

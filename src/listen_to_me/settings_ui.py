@@ -2847,9 +2847,10 @@ class SettingsWindow(QDialog):
         self.preview_seconds_spin.setToolTip("How long the finished transcript bubble stays visible.")
         form.addRow("Display time:", self.preview_seconds_spin)
         live_preview_tip = (
-            "A rolling preview of the recognized text while you speak, in the same bubble. "
-            "Transcribes in parallel while recording — works best on a fast machine or with "
-            "a smaller model, and displays only the most recent sentences."
+            "The recognized text while you speak, in the same bubble: its most recent "
+            "sentences. An engine on this PC transcribes in parallel for it, which works "
+            "best on a fast machine or with a smaller model. A cloud engine is sent the "
+            "recording while you speak, also one you cancel."
         )
         self.chk_o_live = self._checkbox(
             "Live transcript preview while recording",
@@ -2865,7 +2866,9 @@ class SettingsWindow(QDialog):
         )
         self._live_preview_hint = self._hint("")
         form.addRow(self._live_preview_hint)
-        self.chk_o_live.toggled.connect(self._update_live_preview_hint)
+        self.cloud.mirror_live_text(self.chk_o_live)  # one setting, also on the Engine page
+        self.cloud.costs_changed.connect(self._update_live_preview_hint)
+        self.cloud_fields.model_combo.currentIndexChanged.connect(self._update_live_preview_hint)
         self._update_live_preview_hint()
         anchor_tip = (
             "Where both transcript previews above are drawn. “The floating icon” keeps "
@@ -8521,16 +8524,12 @@ class SettingsWindow(QDialog):
         )
 
     def _update_live_preview_hint(self, *_args) -> None:
-        """Say under the live preview box that the selected engine shows none
-        (`engine_fallback_config.live_preview`)."""
+        """Say under the live preview box what it sends to a cloud engine."""
         if getattr(self, "_live_preview_hint", None) is None:
             return  # Engine is built before Overlay
-        unseen = self.chk_o_live.isChecked() and cloud_providers.is_cloud(self._selected_backend())
-        self._live_preview_hint.setText(
-            "Not shown while a cloud engine transcribes: each update would be a paid request."
-            if unseen else ""
-        )
-        self._live_preview_hint.setVisible(unseen)
+        text = self.cloud_fields.live_text_hint()
+        self._live_preview_hint.setText(text)
+        self._live_preview_hint.setVisible(bool(text))
 
     def _update_live_typing_hint(self, *_args) -> None:
         """Say under the live-typing box why it is greyed out or would stay
@@ -8851,6 +8850,7 @@ class SettingsWindow(QDialog):
             },
             "vram_fallback": self.fallback_card.values(),
             "cloud_model": self.cloud_fields.model(),
+            "cloud_final_pass": self.cloud.final_pass,
             "cloud": self.cloud.values(),
         }
 

@@ -127,12 +127,14 @@ def hosted_engine_shows_its_own_rows() -> None:
         assert not fields.status.text(), "the answer was about the old key"
         assert window._collect()["cloud"]["litellm"]["api_key"] == "sk-other"
 
-        # A preview while recording would be one paid request after the other.
-        hint = window._live_preview_hint
-        assert hint.isHidden()
-        window.chk_o_live.setChecked(True)
-        assert not hint.isHidden()
-        window.chk_o_live.setChecked(False)
+        # A pasted line break stays in the field: no other host is shown for it.
+        address = fields.server_edit.text()
+        window.cloud.set("litellm", "base_url", "http://192.168.1.\n5")
+        assert "192.168" not in fields.destination.text(), fields.destination.text()
+        assert fields.problem()[0] is fields.server_edit
+        fields.test_button.click()
+        assert "address" in fields.status.text(), fields.status.text()
+        window.cloud.set("litellm", "base_url", address)
 
         # OpenAI has no address to enter, and nothing of LiteLLM's is lost.
         pick_backend(window, "openai")
@@ -315,6 +317,40 @@ def model_dropdown_filters_and_recommends() -> None:
         _delete_now(app, combo)
 
 
+def model_rows_show_what_they_cost() -> None:
+    """Stars, cost and the kind of stream reach a screen reader; every row can
+    be painted at any width, one without a known price too."""
+    from PySide6.QtCore import Qt
+
+    from . import cloud_providers
+    from .cloud_model_combo import CloudModelCombo
+    from .cloud_providers import OTHER, SPEECH, UNKNOWN, CloudModel
+    from .selftest import _delete_now, _ensure_qapp
+
+    app = _ensure_qapp()
+    combo = CloudModelCombo()
+    try:
+        listed = [("gemini-transcribe-1", "audio_transcription", ""), ("own", None, "")]
+        rows = cloud_providers.models("litellm", listed, live_text=True, final_pass=True)
+        combo.set_models(rows, "")
+        spoken = [combo.itemData(row, Qt.ItemDataRole.AccessibleTextRole) for row in (0, 1)]
+        assert "3 of 3 stars, cost 2 of 3, Partial stream" in spoken[0], spoken
+        assert "cost" not in spoken[1], spoken
+        combo.show()
+        kinds = [CloudModel(f"{kind}-{cost}", kind, stars, "note", cost > 1, cost == 1, cost)
+                 for kind in (SPEECH, UNKNOWN, OTHER) for stars in (0, 2) for cost in range(4)]
+        for model in kinds:
+            combo.set_models([model, *kinds], model.id)
+            for width in (60, 160, 260, 500):
+                combo.resize(width, 30)
+                assert not combo.grab().isNull()
+        combo.showPopup()
+        combo._popup.compatible.setChecked(False)
+        assert not combo._popup.grab().isNull()
+    finally:
+        _delete_now(app, combo)
+
+
 LIGHT_CHECKS = [
     ("engine dropdown has groups", engine_dropdown_has_groups),
     ("hosted engine shows its own rows", hosted_engine_shows_its_own_rows),
@@ -322,4 +358,5 @@ LIGHT_CHECKS = [
     ("looking around changes nothing", looking_around_changes_nothing),
     ("server text is never HTML", server_text_is_never_html),
     ("model dropdown filters and recommends", model_dropdown_filters_and_recommends),
+    ("model rows show what they cost", model_rows_show_what_they_cost),
 ]

@@ -81,6 +81,52 @@ def cloud_models_are_told_apart() -> None:
     assert not any(row.recommended for row in models("openai", [("whisper-next", None, "")]))
 
 
+def cloud_live_models_are_priced_and_ranked() -> None:
+    """Only live text and the final pass together double what a model without a
+    stream costs, and never what one with a stream does; the recommendation
+    follows. A stream model counts only where the app can talk to it."""
+    from .cloud_providers import OTHER, PAUSES, SPEECH, STREAM, default_model, models, streams
+
+    today = date(2026, 12, 29)
+
+    def table(provider, live_text, final_pass=False, listed=None) -> dict:
+        return {row.id: row for row in models(provider, listed, today, live_text, final_pass)}
+
+    def recommended(provider, *state) -> str:
+        (name,) = [row.id for row in table(provider, *state).values() if row.recommended]
+        return name
+
+    batch, stream = "gpt-transcribe", "gpt-live-transcribe"
+    for state, note, cost, google in (
+        ((False, False), "About $0.27 / h", 1, "gemini-transcribe-1"),
+        ((False, True), "About $0.27 / h", 1, "gemini-transcribe-1"),
+        ((True, False), "Partial stream, about $0.27 / h", 1, "gemini-transcribe-1"),
+        # The same price and rating with a stream is the better one then.
+        ((True, True), "Partial stream, about $0.54 / h", 2, "gemini-transcribe-live-1"),
+    ):
+        rows = table("openai", *state)
+        assert (rows[batch].note, rows[batch].cost) == (note, cost), (state, rows[batch])
+        assert rows[stream].note == "Full stream, about $1.02 / h" and rows[stream].cost == 3
+        assert (rows[batch].live, rows[stream].live) == (PAUSES, STREAM)
+        # Twice the price and more for no better a rating is no recommendation.
+        assert recommended("openai", *state) == batch, state
+        assert recommended("google", *state) == google, state
+    assert default_model("google") == "gemini-transcribe-1"
+
+    assert streams("litellm", "openai/gpt-live-transcribe") and not streams("google", stream)
+    rows = table("litellm", True, listed=[
+        (stream, "realtime", "openai/gpt-live-transcribe"),
+        ("captions", "audio_transcription", "openai/gpt-live-transcribe"),
+        ("gemini-transcribe-live-1", "audio_transcription", "gemini/gemini-transcribe-live-1"),
+        ("gpt-realtime-whisper", "audio_transcription", "openai/gpt-realtime-whisper"),
+    ])
+    assert rows[stream].kind == SPEECH and rows[stream].note.endswith("OpenAI"), rows[stream]
+    # The engine only has the name, so an alias has to be the model's own.
+    assert rows["captions"].kind == OTHER and stream in rows["captions"].note
+    assert rows["gemini-transcribe-live-1"].kind == OTHER
+    assert rows["gpt-realtime-whisper"].kind == OTHER
+
+
 def cloud_connections_are_checked() -> None:
     """What is missing before a request can go out, where it would go, and
     that no reason quotes the value it is about."""
@@ -92,6 +138,15 @@ def cloud_connections_are_checked() -> None:
     for url in ("", "llm.example.com", "https://", "ftp://llm", "http://[::1", "http://a:b:c"):
         field, _reason = providers.problem("litellm", {"base_url": url}, "m")
         assert field == "base_url", url
+    # A line break from the clipboard: `urlsplit` drops it and names another host.
+    for url in ("http://192.168.1.\n5", "http://127.0.0.\t1", "https://llm .example.com",
+                "https://llm\u200b.example.com", "https://llm\x7f.example.com"):
+        conn = {"base_url": f" {url}\n"}
+        field, reason = providers.problem("litellm", conn, "m")
+        assert field == "base_url" and "line break" in reason, (url, reason)
+        assert providers.server_name("litellm", conn) == "", url
+        assert not providers.on_this_pc("litellm", conn), url
+    assert providers.problem("litellm", {"base_url": " https://llm\n"}, "m") is None
     field, reason = providers.problem("openai", {"api_key": "sk-se\ncret"}, "m")
     assert field == "api_key" and "cret" not in reason, reason
 
@@ -408,6 +463,7 @@ def cloud_config_survives_a_restart() -> None:
 
 LIGHT_CHECKS = [
     ("cloud models are told apart", cloud_models_are_told_apart),
+    ("cloud live models are priced and ranked", cloud_live_models_are_priced_and_ranked),
     ("cloud connections are checked", cloud_connections_are_checked),
     ("cloud requests keep their promises", cloud_requests_keep_their_promises),
     ("cloud failures say what they mean", cloud_failures_say_what_they_mean),
