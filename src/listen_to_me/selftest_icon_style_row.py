@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import tempfile
+import time
 import types
 from pathlib import Path
 
@@ -21,6 +22,8 @@ STYLES = ["standard", "classic", "modern", "fancy"]
 def _window(show: bool = True, **overlay):
     """(the settings window on its Overlay page, the stub app), with `overlay`
     written into the config first."""
+    from PySide6.QtCore import Qt
+
     from .selftest import _delete_now, _StubApp, _themed_qapp
     from .settings_ui import SettingsWindow
 
@@ -31,6 +34,9 @@ def _window(show: bool = True, **overlay):
         window = SettingsWindow(stub)
         window._screen_clamped = True  # its own size, on the small screen of a release too
         try:
+            # On a real desktop the pointer may rest where the window opens. The
+            # events that the checks send themselves still arrive.
+            window.icon_style_row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             if show:
                 window.show()
                 window._show_page("Overlay")
@@ -103,24 +109,26 @@ def only_the_tile_looked_at_records() -> None:
     of them once the page is hidden."""
     from PySide6.QtCore import QTimer
 
-    from .icon_style_row import _PHRASE_START, speech
+    from .icon_style_speech import speech
 
     with _window(show=False) as (window, _stub):
         row = window.icon_style_row
         standard, classic, modern, _fancy = row.tiles
-        active, fed = dict.fromkeys(STYLES, False), []
-        for tile in row.tiles:
-            icon, style = tile.icon, tile.style_value
-            icon.set_recording = lambda on, style=style: active.update({style: on})
-            icon.set_levels = lambda *levels, style=style: fed.append(style)
+
+        def levels(seconds: float) -> dict[str, tuple]:
+            """What each preview was last told, `seconds` into the speech."""
+            row._began = time.monotonic() - seconds
+            row._feed.timeout.emit()
+            return {tile.style_value: tile.icon.anim._levels for tile in row.tiles}
 
         def expect(style: str | None, when: str) -> None:
-            on = [name for name, records in active.items() if records]
-            assert on == ([style] if style else []), (when, active)
-            fed.clear()
-            row._feed.timeout.emit()
+            expected = [style] if style else []
+            on = [tile.style_value for tile in row.tiles if tile.icon.anim.recording]
+            assert on == expected, (when, on)
             assert row._feed.isActive() == bool(style), when
-            assert set(fed) == ({style} if style else set()), (when, fed)
+            one, other = levels(0.1), levels(0.3)
+            moved = [name for name in STYLES if one[name] != other[name]]
+            assert moved == expected, (when, "fed", moved)
 
         def running() -> list[str]:
             timers = [(t.style_value, t.icon.findChildren(QTimer)) for t in row.tiles]
@@ -163,7 +171,7 @@ def only_the_tile_looked_at_records() -> None:
         assert not running(), running()
         expect(None, "page hidden")
 
-    loud = [sum(speech(_PHRASE_START + i / 100)) for i in range(6000)]
+    loud = [sum(speech(i / 100)) for i in range(6000)]
     assert all(0 <= v <= 1 for i in range(600) for v in speech(i / 10))
     assert max(loud[:30]) > 0.5, "a preview opens on a pause"
     voiced = [i for i, level in enumerate(loud) if level > 0.05]
@@ -240,12 +248,16 @@ def floating_icon_takes_the_style_with_apply() -> None:
         try:
             mic = overlay.win.mic
             assert mic.icon_style == "classic", "not in force at the start"
-            calls: list[tuple] = []
-            for name in ("set_recording", "set_processing", "set_progress", "set_levels"):
-                setattr(mic, name, lambda *args, name=name, **_kw: calls.append((name, args)))
+
+            def shown() -> tuple:
+                anim = mic.anim
+                return anim.recording, anim.progress_active, anim.progress, anim._levels
+
             overlay.set_state("recording")
             overlay.set_progress(0.4, "Downloading the model, 40 %")
-            assert calls, "the stand-ins are not reached"
+            mic.set_levels(0.5, 0.4, 0.3)
+            before = shown()
+            assert before[:3] == (True, True, 0.4) and before[3][0] == 0.5, before
 
             # The parts of App that a save and a reset go through, on the stub.
             for name in ("engine_fallback", "failed_takes", "tray"):
@@ -259,14 +271,12 @@ def floating_icon_takes_the_style_with_apply() -> None:
             stub._onboard_after_reset = nothing
             stub.apply_settings = lambda: App.apply_settings(stub)
 
-            calls.clear()
             tile = window.icon_style_row.tiles[2]
             tile.click()
             assert mic.icon_style == "classic", "changed without Apply"
             window._apply()
             assert mic.icon_style == "modern", "Apply did not reach the icon"
-            assert overlay.state == "recording" and overlay._progress_text, "the take was lost"
-            assert not calls, calls
+            assert shown() == before, shown()
             restarted = Overlay(stub)
             try:
                 assert restarted.win.mic.icon_style == "modern"
@@ -274,7 +284,7 @@ def floating_icon_takes_the_style_with_apply() -> None:
                 restarted.destroy()
             App._factory_reset(stub)
             assert mic.icon_style == "standard", "the factory reset did not reach the icon"
-            assert not calls, calls
+            assert shown() == before, shown()
             _ensure_qapp().processEvents()
         finally:
             overlay.destroy()
@@ -282,18 +292,32 @@ def floating_icon_takes_the_style_with_apply() -> None:
 
 
 def search_finds_the_icon_style() -> None:
-    """"Find a setting" knows the row by its label, by the styles and by "look",
-    and lands on the selected tile."""
+    """"Find a setting" knows the row by its label, by the styles and by "look":
+    in the list, in what a screen reader hears of it and for Enter, which lands
+    on the selected tile."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
     with _window(style="fancy") as (window, _stub):
         search, row = window.settings_search, window.icon_style_row
-        search.refresh()
-        for term in ("icon style", "classic", "Modern", "fancy", "standard", "look"):
-            assert "Icon style — Overlay" in search._matches(term), term
-        assert "Icon style — Overlay" not in search._matches("classic engine")
+        field = window.settings_search_edit
         window._show_page("General")
-        assert search.open("Icon style — Overlay")
+        search.refresh()
+
+        def typed(term: str) -> list[str]:
+            field.clear()
+            QTest.keyClicks(field, term)
+            listed = search._model.stringList()
+            spoken = field.accessibleDescription()
+            assert spoken.startswith(f"{len(listed)} " if listed else "No "), (term, spoken)
+            return listed
+
+        for term in ("icon style", "classic", "Modern", "fancy", "standard", "look"):
+            assert "Icon style — Overlay" in typed(term), term
+        assert "Icon style — Overlay" not in typed("classic engine")
+        assert typed("glass look fancy") == [] and typed("fancy look") == ["Icon style — Overlay"]
+        QTest.keyClick(field, Qt.Key.Key_Return)
         QApplication.processEvents()
         assert window.stack.currentIndex() == window._page_index["Overlay"]
         assert window.focusWidget() is row.tiles[3], window.focusWidget()

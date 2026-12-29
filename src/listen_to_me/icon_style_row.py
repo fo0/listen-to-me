@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QAbstractButton, QComboBox, QFormLayout, QLabel, QSizePolicy, QToolTip, QWidget,
 )
 
+from .icon_style_speech import speech
 from .icon_styles import ICON_STYLES, icon_style
 from .overlay import ICON_SIZES, icon_size
 from .settings_search import SEARCH_TERMS
@@ -40,37 +41,8 @@ _RING = 4  # px the keyboard outline and the space inside it take
 _AREA = max(icon_size(value) for value, _label in ICON_SIZES)
 
 _FEED_MS = 50  # how often the floating icon gets levels too (overlay._LEVEL_POLL_MS)
-_SYLLABLES = 4.0  # per second
-_PHRASE_START = 14.7  # where `speech` begins a phrase: a preview must not open on a pause
 # The focus comes and goes with the window or a menu: neither is the user's move.
 _NOT_MOVED = (Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason)
-
-
-def _hash(n: float) -> float:
-    x = math.sin(n * 127.1 + 311.7) * 43758.5453
-    return x - math.floor(x)
-
-
-def _noise(x: float) -> float:
-    """Smooth noise, 0.0-1.0: the same for the same `x`."""
-    start = math.floor(x)
-    f = x - start
-    here = _hash(start)
-    return here + (_hash(start + 1) - here) * f * f * (3 - 2 * f)
-
-
-def speech(t: float) -> tuple[float, float, float]:
-    """Levels (low, mid, high) of someone talking, `t` seconds in: phrases with
-    pauses between them, and syllables."""
-    x = min(1.0, max(0.0, (_noise(t * 0.62 + 3.1) - 0.16) / 0.24))
-    phrase = x * x * (3 - 2 * x)
-    syllable = abs(math.sin(math.pi * (t * _SYLLABLES + 0.7 * _noise(t * 1.1)))) ** 0.75
-    loud = phrase * (0.3 + 0.7 * syllable) * (0.7 + 0.3 * _noise(t * 2.3 + 9))
-    return (
-        loud * (0.5 + 0.5 * _noise(t * 3.1 + 20)),
-        loud * (0.4 + 0.6 * _noise(t * 4.7 + 40)),
-        loud * (0.2 + 0.8 * _noise(t * 6.1 + 60)),
-    )
 
 
 class StyleTile(QAbstractButton):
@@ -295,8 +267,7 @@ class IconStyleRow(QWidget):
 
     def _feed_levels(self) -> None:
         if self.recording is not None:
-            now = _PHRASE_START + time.monotonic() - self._began
-            self.recording.icon.set_levels(*speech(now))
+            self.recording.icon.set_levels(*speech(time.monotonic() - self._began))
 
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         # A page that goes away tells the pointer nothing; the icons themselves
