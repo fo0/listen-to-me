@@ -26,9 +26,12 @@ _FADED = 0.4
 # `icon_shows_what_it_is_told`: a part of the icon that stands still is noticed.
 _VOICE_UNDER_A_DOWNLOAD = {
     "round": {"standard": 20.0, "classic": 0.9, "modern": 4.0, "fancy": 12.0},
-    "line": {"standard": 1.0, "classic": 0.3, "modern": 4.7, "fancy": 7.0},
-    "card": {"standard": 1.0, "classic": 0.3, "modern": 4.0, "fancy": 5.0},
+    "line": {"standard": 5.8, "classic": 2.7, "modern": 4.7, "fancy": 7.0},
+    "card": {"standard": 4.1, "classic": 2.1, "modern": 4.0, "fancy": 5.0},
 }
+# More than the digits alone change between 10 % and 90 %: they are smaller
+# against a wide shape, and so is what shows the progress beside them.
+_PROGRESS = {"round": 8.0, "line": 4.5, "card": 4.5}
 
 
 def _run(widget, steps: int, level: float = 0.5):
@@ -187,7 +190,8 @@ def icon_shows_what_it_is_told() -> None:
         both = "recording, download"
         for what, one, other, enough in (
             ("voice", ("recording", {"level": 0.0}), ("recording", {"level": 0.9}), 5.0),
-            ("progress", ("download", {"progress": 0.1}), ("download", {"progress": 0.9}), 8.0),
+            ("progress", ("download", {"progress": 0.1}), ("download", {"progress": 0.9}),
+             _PROGRESS[shape]),
             ("voice under a download", (both, {"level": 0.0}), (both, {"level": 0.9}),
              _VOICE_UNDER_A_DOWNLOAD[shape][style]),
         ):
@@ -200,24 +204,32 @@ def icon_shows_what_it_is_told() -> None:
 
 def nothing_is_cut_off_at_the_edge() -> None:
     """At full volume the icon is at its largest and still leaves the outermost
-    pixel empty. One widget goes through all sizes and screen scalings here: a
-    layer kept from the one before would be too large, or blurred.
+    pixel empty, and so does what a download draws there. One widget goes
+    through all sizes and screen scalings here: a layer kept from the one
+    before would be too large, or blurred.
 
     Not the round standard icon: its ring reaches the edge at a volume that
     stays near the maximum, and it is to look the way it always has."""
     from .icon_shapes import icon_box
 
+    def picture(widget, ratio: float, *what) -> bytes:
+        data, edge = _picture(widget, ratio)
+        alpha = data[3::4]
+        border = alpha[:edge] + alpha[-edge:] + alpha[::edge] + alpha[edge - 1::edge]
+        # 1 of 255 is rounding, not something that goes on outside.
+        assert max(border) <= 1, (*what, max(border))
+        assert max(alpha) > 250, (*what, "nothing is drawn")
+        return data
+
+    sizes = ((48, 1.0), (64, 1.25), (64, 1.0), (96, 1.5), (96, 2.0), (48, 1.75))
     for style, shape in _layered():
         kind = f"{style}, {shape}"
         if shape == "round":  # small letters and lines do not shrink with a wide one
             small, large = _icon(style, "recording", 48), _icon(style, "recording", 96)
             assert _picture(small, 2.0) == _picture(large), (kind, "not in the screen's pixels")
-        # A download of unknown size has the most around it: its light runs along
-        # the outside, and a take makes the icon large.
-        for state, screens in (
-            ("recording", ((48, 1.0), (64, 1.25), (64, 1.0), (96, 1.5), (96, 2.0), (48, 1.75))),
-            ("recording, download", ((64, 1.25), (48, 1.0))),
-        ):
+        # A light runs along the outside while the size of a download is unknown,
+        # and a take makes the icon large.
+        for state, screens in (("recording", sizes), ("recording, download", sizes[:2])):
             moved = _icon(style, state, shape=shape, progress=None)
             anim = moved.anim
             anim.low = anim.mid = anim.high = anim.volume = anim.peak = 1.0
@@ -227,16 +239,15 @@ def nothing_is_cut_off_at_the_edge() -> None:
                 for step in range(6):
                     anim.t = 4.4 + step * 0.23  # the lines around the tile on their way out
                     anim.spin = 4.0 + step * 0.35
-                    data, edge = _picture(moved, ratio)
-                    alpha = data[3::4]
-                    border = (alpha[:edge] + alpha[-edge:] + alpha[::edge]
-                              + alpha[edge - 1::edge])
-                    # 1 of 255 is rounding, not something that goes on outside.
-                    assert max(border) <= 1, (*told, step, max(border))
-                    assert max(alpha) > 250, (*told, "nothing is drawn")
+                    data = picture(moved, ratio, *told, step)
                 fresh = _icon(style, state, size, shape, progress=None)
                 fresh.anim = anim
                 assert _alike(data, _picture(fresh, ratio)[0]), (*told, "a layer is stale")
+        for state in ("download", "recording, download"):
+            _bring(moved, state, 1.0)
+            for size, ratio in sizes:
+                moved.setFixedSize(*icon_box(shape, size))
+                picture(moved, ratio, kind, state, size, ratio)
 
 
 def standard_microphone_is_symmetrical() -> None:
@@ -271,22 +282,25 @@ def fade_applies_to_the_finished_picture() -> None:
 
 
 def _boxes(widget, wide: int) -> dict[str, tuple[int, int, int, int]]:
-    """Where the number of a download stands and where all the words do: left,
-    right, top and bottom in a picture that is `wide` pixels wide."""
+    """Where the number of a download stands, where all the words do, and where
+    those of the icon at rest do: left, right, top and bottom in a picture that
+    is `wide` pixels wide."""
     if widget.icon_shape == "round":
         middle = tuple(round(wide * share) for share in (0.2, 0.8, 0.32, 0.68))
-        return {"number": middle, "words": middle}
+        return {"number": middle, "words": middle, "hint": middle}
     places = widget._look.places
     left, right, middle = places.words
     if widget.icon_shape == "line":
         number = places.number, places.number + 28, middle - 8, middle + 8
-        words = left, right, middle - 8, middle + 8
+        words = hint = left, right, middle - 8, middle + 8
     else:
         number = left, left + 40, places.load - 18, places.load
         words = left, right, middle - 18, middle + 18
+        # Not the microphone beside them: its grille is no writing.
+        hint = places.mic[0] + 20, right, places.rest - 18, places.rest + 18
     return {
         name: tuple(round(units * wide / 192) for units in box)
-        for name, box in (("number", number), ("words", words))
+        for name, box in (("number", number), ("words", words), ("hint", hint))
     }
 
 
@@ -374,7 +388,8 @@ def number_and_words_can_be_read() -> None:
         widget.set_live_text("Please check the offer by Friday and let me know so we can plan")
         for step in range(5):
             _run(widget, 5, 0.9)
-            contrast = _contrast(widget, "words", 1 if state == "idle" else 6)
+            contrast = (_contrast(widget, "hint") if state == "idle"
+                        else _contrast(widget, "words", 6))
             assert contrast >= 4.5, (style, shape, state, step, round(contrast, 2))
 
 
