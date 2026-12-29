@@ -17470,16 +17470,16 @@ def _voice_mic_widget():
     widget.set_processing(False)
     for fraction in (0.0, 0.07, 0.42, 1.0, None):
         widget.set_progress(fraction)
-        assert widget._progress_active is True
+        assert widget.anim.progress_active is True
         widget._on_tick()
         assert not widget.grab().isNull()
     # Out-of-range input is clamped, never drawn as "-40%" or "250%".
     widget.set_progress(-2.0)
-    assert widget._progress == 0.0
+    assert widget.anim.progress == 0.0
     widget.set_progress(9.0)
-    assert widget._progress == 1.0
+    assert widget.anim.progress == 1.0
     widget.set_progress(None, active=False)
-    assert widget._progress_active is False
+    assert widget.anim.progress_active is False
     widget._on_tick()
     assert not widget.grab().isNull()
     widget.deleteLater()
@@ -17843,12 +17843,12 @@ def _overlay_position_is_anchored_to_its_monitor():
                 # (#110). Reporting the end puts the state wording back.
                 overlay.set_state("processing")
                 overlay.set_progress(0.35, "Downloading small 35%")
-                assert overlay.win.mic._progress_active is True
+                assert overlay.win.mic.anim.progress_active is True
                 assert "35%" in overlay.win.toolTip()
                 overlay.set_state("processing")
                 assert "35%" in overlay.win.toolTip()
                 overlay.set_progress(None, None)
-                assert overlay.win.mic._progress_active is False
+                assert overlay.win.mic.anim.progress_active is False
                 assert "Transcribing" in overlay.win.toolTip()
                 overlay.set_state("idle")
                 assert "35%" not in overlay.win.toolTip()
