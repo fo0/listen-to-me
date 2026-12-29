@@ -74,6 +74,8 @@ from .autoconfig_text import (
     unavailable_text,
 )
 from . import cloud_providers, grouped_combo
+from .cancel_key import mute_keybind_problem
+from .cancel_key_row import CancelKeyRow
 from .choices import (
     AUTOCONFIG_FOCUSES,
     AUTOCONFIG_TARGETS,
@@ -1537,18 +1539,11 @@ class SettingsWindow(QDialog):
         (self.rb_hold if self.cfg["hotkey_mode"] == "hold" else self.rb_toggle).setChecked(True)
         mv.addWidget(self.rb_toggle)
         mv.addWidget(self.rb_hold)
-        mv.addSpacing(8)  # how a take ends above, how it is discarded below
-        self.chk_esc_cancels = self._checkbox(
-            "Esc cancels the recording",
-            self.cfg["esc_cancels"],
-            "While you dictate, Esc discards the recording and nothing is inserted — like "
-            "“Cancel recording” in the tray menu, from any application. The application in "
-            "front gets the key as well, so it may close a dialog there. Esc in a window or "
-            "menu of this app, or together with Ctrl, Alt, Shift or Win, does not cancel, and "
-            "a system audio recording is never cancelled this way.",
-        )
-        mv.addWidget(self.chk_esc_cancels)
         form.addRow("Hotkey mode:", modes)
+        self.cancel_row = CancelKeyRow(self.cfg["cancel_hotkey"], self._capture_hotkey)
+        self.cancel_row.add_to_form(form)
+        self.cancel_row.watch("microphone", self.hotkey_edit)
+        self.cancel_hotkey_edit = self.cancel_row.edit
 
         insert = QWidget()
         iv = QVBoxLayout(insert)
@@ -2634,6 +2629,7 @@ class SettingsWindow(QDialog):
         # Also on the microphone field: the clash is a property of the pair, so
         # editing either side can clear or cause it.
         self.hotkey_edit.textChanged.connect(self._refresh_system_hotkey_error)
+        self.cancel_row.watch("system audio", self.sys_hotkey_edit)
         self._refresh_system_hotkey_error()
 
         sys_modes = QWidget()
@@ -4300,7 +4296,9 @@ class SettingsWindow(QDialog):
         asks; each path clears its flag before it registers them again."""
         return self._hotkey_paused or self._capturing or self._hotkey_test is not None
 
-    def _capture_hotkey(self) -> str | None:
+    def _capture_hotkey(
+        self, dialog: type[HotkeyCaptureDialog] = HotkeyCaptureDialog
+    ) -> str | None:
         """Open the key picker with the live global hotkeys paused, otherwise
         pressing keys to pick a combo would trigger a real recording behind the
         dialog. Nothing is applied until Save, so the old hotkey is restored."""
@@ -4320,7 +4318,7 @@ class SettingsWindow(QDialog):
         # live listener mid-capture — the finally below restores it instead.
         self._capturing = True
         try:
-            return HotkeyCaptureDialog.ask(self)
+            return dialog.ask(self)
         finally:
             self._capturing = False
             if not self._hotkey_paused:
@@ -6040,8 +6038,9 @@ class SettingsWindow(QDialog):
         self._stop_playback()  # a recording played from the History page
         # Remembered on the App for the next open (see __init__). Not written
         # to config.json: desktop coordinates do not survive a reboot that
-        # brings a second monitor up late (MEMORY.md, the floating icon), and
-        # the app runs all day, so the session is where re-opening happens.
+        # brings a second monitor up late (the floating icon, see
+        # agent_docs/memory_archive/2026-12.md), and the app runs all day, so
+        # the session is where re-opening happens.
         try:
             self.app.settings_geometry = self.saveGeometry()
         except Exception:
@@ -8749,7 +8748,7 @@ class SettingsWindow(QDialog):
         return {
             "hotkey": self.hotkey_edit.combo().strip(),
             "hotkey_mode": "hold" if self.rb_hold.isChecked() else "toggle",
-            "esc_cancels": self.chk_esc_cancels.isChecked(),
+            "cancel_hotkey": self.cancel_hotkey_edit.combo().strip(),
             "language": self._selected_language(),
             "model": self._selected_model(),
             "model_dir": self._model_folder(),
@@ -8928,6 +8927,17 @@ class SettingsWindow(QDialog):
             self.sys_hotkey_edit.setFocus()
             return False
 
+        reason = self.cancel_row.problem()
+        if reason:
+            self._show_page("General")
+            QMessageBox.critical(
+                self,
+                APP_NAME,
+                f"Invalid cancel hotkey: {self.cancel_hotkey_edit.text().strip()}\n\n{reason}",
+            )
+            self.cancel_hotkey_edit.setFocus()
+            return False
+
         # An enabled assistant profile with no usable endpoint is the one
         # setting that cannot report itself: it runs after a recording, on a
         # worker thread, and the user meets the problem as a raw requests error
@@ -9038,6 +9048,18 @@ class SettingsWindow(QDialog):
                     f"“{target['name']}” uses the same keybind as the {source_name} "
                     f"hotkey ({readable_keys(combo)}).\n\nGive the app a different combination — "
                     "otherwise muting it would also start/stop your recording.",
+                )
+                row.hotkey_edit.setFocus()
+                return False
+            clash = mute_keybind_problem(values["cancel_hotkey"], target["hotkey"], target["mode"])
+            if clash:
+                self._go_to_setting("Integrations", row.hotkey_edit)
+                QMessageBox.critical(
+                    self,
+                    APP_NAME,
+                    f"The keybind of “{target['name']}” ({readable_keys(target['hotkey'])}) "
+                    f"{clash}\n\nGive the app a different combination, or change the cancel "
+                    "hotkey on the General page.",
                 )
                 row.hotkey_edit.setFocus()
                 return False

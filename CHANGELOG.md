@@ -37,12 +37,13 @@ changes at a glance.
 - **Choose when the stop sound plays.** Settings → General → **Stop sound**
   plays it **When the recording stops** (the default) or **When the text is
   ready**. Saved as `beep_stop_at`. (#558)
-- **Esc cancels a dictation.** Settings → General → **Esc cancels the
-  recording** (off by default) discards the running microphone recording from
-  any app, like "Cancel recording" in the tray menu. The app in front gets the
-  key as well; Esc with a modifier or in a window or menu of this app does not
-  cancel, and a system audio recording is never cancelled this way. Saved as
-  `esc_cancels`.
+- **A key of your choice cancels a dictation.** Settings → General → **Cancel
+  hotkey** (empty = off) discards the running microphone recording from any app,
+  like "Cancel recording" in the tray menu: `Esc`, `F8` or a combination, typed
+  or picked with **Change…**. The app in front gets the key as well; `Esc` in a
+  window or menu of this app does not cancel, and a system audio recording is
+  never cancelled this way. Whoever had **Esc cancels the recording** switched on
+  keeps `Esc`. Saved as `cancel_hotkey`, which replaces `esc_cancels`. (#571)
 - **Transcribe an audio or video file.** Settings → History → **Transcribe a
   file…** turns a voice memo, a recorded call or a video of up to an hour into
   a transcript in the history, on this computer and with the engine in use.

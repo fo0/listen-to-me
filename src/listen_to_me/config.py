@@ -86,10 +86,11 @@ DEFAULTS: dict = {
     # key went down meanwhile (hotkeys.Hotkeys._tap_release).
     # "hold": true push-to-talk — record only while the keys are held down.
     "hotkey_mode": "toggle",
-    # Esc discards the running microphone take, like "Cancel recording" in the
-    # tray menu (esc_cancel.EscCancel). Never a system-audio one: a meeting is
-    # recorded while the user works in other windows, where Esc has its uses.
-    "esc_cancels": False,
+    # The key that discards the running microphone take, like "Cancel recording"
+    # in the tray menu, in the same format, e.g. "<esc>" (cancel_key.CancelKey).
+    # Empty = off. Never a system-audio take: a meeting is recorded while the
+    # user works in other windows, where the key has its uses.
+    "cancel_hotkey": "",
     # Whisper language code ("auto" = detect automatically).
     "language": "auto",
     # Whisper model: preset name (tiny/base/small/…) or any CTranslate2
@@ -981,6 +982,9 @@ class Config:
                 # does), which json refuses — an intact file, not a corrupt one.
                 with open(self.path, encoding="utf-8-sig") as fh:
                     stored = json.load(fh)
+                from .cancel_key import migrate
+
+                migrate(stored)
                 self.data = _merge(copy.deepcopy(DEFAULTS), stored)
                 self.data["model_dir"] = _stored_model_dir(self.data["model_dir"])
             else:

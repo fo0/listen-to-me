@@ -19,6 +19,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
+from .selftest_cancel_key_row import cancel_key_row
 from .selftest_cloud import LIGHT_CHECKS as _CLOUD_CHECKS
 from .selftest_cloud import pick_backend as _pick_backend
 from .selftest_cloud_fallback import LIGHT_CHECKS as _CLOUD_FALLBACK_CHECKS
@@ -572,6 +573,8 @@ def _unreadable_config_deletes_and_unregisters_nothing():
         try:
             app = start()
             assert app.cfg.load_failed is True
+            # The one real App here: who tells the cancel key about the hold hotkey.
+            assert app.cancel_key._hotkey_held == app.hotkeys.held
 
             def untouched(entries, when):
                 settle()
@@ -30437,40 +30440,79 @@ def _home_fits_its_transcripts():
             _delete_now(app, window)
 
 
-def _esc_cancels_a_dictation():
-    """Settings → General → "Esc cancels the recording": a listener of its own
-    while a microphone take runs and at no other time. An Esc with a modifier
-    is another program's shortcut, except for the modifiers a hold hotkey or a
-    push-to-mute keybind keeps down for the whole take, and one in a menu or a
-    window of the app closes that."""
+def _a_key_cancels_a_dictation():
+    """Settings → General → "Cancel hotkey": a listener of its own while a
+    microphone take runs and at no other time. It wants exactly the modifiers of
+    the combination, counting those a hold hotkey or a push-to-mute keybind keeps
+    down for the whole take, and never takes one it did not see for granted. An
+    Esc in a menu or a window of the app closes that. Which keys can be the one
+    is checked in one place, for a config edited by hand as well."""
+    import json
     import queue
     import types
 
     from listen_to_me import app as app_module
+    from listen_to_me import cancel_key
     from listen_to_me.app import SOURCE_MIC, SOURCE_SYSTEM, App
-    from listen_to_me.config import DEFAULTS
-    from listen_to_me.esc_cancel import EscCancel
-    from listen_to_me.settings_ui import SettingsWindow
+    from listen_to_me.cancel_key import CancelKey, mute_keybind_problem, problem
+    from listen_to_me.config import DEFAULTS, Config
 
-    assert DEFAULTS["esc_cancels"] is False, "a key that discards a take is opted into"
+    assert DEFAULTS["cancel_hotkey"] == "", "a key that discards a take is opted into"
+    assert "esc_cancels" not in DEFAULTS
+
+    # The check box it replaces: whoever had it on keeps Esc, unless a key was
+    # stored since, and the next save drops the old value.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "config.json"
+        for stored, key in (
+            ({"esc_cancels": True}, "<esc>"),
+            ({"esc_cancels": 1}, "<esc>"),
+            ({"esc_cancels": False}, ""),
+            ({}, ""),
+            ({"esc_cancels": True, "cancel_hotkey": "<f8>"}, "<f8>"),
+            ({"esc_cancels": True, "cancel_hotkey": ""}, ""),
+        ):
+            path.write_text(json.dumps(stored), encoding="utf-8")
+            cfg = Config(path=path)
+            assert (cfg["cancel_hotkey"], cfg.load_failed) == (key, False), (stored, cfg.data)
+            assert cfg.save()
+            written = json.loads(path.read_text(encoding="utf-8"))
+            assert written["cancel_hotkey"] == key and "esc_cancels" not in written, stored
+
+    def nothing(*_args, **_kwargs):
+        pass
 
     class _App:
         _handle, _owns_take = App._handle, App._owns_take
+        _set_state, _poll, _register_hotkey = App._set_state, App._poll, App._register_hotkey
+        _clear_progress = _check_length_warning = _check_silent_microphone = nothing
+        _check_silence_auto_stop = _tick_recording_clock = nothing
 
-        def __init__(self, on=True, mode="toggle", hotkey="<ctrl>+<alt>+<space>"):
-            self.cfg = {"esc_cancels": on, "hotkey": hotkey, "hotkey_mode": mode}
+        def __init__(self, key="<esc>", mode="toggle", hotkey="<ctrl>+<alt>+<space>", system=""):
+            send.started.clear()  # one app at a time
+            self.cfg = {
+                "cancel_hotkey": key, "hotkey": hotkey, "hotkey_mode": mode,
+                "system_audio": {"hotkey": system},
+            }
             self.state, self._source, self._recording_id = "idle", SOURCE_MIC, 7
             self.hotkey_paused, self.own_ui, self.app_keys = False, False, set()
-            self.events, self.cancelled = queue.Queue(), 0
-            self.esc_cancel = EscCancel(
-                lambda take: self.events.put(("escape", take)),
+            self.hotkey_down, self._settings_window = mode == "hold", None
+            self.events, self.cancelled, self.messages = queue.Queue(), 0, []
+            self.hotkeys, self.overlay = _StubHotkeys(), None
+            self.tray = types.SimpleNamespace(set_state=nothing)
+            self.integrations = types.SimpleNamespace(
+                on_recording_start=nothing, on_recording_stop=nothing
+            )
+            self.cancel_key = CancelKey(
+                lambda take: self.events.put(("cancel_key", take)),
                 lambda keys: keys <= self.app_keys,
+                lambda: self.hotkey_down,
                 lambda: self.own_ui,
             )
 
         def go(self, state, source=SOURCE_MIC):
-            self.state, self._source = state, source
-            app_module._sync_esc_cancel(self, state)
+            self._source = source
+            self._set_state(state)
 
         def _cancel_recording(self):
             self.cancelled += 1
@@ -30481,20 +30523,31 @@ def _esc_cancels_a_dictation():
                 self._handle(*self.events.get())
             return self.cancelled
 
+        def notify(self, message, force=False):
+            assert force
+            self.messages.append(message)
+
+    def recording(*args, **setup):
+        app = _App(*args, **setup)
+        app.go("recording")
+        return app
+
     with _fake_pynput() as send:
-        from pynput.keyboard import Key
+        from pynput.keyboard import Key, KeyCode
 
         app = _App()
         send("+esc", "-esc")
+        assert app_module._guarded_hotkeys(app) == ("<ctrl>+<alt>+<space>", "", "", "")
         app.go("recording")
         assert len(send.started) == 1
+        assert app_module._guarded_hotkeys(app)[3] == "<esc>", "own controls act on the key"
         send("+esc", "+esc", "-esc")  # a held key repeats
         assert app.drain() == 1 and not send.started, "the listener outlived the take"
+        assert app_module._guarded_hotkeys(app)[3] == "", "guarded with nothing to cancel"
 
-        for setup in ({"on": False}, {"hotkey": "<ctrl>+<esc>"}):
-            app = _App(**setup)
-            app.go("recording")
-            assert not send.started, setup
+        for setup in ({"key": ""}, {"hotkey": "<ctrl>+<esc>"}, {"system": "<shift>+<esc>"}):
+            app = recording(**setup)
+            assert not send.started and not app.cancel_key.combo, setup
         app = _App()
         app.go("recording", SOURCE_SYSTEM)
         assert not send.started, "Esc in another window would discard a meeting"
@@ -30502,46 +30555,186 @@ def _esc_cancels_a_dictation():
         app.go("recording")
         assert not send.started, "another app wants the keyboard"
 
-        app = _App()
-        app.go("recording")
+        app = recording()
         send("+ctrl_l", "+shift", "+esc", "-esc", "-shift", "-ctrl_l")
         assert app.drain() == 0, "Ctrl+Shift+Esc opens the Task Manager"
         app.app_keys = {Key.ctrl}
         send("+ctrl_l", "+esc", "-esc")
         assert app.drain() == 1, "a push-to-mute keybind is held for the whole take"
 
-        app = _App(mode="hold")
-        app.go("recording")
+        app = recording(mode="hold")
         send("+ctrl_l", "+alt_l", "+space", "+shift", "+esc", "-esc")
         assert app.drain() == 0
         send("-shift", "+esc", "-esc")
         assert app.drain() == 1, "the hold hotkey is down as long as the take runs"
+        # A take started from the tray: these are other programs' shortcuts.
+        for key, *modifiers in (("esc", "ctrl_l"), ("esc", "alt_l"), ("f8", "ctrl_l")):
+            app = recording(f"<{key}>", mode="hold")
+            app.hotkey_down = False
+            send(*(f"+{name}" for name in (*modifiers, key)))
+            assert app.drain() == 0, (key, modifiers)
+            app.hotkey_down = True
+            send(f"-{key}", f"+{key}")
+            assert app.drain() == 1, (key, modifiers)
+
+        # Another key, alone and with modifiers: exactly those.
+        app = recording("<f8>")
+        send("+f9", "-f9", "+c", "-c", "+esc", "-esc", "+shift", "+f8", "-f8", "-shift")
+        assert app.drain() == 0
+        send("+f8", "-f8")
+        assert app.drain() == 1
+        chord, c = "<ctrl>+<alt>+c", ("+c", "-c")
+        app = recording(chord)
+        send(*c, "+ctrl_l", *c, "+alt_l", "+shift", *c, "-shift", "-ctrl_l", *c, "-alt_l", *c)
+        assert app.drain() == 0
+        send("+alt_r", "+ctrl_r", "+c")
+        assert app.drain() == 1
+
+        # A hold hotkey went down before the listener started. Not when the take
+        # was started from the tray: nothing is held then.
+        app = recording(chord, mode="hold")
+        app.hotkey_down = False
+        send(*c)
+        assert app.drain() == 0, "a typed c discarded a take started from the tray"
+        app.hotkey_down = True
+        send(*c)
+        assert app.drain() == 1
+
+        # Ctrl+Alt still held from the press that started a toggle take: only
+        # where Windows says so. And one whose release got lost (lock screen) is
+        # not held for ever.
+        real = cancel_key.held_keys, cancel_key._RECHECK_AFTER_S
+        polled = set()
+        cancel_key.held_keys, cancel_key._RECHECK_AFTER_S = lambda vks: vks & polled, 0.0
+        try:
+            app = recording(chord)
+            send(*c)
+            polled |= {Key.ctrl_l.value.vk}
+            send(*c)
+            assert app.drain() == 0, "Alt is up"
+            polled |= {Key.alt_r.value.vk}
+            send(*c)
+            assert app.drain() == 1
+            app = recording(chord)
+            send("+ctrl_l", "+alt_l")
+            polled.clear()
+            send(*c)
+            assert app.drain() == 0, "a typed c discarded the take after the lock screen"
+        finally:
+            cancel_key.held_keys, cancel_key._RECHECK_AFTER_S = real
+
+        # The mute keybind the app sends as the take starts shares the key.
+        app = recording("<f8>")
+        app.app_keys = {Key.shift, KeyCode.from_vk(Key.f8.value.vk)}
+        send("+shift", "+f8", "-f8", "-shift")
+        assert app.drain() == 0, "muting another app discarded the dictation"
+        app.app_keys = set()
+        send("!+f8", "!-f8")
+        assert app.drain() == 1, "a remapped key arrives as a synthesized one"
+
+        # On X11 an Alt pressed under Shift is another symbol.
+        app, real_sys = _App("<alt>+<shift>+<f8>"), cancel_key.sys
+        for platform, cancelled in (("win32", 0), ("linux", 1)):
+            cancel_key.sys = types.SimpleNamespace(platform=platform)
+            try:
+                app.go("recording")
+            finally:
+                cancel_key.sys = real_sys
+            send("+shift")
+            send.started[-1].deliver("+", KeyCode(vk=0xFFE7), False)
+            send("+f8", "-f8")
+            assert app.drain() == cancelled, platform
 
         app = _App()
-        app.go("recording")
         app.own_ui = True
-        app.esc_cancel.tick()
+        app.go("recording")
+        send("+esc", "-esc")
+        assert app.drain() == 0, "a window open since before the take was not seen"
+        app.own_ui = False
+        app._poll()
+        app.own_ui = True
+        app._poll()
         send("+esc", "-esc")
         app.own_ui = False  # the menu it closed is gone when the event is read
         assert app.drain() == 0, "closing a menu discarded the dictation"
-        app.esc_cancel.tick()
+        app._poll()
         send("+esc", "-esc")
+        assert not app.events.empty(), "Esc stays dead once the window is closed"
         app._recording_id += 1  # ended and started again before the event is read
         assert app.drain() == 0, "an old Esc cancelled the next take"
         app._recording_id -= 1
         send("+esc", "-esc")
-        app.cfg["esc_cancels"] = False
+        app.cfg["cancel_hotkey"] = ""
         assert app.drain() == 0, "switched off during the take"
-        app.hotkeys = types.SimpleNamespace(stop=lambda: None)
         app_module._stop_hotkeys(app)
         assert not send.started, "quitting left the listener running"
 
-    _ensure_qapp()
-    with tempfile.TemporaryDirectory() as tmp:
-        window = SettingsWindow(_StubApp(Path(tmp)))
-        assert not window.chk_esc_cancels.isChecked()
-        window.chk_esc_cancels.setChecked(True)
-        assert window._collect()["esc_cancels"] is True
+        # Saved in the settings while the take runs: the new key counts at once.
+        with tempfile.TemporaryDirectory() as tmp:
+            stub, app = _StubApp(Path(tmp)), _App()
+            app.cfg, app.history = stub.cfg, stub.history
+            app.engine_fallback = types.SimpleNamespace(sync=nothing)
+            app.failed_takes = types.SimpleNamespace(
+                set_retention_days=nothing, purge_expired=nothing
+            )
+            app._sync_autostart = nothing
+            app.cfg["cancel_hotkey"] = "<esc>"
+            app.go("recording")
+            app.cfg["cancel_hotkey"] = "<f8>"
+            App.apply_settings(app)
+            send("+esc", "-esc")
+            assert app.drain() == 0, "the former key still cancels"
+            send("+f8", "-f8")
+            assert app.drain() == 1, "the new key waits for the next take"
+
+        # No other key closes a window of the app, so it works there as well.
+        for key, press in (("<f8>", ("+f8",)), ("<ctrl>+<esc>", ("+ctrl_l", "+esc"))):
+            app = _App(key)
+            app.own_ui = True
+            app.go("recording")
+            send(*press)
+            assert app.drain() == 1, key
+            app.go("recording")
+            app._poll()
+            send(*press)
+            assert app.drain() == 2, key
+
+        # Which keys can be the one.
+        both = {"microphone": "<ctrl>+<alt>+<space>", "system audio": "<shift>+<f9>"}
+        for combo, reason in (
+            ("", ""), ("  ", ""), ("<esc>", ""), ("<f8>", ""), ("<ctrl>+<alt>+c", ""),
+            ("<shift>+<esc>", ""), ("<shift>+<f8>", ""), ("<ctrl>+<shift>+c", ""),
+            ("<nokey>", "not a valid"), ("<ctrl>+", "not a valid"),
+            ("<ctrl>+<alt>", "exactly one key"), ("<ctrl>+c+m", "exactly one key"),
+            ("c", "“C” would"), ("<space>", "“Space” would"),
+            ("<shift>+c", "“Shift + C” would"), ("<shift>+<space>", "“Shift + Space” would"),
+            ("<alt_gr>+c", "AltGr types"), ("<alt_gr>+<f8>", "AltGr types"),
+            ("<ctrl>+<space>", "part of the microphone hotkey"),
+            ("<f9>", "part of the system audio hotkey"),
+        ):
+            said = problem(combo, both)
+            assert reason in said and bool(said) == bool(reason), (combo, said)
+            assert "<" not in said or combo in ("<nokey>", "<ctrl>+"), said
+        for cancel, keybind, mode, reason in (
+            ("", "<f8>", "hold", ""),
+            ("<f8>", "<f8>", "toggle", "is the cancel hotkey"),
+            ("<alt>+<ctrl>+m", "<ctrl_l>+<alt>+m", "toggle", "is the cancel hotkey"),
+            ("<f8>", "<shift>+<f8>", "hold", "stays pressed"),
+            ("<f8>", "<shift>+<f8>", "toggle", ""),
+            ("<ctrl>+<alt>+c", "<ctrl>+<alt>+m", "hold", ""),
+        ):
+            said = mute_keybind_problem(cancel, keybind, mode)
+            assert reason in said and bool(said) == bool(reason), (cancel, keybind, mode, said)
+
+        # A stored key that cannot work is reported, once per combination.
+        app, told = _App("<ctrl>+<space>"), []
+        for key in ("<ctrl>+<space>", "<ctrl>+<space>", "<f8>", "", "<ctrl>+<space>", "c", "c"):
+            app.cfg["cancel_hotkey"] = key
+            app.messages.clear()
+            with _quiet("cancel_key"):
+                app._register_hotkey()
+            told.append(len(app.messages))
+        assert told == [1, 0, 0, 0, 1, 1, 0], told
 
 
 def _a_file_is_transcribed_like_a_take():
@@ -31550,7 +31743,7 @@ def _tested_hotkey_operates_no_control():
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
         stub._settings_window = None
-        assert _guarded_hotkeys(stub) == ("<ctrl>+<alt>+<space>", "", "")
+        assert _guarded_hotkeys(stub) == ("<ctrl>+<alt>+<space>", "", "", "")
         window = stub._settings_window = settings_ui.SettingsWindow(stub)
         guard = HotkeyGuard(app, lambda: _guarded_hotkeys(stub))
         try:
@@ -33201,7 +33394,8 @@ _LIGHT_CHECKS = [
     ("injector clipboard policy", _injector_clipboard_policy),
     ("append space spaces consecutive takes", _append_space_spaces_consecutive_takes),
     ("drop final period reaches only the cursor", _drop_final_period_reaches_only_the_cursor),
-    ("Esc cancels a dictation", _esc_cancels_a_dictation),
+    ("a key cancels a dictation", _a_key_cancels_a_dictation),
+    ("settings pick the cancel hotkey", cancel_key_row),
     ("a file is transcribed like a take", _a_file_is_transcribed_like_a_take),
     ("history word becomes a replacement rule", _history_word_becomes_replacement_rule),
     ("clipboard copy is announced", _clipboard_copy_is_announced),
