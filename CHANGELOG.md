@@ -32,7 +32,9 @@ changes at a glance.
   lines show only the animation and the clock while you record, and the text
   appears in the bubble, beside the icon or at the mouse pointer. **Speed** sets
   how fast text runs through the icon, from 0.5× to 3×; the previews show it at
-  once. Saved as `overlay.icon_transcript` and `overlay.icon_text_speed`. (#581)
+  once. At 1× it runs much slower than before, and evenly: when you speak faster
+  than that, your newest words take the place of the old ones. Saved as
+  `overlay.icon_transcript` and `overlay.icon_text_speed`. (#581)
 - **Cloud engines (Beta).** Settings → Engine → **Backend** offers OpenAI, Google
   Gemini and LiteLLM beside the engines on this PC, each with your own API key.
   The model list hides what cannot transcribe, rates the rest with up to three

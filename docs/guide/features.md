@@ -456,8 +456,9 @@ shows:
 
 With **Icon text → Show the transcript** off, only the words you spoke leave the
 icon: they appear in the bubble, as with the round one. **Speed** is how fast text
-runs through the icon, from 0.5× to 3×. While you point at that row, the selected
-style shows what is set there.
+runs through the icon, from 0.5× to 3×; when you speak faster than that, your
+newest words take the place of the old ones. While you point at that row, the
+selected style shows what is set there.
 
 No bubble opens beside a wide icon that shows the transcript. With **Show the
 transcript at** set to **The mouse pointer** the bubble there stays as well.
