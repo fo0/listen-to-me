@@ -369,13 +369,13 @@ def card_never_breaks_a_line_anew() -> None:
     # comes in there: nothing flies from one line to the other.
     page = _flow(_said("card", "llll"))._page
     long = "l" * int(0.46 * page.room / (page.words[0].right / 4))
-    widget = _said("card", f"{long} or {long} a b")
-    widget.set_live_text(f"{long} {long} or {long} a b")
+    widget = _said("card", f"{long} then {long} a b")
+    widget.set_live_text(f"{long} {long} then {long} a b")
     for _ in _frames(widget, 1):
         flow = _flow(widget)
         rows = [flow._seen_at(word)[1] - word.line * flow._page.pitch for word in flow._page.words]
         assert max(rows) - min(rows) < 2, ("a word flies to the next line", _lines(widget), rows)
-    assert _lines(widget) == [[long, long], ["or", long, "a", "b"]], _lines(widget)
+    assert _lines(widget) == [[long, long], ["then", long, "a", "b"]], _lines(widget)
 
 
 def transcript_can_be_read_to_its_end() -> None:
