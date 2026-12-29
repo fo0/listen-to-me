@@ -34,6 +34,7 @@ def _bare(shape: str, size: int = 64):
 
     widget = _icon("standard", "idle", size, shape)
     widget._look = Bare(shape, widget.caption, widget.anim)
+    _picture(widget, 2.0)  # the words are laid out for the screen it was painted on
     return widget
 
 
@@ -515,20 +516,23 @@ def words_keep_their_place_on_another_screen() -> None:
             for now in (flow._page.grid.scale, ratio):
                 _picture(widget, now)
                 assert flow._page.grid.scale == now, "not laid out for the new screen"
-                starts = [line[0] for line in _lines(widget)]
+                lines = [(line[0], row - flow._top) for row, line in enumerate(_lines(widget))]
                 places.append([
-                    (*(way / now for way in flow._seen_at(word)), starts[word.line])
-                    for word in flow._page.words
+                    (*(way / now for way in flow._seen_at(word)), lines[word.line],
+                     flow._page.edge(word) / now) for word in flow._page.words
                 ])
             moving += widget._look.moving
             row = flow._page.pitch / ratio
-            for word, was, is_now in zip(flow._page.words, *places):
-                # Letters come in whole pixels, so a line may have to break earlier.
-                if not 0 <= was[0] <= 128 or was[2] != is_now[2]:
-                    continue
-                compared += 1
-                assert abs(was[0] - is_now[0]) < 4 and abs(was[1] - is_now[1]) < 0.2 * row, (
-                    shape, ratio, word.text, was, is_now)
+            # Letters come in whole pixels, so a line may have to break earlier …
+            seen = [(was, is_now) for was, is_now in zip(*places)
+                    if -13 <= was[0] <= 141 and was[2] == is_now[2]]
+            compared += len(seen)
+            # … and is longer or shorter by a bit, which the words in sight share.
+            longer = [is_now[3] - was[3] for was, is_now in seen] or [0]
+            most = max(longer) - min(longer) + 1
+            for was, is_now in seen:
+                assert abs(was[0] - is_now[0]) < most and abs(was[1] - is_now[1]) < 0.2 * row, (
+                    shape, ratio, most, was, is_now)
         assert moving > 1 and compared > 3, (shape, "nothing to compare", moving, compared)
         _wait(widget, 5)
         assert not widget._look.moving, (shape, "does not come to rest")

@@ -31,6 +31,8 @@ def tiles_fit_the_page() -> None:
 
         assert abs(shapes.height() - combo.height()) <= 1, (shapes.height(), combo.height())
         assert left(shapes) == left(combo), "not in line with the field below"
+        # Else Windows cuts it to the screen, and that of a release is a small one.
+        window.setMaximumSize(2000, 2000)
         for width in (window.minimumWidth(), 980, 1500):
             window.resize(width, window.minimumHeight())
             # A real window system answers later, and the rows move last.
