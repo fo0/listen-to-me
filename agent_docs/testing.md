@@ -40,6 +40,8 @@ Keep new pure logic Qt-free where practical — that is what makes it exercisabl
 
 A window a check leaves open is destroyed as soon as the check is over (`_delete_leftovers`): left alive, about twenty settings windows made the whole run take ten times as long, and one freed in the middle of a later `apply_theme()` crashed it. Within a check, `_delete_now` does the same for the widgets it is given.
 
+A check that asks what a screen reader hears keeps the values, never the `QAccessibleInterface` (`_voiced` in `selftest_icon_style_row.py`). Qt deletes the interface with its widget, and PySide takes a wrapper still held then for whatever comes to lie at that address: about one run in fifty failed in some event filter or crashed (#576).
+
 **The release build runs every check on a 1024×768 screen.** `desktop-release.yml` starts the packaged exe with `--selftest` on Windows, where a window with a frame gets at most about 1028×749 px and the settings window gives up part of its 720 px for the taskbar; the offscreen platform grants any size, so CI stays green while the release stops. A check that needs the default size sets `window._screen_clamped = True` before `show()`. One that needs more room hides what is in the way instead of asking for a taller window.
 
 ## Looking at the UI from a container

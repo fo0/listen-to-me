@@ -71,6 +71,18 @@ def _focus(tile, on: bool, reason: str = "Tab") -> None:
     QApplication.sendEvent(tile, QFocusEvent(kind, why))
 
 
+def _voiced(button) -> tuple:
+    """(role, name, description) as a screen reader gets them for `button`.
+
+    Plain values: the interface goes with its widget, and PySide takes a wrapper
+    still kept then for the next object at that address. An event filter got one
+    in place of an event or a widget now and then, and the run failed or crashed."""
+    from PySide6.QtGui import QAccessible
+
+    voice = QAccessible.queryAccessibleInterface(button)
+    return voice.role(), voice.text(QAccessible.Text.Name), voice.text(QAccessible.Text.Description)
+
+
 def style_is_chosen_by_tile() -> None:
     """Four radio buttons in the order of `ICON_STYLES`, one of them selected;
     the choice is an unsaved change until Apply writes it, and what the config
@@ -93,11 +105,9 @@ def style_is_chosen_by_tile() -> None:
             assert window._collect()["overlay"]["style"] == tile.value
             assert window._is_dirty() == (tile.value != "standard"), tile.text()
             assert window._unsaved_timer.isActive(), "the footer does not hear of the change"
-            voiced = QAccessible.queryAccessibleInterface(tile)
-            assert voiced.role() == QAccessible.Role.RadioButton, voiced.role()
-            assert voiced.text(QAccessible.Text.Name) == tile.text()
             tip = tile.toolTip()
-            assert tip and "\n" not in tip and voiced.text(QAccessible.Text.Description) == tip
+            assert tip and "\n" not in tip, tip
+            assert _voiced(tile) == (QAccessible.Role.RadioButton, tile.text(), tip), _voiced(tile)
         row.tiles[-1].click()  # the selected one stays selected
         assert row.value() == "fancy" and window._apply_values() and not window._is_dirty()
         stored = json.loads(stub.cfg.path.read_text(encoding="utf-8"))
@@ -129,11 +139,10 @@ def shape_is_chosen_by_button() -> None:
             assert window._is_dirty() == (button.value != "round"), button.text()
             assert {tile.icon.icon_shape for tile in styles.tiles} == {button.value}
             assert styles.value() == "classic", "the shape changed the style"
-            voiced = QAccessible.queryAccessibleInterface(button)
-            assert voiced.role() == QAccessible.Role.RadioButton, voiced.role()
-            assert voiced.text(QAccessible.Text.Name) == button.text()
-            tip = voiced.text(QAccessible.Text.Description)
-            assert window.chk_o_live.text() in tip == row.tiles[0].toolTip(), tip
+            tip = row.tiles[0].toolTip()
+            assert window.chk_o_live.text() in tip, tip
+            assert _voiced(button) == (QAccessible.Role.RadioButton, button.text(), tip), (
+                _voiced(button))
         row.tiles[2].click()
         assert window._apply_values() and not window._is_dirty()
         stored = json.loads(stub.cfg.path.read_text(encoding="utf-8"))
