@@ -35,6 +35,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Slot
 from PySide6.QtGui import QColor, QConicalGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
+from .icon_styles import DEFAULT_ICON_STYLE
 from .icons import COLORS
 
 _TICK_MS_RECORDING = 16  # ~60 fps while the ring follows the live levels
@@ -151,6 +152,7 @@ class VoiceMicWidget(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
+        self.icon_style = DEFAULT_ICON_STYLE
         self._t0 = time.perf_counter()
         self._recording = False
         self._processing = False
@@ -227,6 +229,12 @@ class VoiceMicWidget(QWidget):
         return QSize(160, 160)
 
     # ------------------------------------------------------------ public API
+
+    def set_icon_style(self, style: str) -> None:
+        """Draw the icon in `style`, a value of `icon_styles.ICON_STYLES`, from
+        the next frame on. The state, the levels and a running download stay."""
+        self.icon_style = style
+        self.update()
 
     def set_recording(self, active: bool) -> None:
         """True when recording starts, False to return to the idle shimmer.
