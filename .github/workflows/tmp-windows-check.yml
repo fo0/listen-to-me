@@ -19,18 +19,17 @@ concurrency:
 
 jobs:
   pictures:
-    name: ${{ matrix.what.parts }} ${{ matrix.what.style }} ${{ matrix.what.shape }} at ${{ matrix.what.scale }}
+    name: ${{ matrix.what.parts }} ${{ matrix.what.style }} ${{ matrix.what.shape }}, ${{ matrix.what.model }} ${{ matrix.what.threads }}
     runs-on: windows-latest
     timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
         what:
-          - { parts: film, style: fancy, shape: card, scale: "1.75" }
-          - { parts: film, style: standard, shape: card, scale: "1.75" }
-          - { parts: film, style: fancy, shape: card, scale: "1.5" }
-          - { parts: styles, style: fancy, shape: card, scale: "1.75" }
-          - { parts: styles, style: fancy, shape: card, scale: "1.5" }
+          - { parts: film, style: fancy, shape: card, scale: "1.75", model: base, threads: 3 }
+          - { parts: film, style: fancy, shape: card, scale: "1.75", model: base, threads: 4 }
+          - { parts: film, style: fancy, shape: card, scale: "1.75", model: tiny, threads: 2 }
+          - { parts: styles, style: fancy, shape: card, scale: "1.75", model: tiny, threads: 2 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +56,8 @@ jobs:
           STYLE: ${{ matrix.what.style }}
           SHAPE: ${{ matrix.what.shape }}
           SCALE: ${{ matrix.what.scale }}
+          MODEL: ${{ matrix.what.model }}
+          THREADS: ${{ matrix.what.threads }}
           PARTS: ${{ matrix.what.parts }}
         run: |
           python scripts/tmp_windows/set_screen.py 1920 1080 "$SCALE" || true
@@ -64,7 +65,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: tmp-pictures-${{ matrix.what.parts }}-${{ matrix.what.style }}-${{ matrix.what.scale }}
+          name: tmp-pictures-${{ matrix.what.parts }}-${{ matrix.what.style }}-${{ matrix.what.model }}-${{ matrix.what.threads }}
           path: out/
           if-no-files-found: ignore
           retention-days: 2

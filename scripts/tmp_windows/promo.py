@@ -26,13 +26,26 @@ HERE = Path(__file__).resolve()
 ROOT = HERE.parents[2]
 OUT = ROOT / "out"
 FPS = 20
-WIDE, HIGH, LEFT, TOP = 880, 396, 100, 40  # the scene on the screen
-EDITOR = (60, 32, 760, 216)
-STYLES_HIGH = 300
+WIDE, HIGH, LEFT, TOP = 720, 392, 100, 40  # the scene on the screen
+EDITOR = (40, 28, 640, 212)
+EDGE = 24  # what the background reaches beyond the scene
+
+
+def to_front(handle):
+    """Bring a window to the front on Windows, even from the background."""
+    u = ctypes.WinDLL("user32")
+    for _ in range(10):
+        u.keybd_event(0x87, 0, 0, 0)  # F24: whoever sent a key may bring a window to the front
+        u.keybd_event(0x87, 0, 2, 0)
+        u.SetForegroundWindow(ctypes.c_void_p(handle))
+        time.sleep(0.2)
+        if u.GetForegroundWindow() == handle:
+            return True
+    return False
 
 
 def back(x, y, w, h):
-    """The background. Soft lights on dark blue, laid out for the scene."""
+    """The background, over whatever else is open. Soft lights on dark blue."""
     import numpy as np
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QImage, QPixmap
@@ -41,9 +54,10 @@ def back(x, y, w, h):
     app = QApplication([])
     screen = app.primaryScreen()
     ratio = screen.devicePixelRatio()
-    wide, high = round(screen.geometry().width() * ratio), round(screen.geometry().height() * ratio)
-    u = (np.arange(wide)[None, :] - x) / w
-    v = (np.arange(high)[:, None] - y) / h
+    edge = round(EDGE * ratio)
+    wide, high = w + 2 * edge, h + 2 * edge
+    u = (np.arange(wide)[None, :] - edge) / w
+    v = (np.arange(high)[:, None] - edge) / h
     lean = np.clip(0.55 * u + 0.45 * v, 0, 1)[..., None]
     picture = (1 - lean) * np.array([19, 23, 54.0]) + lean * np.array([9, 11, 27.0])
     for cx, cy, reach, colour, strength in (
@@ -60,13 +74,13 @@ def back(x, y, w, h):
     picture = np.ascontiguousarray(picture)
     image = QImage(picture.data, wide, high, 3 * wide, QImage.Format.Format_RGB888).copy()
     image.setDevicePixelRatio(ratio)
-    label = QLabel(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
-                   | Qt.WindowType.WindowStaysOnBottomHint | Qt.WindowType.WindowDoesNotAcceptFocus)
-    label.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    label = QLabel(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
     label.setPixmap(QPixmap.fromImage(image))
-    label.setGeometry(screen.geometry())
+    label.setGeometry(round((x - edge) / ratio), round((y - edge) / ratio), round(wide / ratio), round(high / ratio))
     label.show()
-    print("BACK", wide, high, ratio, flush=True)
+    app.processEvents()
+    in_front = to_front(int(label.winId())) if WIN else True
+    print("BACK", wide, high, ratio, in_front, flush=True)
     app.exec()
 
 
@@ -129,7 +143,7 @@ CONFIG.parent.mkdir(parents=True)
 CONFIG.write_text(json.dumps({
     "start_in_tray": True, "beep": False, "auto_update": False, "update_check_on_start": False,
     "history_enabled": False, "recording_retention_days": 1, "notifications": False,
-    "model": os.environ.get("MODEL", "base"), "language": "en", "device": "cpu", "cpu_threads": 2,
+    "model": os.environ.get("MODEL", "base"), "language": "en", "device": "cpu", "cpu_threads": int(os.environ.get("THREADS", "2")),
     "append_space": False,
     "overlay": {"style": os.environ.get("STYLE", "fancy"), "shape": os.environ.get("SHAPE", "card"),
                 "size": "large", "live_preview": True, "show_preview": False},
@@ -155,7 +169,7 @@ def heard(path):
 _voice = heard(HERE.with_name("voice.ogg"))
 _calm = np.random.default_rng(1).normal(scale=0.0004, size=RATE * 60).astype("float32")
 SPEECH = _calm.copy()
-BEFORE = 0.45  # s until somebody begins to talk
+BEFORE = 0.0  # the silence ahead of the first word is in the recording
 SPEECH[int(BEFORE * RATE):][:len(_voice)] += 0.8 * _voice
 SPOKEN = BEFORE + len(_voice) / RATE
 
@@ -325,15 +339,7 @@ class Notepad:
         return said.value
 
     def front(self):
-        window = ctypes.c_void_p(self.window)
-        for _ in range(10):
-            u32.keybd_event(0x87, 0, 0, 0)  # F24: whoever sent a key may bring a window to the front
-            u32.keybd_event(0x87, 0, 2, 0)
-            u32.SetForegroundWindow(window)
-            time.sleep(0.2)
-            if u32.GetForegroundWindow() == self.window:
-                return True
-        return False
+        return to_front(self.window)
 
     def close(self):
         self.process.kill()
@@ -406,7 +412,7 @@ def film():
     EVENTS.append((time.time(), "key"))
     app.post("toggle", "mic")
     check("the take runs", wait(lambda: app.state == "recording"))
-    while recorder.seconds < SPOKEN + 0.35:
+    while recorder.seconds < SPOKEN + 0.6:
         time.sleep(0.02)
     EVENTS.append((time.time(), "key"))
     live = ui(lambda: mic.caption.live)
@@ -417,7 +423,7 @@ def film():
     recorded(camera)
     shot("after")
     text = editor.text()
-    check("the text is in the editor", "my words appear right where the cursor is" in text, repr(text))
+    check("the text is in the editor", "My words appear right where the cursor is." in text, repr(text))
     (OUT / "film" / "events.json").write_text(json.dumps(sorted(EVENTS)))
     print("   ", [(round(at - EVENTS[0][0], 2), name) for at, name in sorted(EVENTS)], flush=True)
     editor.close()
@@ -431,7 +437,7 @@ def styles():
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QGridLayout, QLabel, QWidget
 
-    from listen_to_me.icon_shapes import icon_box
+    from listen_to_me.icon_shapes import ICON_SHAPES, icon_box
     from listen_to_me.icon_style_preview import Shown, TakePreview
     from listen_to_me.icon_styles import ICON_STYLES
     from listen_to_me.voice_mic_widget import VoiceMicWidget
@@ -442,24 +448,28 @@ def styles():
     def build():
         w = QWidget(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
         w.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        w.setStyleSheet("QLabel { color: #eef1fb; font-size: 15px; font-weight: 600 }")
+        w.setStyleSheet("QLabel { color: #eef1fb; font-size: 15px; font-weight: 600 } QLabel#shape { color: #b9c0dc; font-weight: 400 }")
         grid = QGridLayout(w)
-        grid.setContentsMargins(22, 20, 22, 24)
-        grid.setHorizontalSpacing(22)
-        grid.setVerticalSpacing(14)
-        for c, (style, name) in enumerate(ICON_STYLES):
-            grid.addWidget(QLabel(name), 0, c, Qt.AlignmentFlag.AlignHCenter)
-            for r, shape in enumerate(("round", "line", "card")):
+        grid.setContentsMargins(36, 20, 36, 20)
+        grid.setHorizontalSpacing(34)
+        grid.setVerticalSpacing(10)
+        for c, (shape, name) in enumerate(ICON_SHAPES):
+            head = QLabel(name)
+            head.setObjectName("shape")
+            grid.addWidget(head, 0, c + 1, Qt.AlignmentFlag.AlignCenter)
+        for r, (style, name) in enumerate(ICON_STYLES):
+            grid.addWidget(QLabel(name), r + 1, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            for c, (shape, _) in enumerate(ICON_SHAPES):
                 icon = VoiceMicWidget(w)
                 icon.set_icon_style(style)
                 icon.set_icon_shape(shape)
                 icon.set_idle_words("Ctrl+Alt+Space")
                 icon.setFixedSize(*icon_box(shape, 64))
-                grid.addWidget(icon, r + 1, c, Qt.AlignmentFlag.AlignCenter)
+                grid.addWidget(icon, r + 1, c + 1, Qt.AlignmentFlag.AlignCenter)
                 player = TakePreview(w)
                 player.shown = lambda: Shown(live=True, transcript=True, seconds=6.0)
                 players.setdefault(shape, []).append((player, icon))
-        w.setGeometry(LEFT, TOP, WIDE, STYLES_HIGH)
+        w.setGeometry(LEFT, TOP, WIDE, HIGH)
         w.show()
         return w
 
@@ -467,7 +477,7 @@ def styles():
     KEPT.append((w, players))
     away()
     time.sleep(1.0)
-    camera = record(STYLES_HIGH, 27, "styles")
+    camera = record(HIGH, 27, "styles")
     time.sleep(0.5)
 
     def play(*shapes):
@@ -489,8 +499,7 @@ def run():
         ratio = ui(lambda: app.overlay.win.devicePixelRatioF())
         SCREEN = geometry.width() * ratio, geometry.height() * ratio
         check("the screen is scaled", ratio == SCALE, (ratio, SCREEN))
-        high = HIGH if "film" in PARTS else STYLES_HIGH
-        behind = start("back", px(LEFT), px(TOP), px(WIDE), px(high))
+        behind = start("back", px(LEFT), px(TOP), px(WIDE), px(HIGH))
         time.sleep(1.5)
         for part in (film, styles):
             if part.__name__ in PARTS:
