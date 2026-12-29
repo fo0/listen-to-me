@@ -20,7 +20,7 @@ LOAD = "load"  # something is downloaded
 TRANSCRIBING = "Transcribing…"  # the word of `tray.transcribing_label`
 _CLICK = "Click to record"
 _PAUSED = "Hotkey paused"
-_DOWNLOADING = "Downloading model"
+_DOWNLOADING = "Downloading"
 _NO_TIME = "0:00"  # until the first second of a take is over
 _STOPPED = "(live text stopped)"  # short enough to be read at rest
 
@@ -61,6 +61,7 @@ class Caption:
     def __init__(self) -> None:
         self.hotkey = ""  # as it is to be read, "" = none
         self.paused = False
+        self.loads = _DOWNLOADING  # what is downloaded, in two words
         self.live = ""  # what was understood so far
         self.stopped = False  # nothing more comes of it, though the take goes on
         self.clock: str | None = None  # how long the take or its transcription runs
@@ -71,6 +72,11 @@ class Caption:
         self.set_live("")
         self.clock = None
         self.drop_transcript()
+
+    def set_loading(self, label: str) -> None:
+        """`label` begins with what it is, "Downloading model large-v3": there is
+        no room for the name, and the tooltip has it."""
+        self.loads = " ".join(label.split()[:2]) or _DOWNLOADING
 
     def set_live(self, text: str, stopped: bool = False) -> None:
         self.live, self.stopped = _tail(_one_line(text)), stopped
@@ -93,7 +99,7 @@ class Caption:
         """The words for this moment on a card or on a line. None: there is
         nothing to be read, the voice and the clock take the room."""
         if anim.mode == PROGRESS:
-            return Words(LOAD, _DOWNLOADING, progress_label(anim.progress))
+            return Words(LOAD, self.loads, progress_label(anim.progress))
         if anim.mode == RECORDING:
             live = f"{self.live} {_STOPPED}".strip() if self.stopped else self.live
             return Words(LIVE, live) if live else None

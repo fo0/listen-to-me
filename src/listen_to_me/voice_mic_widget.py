@@ -137,7 +137,7 @@ class VoiceMicWidget(QWidget):
             self.drop_transcript()
         self.anim.processing = active
 
-    def set_progress(self, fraction: float | None, active: bool = True) -> None:
+    def set_progress(self, fraction: float | None, active: bool = True, label: str = "") -> None:
         """Show a running download on the icon (#110).
 
         `fraction` 0.0-1.0 draws how far it is and puts the percentage where
@@ -145,9 +145,12 @@ class VoiceMicWidget(QWidget):
         actually reads. `None` while `active` means the total size is unknown,
         which draws a rotating sweep and no number: a percentage nobody can
         compute must not be invented. `active=False` ends the display and the
-        icon goes back to its state animation.
+        icon goes back to its state animation. A wide icon says what it is, by
+        `label` (`App.progress`).
         """
         self.anim.set_progress(fraction, active)
+        if active:
+            self.caption.set_loading(label)
         self.update()
 
     @Slot(float, float, float)

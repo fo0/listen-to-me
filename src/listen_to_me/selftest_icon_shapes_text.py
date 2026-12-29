@@ -70,6 +70,29 @@ def texts_reach_the_icon_or_the_bubble() -> None:
             assert (bubble() is None) is (anchor == "icon"), (case, bubble())
 
 
+def icon_says_what_is_downloaded() -> None:
+    """What the app reports of a download arrives on the icon: how far it is and
+    whether it is a model or an update. The tooltip has the name and the sizes."""
+    from .app import App
+
+    with _overlay(shape="card") as (overlay, _stub, _saved):
+        overlay.set_visible(True)
+        mic, told = overlay.win.mic, []
+        app = types.SimpleNamespace(
+            overlay=overlay, state="idle", tray=types.SimpleNamespace(set_progress=told.append)
+        )
+        app._set_progress = types.MethodType(App._set_progress, app)
+        at_rest = mic.caption.wanted(mic.anim, True)
+        for name, what in (("model large-v3", "model"), ("update v2026.12.29.38", "update")):
+            App._handle(app, "progress", (f"Downloading {name}", 0.4, 2 * 2**20, 5 * 2**20))
+            words = mic.caption.wanted(mic.anim, True)
+            assert (words.title, words.text) == ("40%", f"Downloading {what}"), words
+            said, tip = f"Downloading {name} 40% (2.0 MB / 5.0 MB)", overlay.win.toolTip()
+            assert told[-1] == said and tip.startswith(f"{said}\n"), (tip, told)
+        App._handle(app, "progress", None)
+        assert mic.caption.wanted(mic.anim, True) == at_rest, "the download is over"
+
+
 def transcript_stays_on_the_icon_for_its_time() -> None:
     """A hand-edited number of seconds counts for the icon as for the bubble. No
     repair of the window cuts it short. It ends early where the next one is made,
@@ -175,6 +198,7 @@ def icon_at_rest_names_the_saved_hotkey() -> None:
 
 LIGHT_CHECKS = [
     ("texts reach the icon or the bubble", texts_reach_the_icon_or_the_bubble),
+    ("icon says what is downloaded", icon_says_what_is_downloaded),
     ("transcript stays on the icon for its time", transcript_stays_on_the_icon_for_its_time),
     ("bubble goes when the icon becomes a bar", bubble_goes_when_the_icon_becomes_a_bar),
     ("icon at rest names the saved hotkey", icon_at_rest_names_the_saved_hotkey),

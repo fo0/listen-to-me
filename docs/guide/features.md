@@ -181,14 +181,16 @@ Everything Listen To Me does, in detail. The short version is in the
   including the copy a Settings test loaded; the next recording loads it back
   automatically, normally from the local cache — it downloads again only if the
   cache was deleted or the model folder changed. While something is
-  downloading — the Whisper model on first use, or an app update — the icon shows **how far it is, with
-  the percentage in the middle**, so a multi-minute first download is
-  visible at a glance instead of behind a notification that has long since
-  disappeared. When the total size cannot be determined it shows a rotating
-  sweep instead of a made-up number. A recording that runs meanwhile can still be
-  seen: the icon moves with your voice, and in every style but Standard it
-  is red around the number. The tray tooltip carries the same line,
-  for when the floating icon is switched off — and with the transcript anchored
+  downloading — the Whisper model on first use, or an app update — the icon
+  shows **how far it is, as a percentage** — in the middle of the round icon, on
+  the wide shapes beside "Downloading model" or "Downloading update" — so a
+  multi-minute first download is visible at a glance instead of behind a
+  notification that has long since disappeared. When the total size cannot be
+  determined it shows a rotating sweep instead of a made-up number. A recording
+  that runs meanwhile can still be seen: the icon moves with your voice, and in
+  every style but the round Standard it is red around the number. The tray
+  tooltip says it too, with the name and the size, for when the floating icon is
+  switched off — and with the transcript anchored
   to the mouse pointer the previews keep working with the icon off as well, so
   switching it off costs you neither the download progress nor the text.
 - **System tray app** — runs quietly in the background; icon shows
@@ -436,13 +438,13 @@ the round icon, in every style. A wide icon is three times as wide as the round
 one of the same size, never more, and grows from its place towards the middle of
 the screen. It shows:
 
-| State               | What you see                                                                                                                                                  |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Idle                | The microphone and your hotkey, or that it is paused                                                                                                          |
-| Recording           | Your voice and the clock; with **Live transcript preview while recording** on, the newest words as soon as some are understood                                |
-| Transcribing        | The words so far, or "Transcribing…"                                                                                                                          |
-| After the recording | The finished text for the display time, if **Show the transcribed text after each recording** is on. A long one runs through; of a very long one, the opening |
-| Downloading a model | How far it is                                                                                                                                                 |
+| State                            | What you see                                                                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Idle                             | The microphone and your hotkey, or that it is paused                                                                                                          |
+| Recording                        | Your voice and the clock; with **Live transcript preview while recording** on, the newest words as soon as some are understood                                |
+| Transcribing                     | The words so far, or "Transcribing…"                                                                                                                          |
+| After the recording              | The finished text for the display time, if **Show the transcribed text after each recording** is on. A long one runs through; of a very long one, the opening |
+| Downloading a model or an update | How far it is and, if there is room for it, which of the two                                                                                                  |
 
 No bubble opens beside a wide icon. With **Show the transcript at** set to **The
 mouse pointer** the bubble there stays as well.

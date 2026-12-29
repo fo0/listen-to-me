@@ -232,7 +232,7 @@ class OpenVinoTranscriber:
                     folder,
                     hub_repo_size(repo),
                     progress,
-                    label=f"Downloading {repo}",
+                    label=f"Downloading model {repo}",
                 )
                 with watcher:
                     path = download()

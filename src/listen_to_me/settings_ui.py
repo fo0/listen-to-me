@@ -5349,7 +5349,7 @@ class SettingsWindow(QDialog):
         # The label is the one captured when the download started, not a fresh
         # snapshot: this fires several times a second, and the combo may have
         # been changed meanwhile — the bytes still belong to the old model.
-        self._report_progress(f"Downloading {self._model_download_label}", done, total)
+        self._report_progress(f"Downloading model {self._model_download_label}", done, total)
 
     def _on_model_done(self, gen: int, message: str) -> None:
         if gen != self._diag_gen:
@@ -6889,7 +6889,7 @@ class SettingsWindow(QDialog):
         # visible after the settings window has been minimized (#110). Already
         # on the main thread (this is a signal slot), but App.progress only
         # queues, which is exactly what the other progress sources do.
-        self._report_progress(f"Downloading {self._update_download_label}", done, total)
+        self._report_progress(f"Downloading update {self._update_download_label}", done, total)
 
     def _report_progress(self, label: str, done: int, total: int) -> None:
         """Forward a download's byte count to App's icon/tray display. `label`

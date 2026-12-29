@@ -74,7 +74,7 @@ class _Layer:
             return False
         elif self.kind == LIVE:
             flow.tell(words.text)
-        elif self.kind == LOAD:
+        elif self.kind == LOAD and words.text == self.words.text:
             self.number.text = words.title
         else:
             return words == self.words

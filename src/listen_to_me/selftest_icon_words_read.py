@@ -341,8 +341,17 @@ def caption_knows_what_is_to_be_read() -> None:
     widget.set_live_text("日本語のテキストは続きます" * 30 + " はい")
     assert len(says()[0][2]) > 200 and says()[0][2].endswith(" はい"), says()
     widget.set_live_text("Yes,\n  gladly")
-    widget.set_progress(0.42, active=True)
+    widget.set_progress(0.42, active=True, label="Downloading model large-v3")
     assert says() == ((LOAD, "42%", "Downloading model"), None)
+    # The next download is not taken for this one, even if it follows at once.
+    model = look._words._layers[-1]
+    widget.set_progress(0.43, active=True, label="Downloading model large-v3")
+    assert says()[0][1] == "43%" and look._words._layers[-1] is model and not model.out
+    widget.set_progress(None, active=True, label="Downloading update v2026.12.29.38")
+    assert says() == ((LOAD, "…", "Downloading update"), None)
+    assert model.out and look._words._layers[-1].flows[0].text == "Downloading update"
+    widget.set_progress(0.42, active=True)
+    assert says() == ((LOAD, "42%", "Downloading"), None)
     widget.set_progress(None, active=False)
     widget.set_recording(False)
     widget.set_processing(True)

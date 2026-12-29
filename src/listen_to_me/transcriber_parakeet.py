@@ -79,7 +79,7 @@ def _download_watcher(model: ParakeetModel, quantization: str | None, model_dir,
         # The watcher takes everything in the folder off the total, but only
         # the wanted files are part of it: the rest is the other quantization.
         total += directory_size(folder) - present_size(model, quantization, path)
-    return DownloadWatcher(folder, total, progress, label=f"Downloading {model.title}")
+    return DownloadWatcher(folder, total, progress, label=f"Downloading model {model.title}")
 
 
 # Short labels for the status card / log: the provider that leads the list

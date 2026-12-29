@@ -1050,16 +1050,17 @@ class Overlay:
 
     # -------------------------------------------------------------- state
 
-    def set_progress(self, fraction: float | None, text: str | None) -> None:
+    def set_progress(self, fraction: float | None, text: str | None, label: str = "") -> None:
         """Show a running download on the icon: how far it is plus the
         percentage in place of the mic glyph, or an indeterminate sweep when
         the total size is unknown (#110). `text` (None ends the display) also
-        becomes the tooltip, so the icon says *what* is downloading.
+        becomes the tooltip, so the icon says *what* is downloading; a wide one
+        says it by itself, by the `label` of `App.progress`.
 
         Main thread only — workers report through App.progress().
         """
         self._progress_text = text
-        self.win.mic.set_progress(fraction, active=text is not None)
+        self.win.mic.set_progress(fraction, active=text is not None, label=label)
         self.apply_fade()
         # Back to whatever the state line says once the download is over.
         self._apply_status(text or self._state_tooltip())

@@ -16043,7 +16043,8 @@ def _parakeet_progress_counts_the_missing_files():
                     with open(folder / "bytes.incomplete", "wb") as file:
                         file.truncate(expected * mb // 2)
                     watcher._report()
-                    assert reports[0][1] == 0.5, (where, reports)
+                    said = (f"Downloading model {model.title}", 0.5)
+                    assert reports[0][:2] == said, (where, reports)
         finally:
             progress.hub_cache_dir = saved_cache_dir
             if saved_hub is None:
@@ -16080,7 +16081,8 @@ def _cut_off_download_leaves_nothing_behind():
         blobs = folder / "blobs"
 
         def whisper():
-            seen["total"] = transcriber._download_watcher("org/name", None, report)._total
+            watcher = transcriber._download_watcher("org/name", None, report)
+            seen["total"], seen["label"] = watcher._total, watcher._label
 
         def openvino():
             cfg = dict(model="tiny", openvino_precision="int8", openvino_device="CPU", model_dir="")
@@ -16131,6 +16133,7 @@ def _cut_off_download_leaves_nothing_behind():
     # Gone before the download and before the percentage is worked out.
     assert old not in seen["OpenVINO"], seen
     assert seen["total"] == 5 * mb, seen
+    assert seen["label"] == "Downloading model org/name", seen
     progress.drop_cut_off_downloads(None)  # a model whose folder is unknown
     progress.drop_cut_off_downloads(folder)  # one that was never downloaded
 
@@ -28123,6 +28126,7 @@ def _gui_construction():
         window._on_update_progress(50 * 1024 * 1024, 200 * 1024 * 1024)
         assert window.update_progress.value() == 25
         assert "50.0 MB of 200.0 MB" in window.update_status.text()
+        assert stub.progress_reports[-1][:2] == ("Downloading update v2026.07.30.1", 0.25)
         window._on_update_progress(1024 * 1024, 0)  # unknown total → indeterminate
         assert window.update_progress.maximum() == 0
         assert "1.0 MB so far" in window.update_status.text()
@@ -28443,7 +28447,7 @@ def _gui_construction():
         gen = window._diag_gen
         window._on_model_progress(gen, 50 * 1024 * 1024, 200 * 1024 * 1024)
         assert window.diag_progress.value() == 25
-        assert stub.progress_reports[-1][1] == 0.25
+        assert stub.progress_reports[-1][:2] == ("Downloading model small", 0.25)
         # An unknown total means an indeterminate bar and no percentage.
         window._on_model_progress(gen, 50 * 1024 * 1024, 0)
         assert window.diag_progress.maximum() == 0
