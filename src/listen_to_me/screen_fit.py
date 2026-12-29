@@ -27,7 +27,9 @@ def fit_height(window) -> None:
     if screen is None:
         return
     title_bar = max(0, window.frameGeometry().height() - window.height()) or _TITLE_BAR
-    room = screen.availableGeometry().height() - title_bar
+    # Two pixels stay free, as in Qt's restoreGeometry(): on Windows the line
+    # around the window is not part of the frame.
+    room = screen.availableGeometry().height() - title_bar - 2
     if room <= 0:
         return
     if window.minimumHeight() > room:
