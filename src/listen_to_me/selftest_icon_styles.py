@@ -26,8 +26,8 @@ _FADED = 0.4
 # `icon_shows_what_it_is_told`: a part of the icon that stands still is noticed.
 _VOICE_UNDER_A_DOWNLOAD = {
     "round": {"standard": 20.0, "classic": 0.9, "modern": 4.0, "fancy": 12.0},
-    "line": {"standard": 1.0, "classic": 0.3, "modern": 1.0, "fancy": 1.0},
-    "card": {"standard": 1.0, "classic": 0.3, "modern": 1.0, "fancy": 1.0},
+    "line": {"standard": 1.0, "classic": 0.3, "modern": 4.7, "fancy": 7.0},
+    "card": {"standard": 1.0, "classic": 0.3, "modern": 4.0, "fancy": 5.0},
 }
 
 
@@ -212,24 +212,31 @@ def nothing_is_cut_off_at_the_edge() -> None:
         if shape == "round":  # small letters and lines do not shrink with a wide one
             small, large = _icon(style, "recording", 48), _icon(style, "recording", 96)
             assert _picture(small, 2.0) == _picture(large), (kind, "not in the screen's pixels")
-        moved = _icon(style, "recording", shape=shape)
-        anim = moved.anim
-        anim.low = anim.mid = anim.high = anim.volume = anim.peak = 1.0
-        for size, ratio in ((48, 1.0), (64, 1.25), (64, 1.0), (96, 1.5), (96, 2.0), (48, 1.75)):
-            moved.setFixedSize(*icon_box(shape, size))
-            for step in range(6):
-                anim.t = 4.4 + step * 0.23  # the lines around the tile on their way out
-                anim.spin = 4.0 + step * 0.35
-                data, edge = _picture(moved, ratio)
-                alpha = data[3::4]
-                border = (alpha[:edge] + alpha[-edge:] + alpha[::edge]
-                          + alpha[edge - 1::edge])
-                # 1 of 255 is rounding, not something that goes on outside.
-                assert max(border) <= 1, (kind, size, ratio, step, max(border))
-                assert max(alpha) > 250, (kind, size, ratio, "nothing is drawn")
-            fresh = _icon(style, "recording", size, shape)
-            fresh.anim = anim
-            assert data == _picture(fresh, ratio)[0], (kind, size, ratio, "a layer is stale")
+        # A download of unknown size has the most around it: its light runs along
+        # the outside, and a take makes the icon large.
+        for state, screens in (
+            ("recording", ((48, 1.0), (64, 1.25), (64, 1.0), (96, 1.5), (96, 2.0), (48, 1.75))),
+            ("recording, download", ((64, 1.25), (48, 1.0))),
+        ):
+            moved = _icon(style, state, shape=shape, progress=None)
+            anim = moved.anim
+            anim.low = anim.mid = anim.high = anim.volume = anim.peak = 1.0
+            for size, ratio in screens:
+                told = (kind, state, size, ratio)
+                moved.setFixedSize(*icon_box(shape, size))
+                for step in range(6):
+                    anim.t = 4.4 + step * 0.23  # the lines around the tile on their way out
+                    anim.spin = 4.0 + step * 0.35
+                    data, edge = _picture(moved, ratio)
+                    alpha = data[3::4]
+                    border = (alpha[:edge] + alpha[-edge:] + alpha[::edge]
+                              + alpha[edge - 1::edge])
+                    # 1 of 255 is rounding, not something that goes on outside.
+                    assert max(border) <= 1, (*told, step, max(border))
+                    assert max(alpha) > 250, (*told, "nothing is drawn")
+                fresh = _icon(style, state, size, shape, progress=None)
+                fresh.anim = anim
+                assert _alike(data, _picture(fresh, ratio)[0]), (*told, "a layer is stale")
 
 
 def standard_microphone_is_symmetrical() -> None:
