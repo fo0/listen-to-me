@@ -6040,8 +6040,9 @@ class SettingsWindow(QDialog):
         self._stop_playback()  # a recording played from the History page
         # Remembered on the App for the next open (see __init__). Not written
         # to config.json: desktop coordinates do not survive a reboot that
-        # brings a second monitor up late (MEMORY.md, the floating icon), and
-        # the app runs all day, so the session is where re-opening happens.
+        # brings a second monitor up late (the floating icon, see
+        # agent_docs/memory_archive/2026-12.md), and the app runs all day, so
+        # the session is where re-opening happens.
         try:
             self.app.settings_geometry = self.saveGeometry()
         except Exception:
