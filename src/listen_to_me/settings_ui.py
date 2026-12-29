@@ -8281,13 +8281,13 @@ class SettingsWindow(QDialog):
         self.beep_play_button.setToolTip("Play the selected sound's start and stop cue.")
         self.beep_play_button.setAccessibleName("Play the selected start and stop sound")
         self.beep_play_button.clicked.connect(self._preview_beep)
-        volume_label = QLabel("Volume:")
+        self.beep_volume_label = QLabel("Volume:")
         self.beep_volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.beep_volume_slider.setRange(0, 100)
         self.beep_volume_slider.setPageStep(10)
         self.beep_volume_slider.setValue(volume)
         self.beep_volume_slider.setAccessibleName("Start and stop sound volume, in percent")
-        volume_label.setBuddy(self.beep_volume_slider)
+        self.beep_volume_label.setBuddy(self.beep_volume_slider)
         self.beep_volume_value = QLabel()
         # Room for "100 %" up front, so the slider does not jump as the value grows.
         self.beep_volume_value.setMinimumWidth(
@@ -8298,7 +8298,9 @@ class SettingsWindow(QDialog):
         )
         self.beep_volume_value.setText(f"{volume} %")
         self.beep_sound_combo.currentIndexChanged.connect(self._sync_beep_controls)
-        for widget in (sound_label, self.beep_sound_combo, self.beep_play_button, volume_label):
+        for widget in (
+            sound_label, self.beep_sound_combo, self.beep_play_button, self.beep_volume_label
+        ):
             lay.addWidget(widget)
         lay.addWidget(self.beep_volume_slider, 1)
         lay.addWidget(self.beep_volume_value)
@@ -8335,8 +8337,8 @@ class SettingsWindow(QDialog):
         self.beep_sound_combo.setEnabled(on)
         self.beep_play_button.setEnabled(on)
         self.beep_stop_combo.setEnabled(on)
-        self.beep_volume_slider.setEnabled(on and not classic)
-        self.beep_volume_value.setEnabled(on and not classic)
+        for part in (self.beep_volume_label, self.beep_volume_slider, self.beep_volume_value):
+            part.setEnabled(on and not classic)
         self.beep_volume_slider.setToolTip(
             "The classic beep has a fixed volume."
             if classic

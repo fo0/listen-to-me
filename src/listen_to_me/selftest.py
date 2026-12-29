@@ -27592,10 +27592,12 @@ def _gui_construction():
         collected = window._collect()
         assert collected["beep_sound"] == other and collected["beep_volume"] == slider.value()
         assert window.beep_volume_value.text() == f"{slider.value()} %"
-        assert slider.isEnabled() is on_windows
+        volume = (window.beep_volume_label, slider, window.beep_volume_value)
+        assert {part.isEnabled() for part in volume} == {on_windows}
         combo.setCurrentIndex(combo.findData(sounds.CLASSIC))
         assert window._collect()["beep_sound"] == sounds.CLASSIC
-        assert not slider.isEnabled() and "fixed volume" in slider.toolTip()
+        assert not any(part.isEnabled() for part in volume)
+        assert "fixed volume" in slider.toolTip()
         when = window.beep_stop_combo
         assert when.isEnabled() is on_windows and window._collect()["beep_stop_at"] == "stop"
         when.setCurrentIndex(1)
