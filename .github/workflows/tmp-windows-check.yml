@@ -1,6 +1,7 @@
 name: Temporary Windows check
 
-# TEMPORARY (#573): the styles of the floating icon on a real Windows desktop.
+# TEMPORARY (#573, #574): the styles of the floating icon and the place of the
+# settings window on a real Windows desktop.
 # Removed again before the pull request is opened.
 
 on:
@@ -51,6 +52,56 @@ jobs:
         if: always()
         with:
           name: tmp-styles-${{ matrix.scale }}
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 2
+
+  window:
+    name: Settings window above the taskbar
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The state before this branch, to compare
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: before
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet -r requirements.txt
+      - name: Open the window at every resolution and scaling
+        timeout-minutes: 8
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          run() { SCREEN=$1 timeout 90 python scripts/tmp_windows/icon_styles.py "$2" "$3"; }
+          bad=0
+          for one in "1920x1080 1" "1920x1080 1.25" "1920x1080 1.5" "1366x768 1" "1366x768 1.25" "1600x900 1.5"; do
+            run $one window || bad=1
+          done
+          run 1366x768 1.25 wizard || bad=1
+          echo "== before this branch"
+          LTM_SRC="$PWD/before/src" run 1920x1080 1.5 window || echo "failed as expected"
+          LTM_SRC="$PWD/before/src" run 1366x768 1.25 window || echo "failed as expected"
+          exit $bad
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tmp-window
           path: out/
           if-no-files-found: ignore
           retention-days: 2

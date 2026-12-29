@@ -1,11 +1,13 @@
 """TEMPORARY (#573): the styles of the floating icon on a real Windows desktop.
 
 The real app from source with its own windows. Only the microphone (synthetic
-speech) and the speech model are stand-ins. Usage: icon_styles.py <scale>"""
+speech) and the speech model are stand-ins. Usage: icon_styles.py <scale>
+[part ...] with SCREEN=<width>x<height>; on Windows the scaling is the real one."""
 import ctypes
 import json
 import os
 import queue
+import subprocess
 import sys
 import tempfile
 import threading
@@ -14,11 +16,14 @@ import traceback
 from pathlib import Path
 
 SCALE = sys.argv[1] if len(sys.argv) > 1 else "1"
-os.environ["QT_SCALE_FACTOR"] = SCALE
+WIN = sys.platform == "win32"
+SCREEN = os.environ.get("SCREEN") or "1920x1080"
+if not (WIN and subprocess.run([sys.executable, str(Path(__file__).with_name("set_screen.py")), *SCREEN.split("x"), SCALE]).returncode == 0):
+    os.environ["QT_SCALE_FACTOR"] = SCALE
+    print("scaled by Qt alone", flush=True)
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "out"
 OUT.mkdir(exist_ok=True)
-WIN = sys.platform == "win32"
 START_STYLE = "fancy" if SCALE != "1" else "standard"
 
 home = Path(tempfile.mkdtemp())
@@ -30,28 +35,12 @@ else:
     os.environ.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
     CONFIG = home / ".config" / "listen-to-me" / "config.json"
 CONFIG.parent.mkdir(parents=True)
-CONFIG.write_text(json.dumps({
-    "start_in_tray": True, "beep": False, "auto_update": False, "update_check_on_start": False,
-    "history_enabled": False, "recording_retention_days": 1, "overlay": {"style": START_STYLE},
-}), encoding="utf-8")
+if "wizard" not in sys.argv:  # which opens where no file exists yet
+    CONFIG.write_text(json.dumps({
+        "start_in_tray": True, "beep": False, "auto_update": False, "update_check_on_start": False,
+        "history_enabled": False, "recording_retention_days": 1, "overlay": {"style": START_STYLE},
+    }), encoding="utf-8")
 sys.path.insert(0, os.environ.get("LTM_SRC") or str(ROOT / "src"))
-
-
-def screen(w, h):
-    """The runner starts with 1024x768, smaller than the settings window needs."""
-    import struct
-
-    mode = ctypes.create_string_buffer(220)
-    struct.pack_into("<H", mode, 68, 220)
-    if u32.EnumDisplaySettingsW(None, -1, mode):
-        struct.pack_into("<I", mode, 72, 0x180000)
-        struct.pack_into("<II", mode, 172, w, h)
-        u32.ChangeDisplaySettingsW(mode, 0)
-    return [u32.GetSystemMetrics(i) for i in (0, 1)]
-
-
-if WIN:
-    print("screen", screen(1920, 1080), "scale", SCALE, flush=True)
 
 import numpy as np  # noqa: E402
 
@@ -326,12 +315,60 @@ def settings():
     shot("applied")
 
 
+def window():
+    """Where the settings window comes up, and whether its bottom row is whole."""
+    from PySide6.QtWidgets import QPushButton
+
+    app.post("settings")
+    check("Settings opens", wait(lambda: getattr(app, "_settings_window", None) is not None, 10))
+    time.sleep(1.5)
+    measured("settings", app._settings_window, QPushButton, ("Close", "Apply", "Save"))
+
+
+def wizard():
+    """The same for the setup wizard of a first start."""
+    from PySide6.QtWidgets import QAbstractButton
+
+    check("the wizard opens", wait(lambda: getattr(app, "_wizard", None) is not None, 20))
+    time.sleep(1.5)
+    measured("wizard", app._wizard, QAbstractButton, None)
+
+
+def measured(name, win, kind, labels):
+    """What Windows says about the window (Qt elsewhere), in pixels."""
+    tag = f"{name}_{SCREEN}_{SCALE}" + ("_before" if os.environ.get("LTM_SRC") and WIN else "")
+
+    def look():
+        texts = {b: b.text().replace("&", "") for b in win.findChildren(kind) if b.isVisible()}
+        row = {t: rect(b) for b, t in texts.items() if t and (labels is None or t in labels)}
+        ratio = win.devicePixelRatioF()
+        area, frame = win.screen().availableGeometry(), win.frameGeometry()
+        flat = lambda r: [round(v * ratio) for v in (r.left(), r.top(), r.right() + 1, r.bottom() + 1)]
+        return row, flat(area), flat(frame), int(win.winId()), [win.width(), win.height()], [win.minimumWidth(), win.minimumHeight()], ratio
+
+    row, area, frame, handle, size, least, ratio = ui(look)
+    if WIN:
+        class Rect(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_long) for n in ("left", "top", "right", "bottom")]
+
+        r = Rect()
+        u32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)
+        area = [r.left, r.top, r.right, r.bottom]
+        u32.GetWindowRect(ctypes.c_void_p(handle), ctypes.byref(r))
+        frame = [r.left, r.top, r.right, r.bottom]
+    print(f"   {tag}: free area {area}, window {frame}, content {size}, least {least}, ratio {ratio}, buttons {row}", flush=True)
+    check(f"{tag}: the window ends above the taskbar", frame[3] <= area[3] and frame[1] >= area[1], f"{area[3] - frame[3]} px to spare")
+    lowest = max(box[3] for box in row.values())
+    check(f"{tag}: so do its buttons", (labels is None or set(row) == set(labels)) and lowest <= area[3], f"{area[3] - lowest} px to spare")
+    grab().save(OUT / f"{tag}.png")
+
+
 def run():
     try:
         wait(lambda: getattr(app, "overlay", None) is not None, 20)
         time.sleep(1.0)
-        for part in (styles, settings):
-            if part.__name__ in sys.argv or len(sys.argv) < 3:
+        for part in (styles, settings, window, wizard):
+            if part.__name__ in sys.argv or (len(sys.argv) < 3 and part in (styles, settings)):
                 part()
     except Exception:
         traceback.print_exc()
