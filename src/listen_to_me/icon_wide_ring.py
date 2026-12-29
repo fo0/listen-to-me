@@ -1,20 +1,26 @@
-"""The wavy ring of the standard style as a line around a bar: where it runs
-and which colours it has. `icon_wide_standard.py` draws it.
+"""The lines of the standard style as a bar: the wavy ring around it, where it
+runs and which colours it has. `icon_wide_standard.py` draws with them.
 
 The same waves as in the round icon (`icon_look_standard.py`), only more of them
 because the line is longer. Everything about them that does not change is worked
 out once per size: the ring is drawn anew in every frame.
+
+The ring is drawn piece by piece. That takes half as long, since Qt's work on a
+level line grows with the square of its length. Where two pieces meet, their
+softened ends would leave a dot or a gap. So it is cut only where the bar is
+level, and exactly between two device pixels.
 """
 
 from __future__ import annotations
 
 import math
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import lru_cache
+from typing import NamedTuple
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QPainter, QPen
 
 from .icon_anim import IconAnimation
 from .icon_look_standard import (
@@ -23,17 +29,27 @@ from .icon_look_standard import (
     curve_through,
     ring_colors,
 )
+from .icon_paint import disc
 from .icon_wide import WIDTH
 from .icon_wide_paint import Bar, Spot, Track, outline
 
 Point = tuple[float, float]
 
 COUNT = 112  # points along the ring
-_PIECE = 8  # points drawn in one go, see `draw_line`
+_PIECE = 8  # points from cut to cut
 _LEAST_ROOM = 0.1  # units a wave can go outwards, wherever it is
 _WAVES_PER_UNIT = 0.86 / 110.0  # times the frequency in the round icon
 _ROTATION = 0.28 * 0.86  # rad/s, how fast the waves wander along the line
 _TURN_SECONDS = 9.0  # the colours go round once
+
+
+class Line(NamedTuple):
+    """Points to draw a smooth line through, and the numbers of those where it
+    can be cut. A closed one goes back to the first point."""
+
+    points: list[Point]
+    cuts: Sequence[int] = ()
+    closed: bool = False
 
 
 def inside(bar: Bar, height: float, margin: float) -> Bar:
@@ -57,29 +73,39 @@ def _free(spot: Spot, height: float) -> float:
 
 
 @lru_cache(maxsize=4)  # one size: the ring, the track of a download, both on the move
-def _spots(bar: Bar, height: float, margin: float) -> list[tuple[float, ...]]:
+def _spots(bar: Bar, height: float, scale: float,
+           margin: float) -> tuple[list[tuple[float, ...]], list[int]]:
     """Per point of the ring: where it is, the way out, how far it may go there,
-    and the sine and cosine of every harmonic, already weighted."""
+    and the sine and cosine of every harmonic, already weighted. And the points
+    where the ring can be cut."""
     length = Track(bar).length
     level = bar.top == bar.bottom
-    spots = []
+    spots, cuts = [], []
     for i, spot in enumerate(outline(bar, COUNT)):
+        at = i / COUNT
+        if abs(spot.out_x) < 1e-6:
+            x = round(spot.x * scale) / scale
+            at -= (x - spot.x) * spot.out_y / length
+            spot = spot._replace(x=x)
+            if i % _PIECE == 0:
+                cuts.append(i)
         # A card has more room below than above: the waves are largest there.
         share = 1.0 if level else 0.42 + 0.58 * max(0.0, min(1.0, spot.out_y * 1.4))
         parts = []
         for freq, weight, _speed, _phase in HARMONICS:
-            angle = round(freq * length * _WAVES_PER_UNIT) * math.tau * i / COUNT
+            angle = round(freq * length * _WAVES_PER_UNIT) * math.tau * at
             weight *= share / HARMONIC_WEIGHT_SUM
             parts += weight * math.sin(angle), weight * math.cos(angle)
         spots.append((*spot, max(_LEAST_ROOM, _free(spot, height) - margin), *parts))
-    return spots
+    return spots, cuts
 
 
-def ring_points(anim: IconAnimation, bar: Bar, height: float, margin: float, inner: float,
-                swing: float, push: float) -> list[Point]:
+def ring(anim: IconAnimation, bar: Bar, height: float, scale: float, margin: float,
+         inner: float, swing: float, push: float) -> Line:
     """The ring around `bar` at this moment. Its waves reach `swing` units far,
     all of it goes `push` units outwards; it never comes nearer than `margin` to
-    the end of the canvas of `height`, nor further in than `inner`."""
+    the end of the canvas of `height`, nor further in than `inner`. `scale` is
+    device pixels per unit."""
     # As fast as the clock at rest and 2.4 times as fast during a take. Worked
     # out from `phase`, which runs at 1.1 and 5.5: a changing factor on the
     # clock would whip the waves around once the app has run for a while.
@@ -90,18 +116,19 @@ def ring_points(anim: IconAnimation, bar: Bar, height: float, margin: float, inn
         terms += swing * math.cos(at), swing * math.sin(at)
     a, b, c, d, e, f, g, h = terms
     tanh = math.tanh
+    spots, cuts = _spots(bar, height, scale, margin)
     points = []
-    for x, y, out_x, out_y, room, s1, c1, s2, c2, s3, c3, s4, c4 in _spots(bar, height, margin):
+    for x, y, out_x, out_y, room, s1, c1, s2, c2, s3, c3, s4, c4 in spots:
         out = push + a * s1 + b * c1 + c * s2 + d * c2 + e * s3 + f * c3 + g * s4 + h * c4
         # Bent, not cut off, where there is no more room.
         out = room * tanh(out / room) if out > 0.0 else inner * tanh(out / inner)
         points.append((x + out_x * out, y + out_y * out))
-    return points
+    return Line(points, cuts, closed=True)
 
 
-def stretch(points: list[Point], start: float, share: float) -> list[Point]:
+def stretch(line: Line, start: float, share: float) -> Line:
     """The part of a closed line that begins at `start` (both 0-1 of its length)."""
-    count = len(points)
+    points, count = line.points, len(line.points)
     first = start % 1.0 * count
     last = first + share * count
 
@@ -111,24 +138,30 @@ def stretch(points: list[Point], start: float, share: float) -> list[Point]:
         return x0 + (x1 - x0) * k, y0 + (y1 - y0) * k
 
     between = range(int(first) + 1, math.ceil(last))
-    return [at(first), *(points[i % count] for i in between), at(last)]
+    return Line([at(first), *(points[i % count] for i in between), at(last)],
+                [n for n, i in enumerate(between, 1) if i % count in line.cuts])
 
 
-def draw_line(canvas: QPainter, points: list[Point], *pens: QPen, closed: bool = True) -> None:
-    """Draw a smooth line through `points`, back to the first one if `closed`,
-    with one pen after the other. Piece by piece: that takes half as long, since
-    Qt's work on a level line grows with the square of its length. The pieces
-    meet without a trace if the pens are opaque, or have flat ends."""
-    before, after = (points[-1:], points[:2]) if closed else (points[:1], points[-1:])
-    run = [*before, *points, *after]
-    pieces = [
-        curve_through(run[start:start + _PIECE + 3]) for start in range(0, len(run) - 3, _PIECE)
-    ]
-    canvas.setBrush(Qt.BrushStyle.NoBrush)
-    for pen in pens:
-        canvas.setPen(pen)
+def draw_line(canvas: QPainter, line: Line, *inks: tuple[QBrush | QColor, float]) -> None:
+    """Draw `line` with one ink and width after the other. The ends are round."""
+    points, cuts, closed = line
+    if closed:
+        first = cuts[0]
+        run = [points[first - 1], *points[first:], *points[:first + 2]]
+        marks = [*(cut - first for cut in cuts), len(points)]
+    else:
+        run = [points[0], *points, points[-1]]
+        marks = [0, *cuts, len(points) - 1]
+    pieces = [curve_through(run[a:b + 3]) for a, b in zip(marks, marks[1:])]
+    for ink, width in inks:
+        canvas.setBrush(Qt.BrushStyle.NoBrush)
+        canvas.setPen(QPen(QBrush(ink), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap,
+                           Qt.PenJoinStyle.RoundJoin))
         for piece in pieces:
             canvas.drawPath(piece)
+        if not closed:
+            for x, y in (points[0], points[-1]):
+                disc(canvas, width / 2, ink, x, y)
 
 
 def ring_color(anim: IconAnimation) -> Callable[[float], QColor]:

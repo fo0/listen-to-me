@@ -25,12 +25,11 @@ from .icon_paint import (
     mix,
     per_mode,
     rgb,
-    round_pen,
 )
 from .icon_shapes import CARD, LINE
 from .icon_wide import Ink, Places, WideLook
 from .icon_wide_paint import Bar, around, crisp, hairline, soft_bar, whole
-from .icon_wide_ring import Point, draw_line, inside, ring_color, ring_points, stretch
+from .icon_wide_ring import Line, draw_line, inside, ring, ring_color, stretch
 from .icons import COLORS
 
 _RING = {
@@ -61,23 +60,17 @@ _VOICE_STEP = 2.2  # units from point to point
 
 
 @lru_cache(maxsize=2)
-def _voice_spots(wide: float) -> list[tuple[float, ...]]:
-    """Per point of the voice line: how far it is from the left, how far the
-    line may leave the middle there, and the sine and cosine of every band."""
-    count = max(2, round(wide / _VOICE_STEP))
+def _voice_spots(left: float, right: float) -> list[tuple[float, ...]]:
+    """Per point of the voice line: where it is, how far the line may leave the
+    middle there, and the sine and cosine of every band."""
+    count = max(2, round((right - left) / _VOICE_STEP))
     spots = []
     for i in range(count + 1):
-        at = wide * i / count
-        angles = [at / length * math.pi * 1.02 for length, _speed, _phase, _size in _VOICE]
-        spots.append((at, max(0.0, math.sin(math.pi * i / count)) ** 0.7,
+        way = (right - left) * i / count
+        angles = [way / length * math.pi * 1.02 for length, *_ in _VOICE]
+        spots.append((left + way, max(0.0, math.sin(math.pi * i / count)) ** 0.7,
                       *(f(angle) for angle in angles for f in (math.sin, math.cos))))
     return spots
-
-
-def _flat_pen(ink: QColor, width: float) -> QPen:
-    """For a see-through line: round ends would show where its pieces meet."""
-    return QPen(ink, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap,
-                Qt.PenJoinStyle.RoundJoin)
 
 
 class StandardWide(WideLook):
@@ -105,7 +98,7 @@ class StandardWide(WideLook):
         ):
             if share > 0.98:
                 draw(canvas, anim)
-            elif share > 0.02:  # finished first, or its pieces would shine through
+            elif share > 0.02:  # finished first, or its dark edge would shine through
                 frame.layer(canvas, name, anim.t, lambda layer, draw=draw: draw(layer, anim),
                             share)
         tint, calm = by_mode(anim.outside, _GLYPH), anim.outside[PROGRESS]
@@ -126,16 +119,15 @@ class StandardWide(WideLook):
         curve swings beyond its points."""
         return width / 2 + 1.0 / self.frame.unit + 1.0 / self.frame.scale + 0.3 * waves
 
-    def _points(self, anim: IconAnimation, bar: Bar, width: float,
-                moved: float = 1.0) -> list[Point]:
+    def _ring(self, anim: IconAnimation, bar: Bar, width: float, moved: float = 1.0) -> Line:
         """The ring around `bar` as a line of `width` at this moment, or `moved`
         of its way there (0 = no waves)."""
         t, take = anim.t, anim.outside[RECORDING]
         drift = (math.sin(t * 0.37) * 0.5 + math.sin(t * 0.71 + 1.3) * 0.3
                  + math.sin(t * 1.53 + 2.1) * 0.2)
         loud = min(self._swing, 2.0 + anim.volume * 6.4 * (0.75 + 0.25 * (drift + 1.0)))
-        return ring_points(
-            anim, bar, self.height, self._margin(width, moved),
+        return ring(
+            anim, bar, self.height, self.frame.scale, self._margin(width, moved),
             inner=max(0.2, self._gap - width / 2 - 1.0),
             swing=moved * lerp(1.2, loud, take), push=moved * 1.04 * anim.volume * take,
         )
@@ -144,55 +136,61 @@ class StandardWide(WideLook):
         pixel = 1.0 / self.frame.unit
         width = max(2.0 * pixel, 1.216)
         bar = inside(self._bar, self.height, self._margin(width))
-        draw_line(canvas, self._points(anim, bar, width),
-                  _flat_pen(_BACKING, width + 2.0 * pixel),
-                  round_pen(around(bar, ring_color(anim), 32), width))
+        draw_line(canvas, self._ring(anim, bar, width),
+                  (_BACKING, width + 2.0 * pixel),
+                  (around(bar, ring_color(anim), 32), width))
+
+    def _track(self, take: float) -> tuple[Bar, float]:
+        """Where a download's line runs, and its width."""
+        frame, bar = self.frame, self._bar
+        # Narrower during a take: the waves need the room.
+        width = whole(frame, max(3.0 / frame.unit, 3.2) * lerp(1.0, 0.75, take))
+        margin = self._margin(width, take) + 0.5 / frame.scale
+        bar = inside(bar._replace(radius=bar.radius + _TRACK_WIDER), self.height, margin)
+        return crisp(frame, bar, width), width
 
     def _draw_track(self, canvas: QPainter, anim: IconAnimation) -> None:
         """How far a download is, clockwise from the middle of the top."""
         frame, pixel = self.frame, 1.0 / self.frame.unit
         take = anim.outside[RECORDING]
-        # Narrower during a take: the waves need the room.
-        width = whole(frame, max(3.0 * pixel, 3.2) * lerp(1.0, 0.75, take))
-        bar = crisp(frame, inside(
-            self._bar._replace(radius=self._bar.radius + _TRACK_WIDER), self.height,
-            self._margin(width, take) + 0.5 / frame.scale,
-        ), width)
-        points = self._points(anim, bar, width, take)
+        bar, width = self._track(take)
+        line = self._ring(anim, bar, width, take)
         quiet, loud = _TRACK_TAKE
         tint = mix(_TRACK, mix(quiet, loud, min(1.0, 1.5 * anim.volume)), take)
-        pens = _flat_pen(_TRACK_BACKING, width + 2.0 * pixel), round_pen(color(tint), width)
+        inks = (_TRACK_BACKING, width + 2.0 * pixel), (color(tint), width)
         if take > 0.0:
-            draw_line(canvas, points, *pens)
+            draw_line(canvas, line, *inks)
         else:
             def draw_way(layer: QPainter) -> None:
                 layer.setBrush(Qt.BrushStyle.NoBrush)
-                for pen in pens:
-                    layer.setPen(pen)
+                for ink, wide in inks:
+                    layer.setPen(QPen(ink, wide))
                     layer.drawPath(bar.path)
 
             frame.layer(canvas, "way", None, draw_way)
-        pen = round_pen(QColor(COLORS["app"]), width)
+        done = QColor(COLORS["app"]), width
         if anim.progress is None:
-            sweep = stretch(points, 0.75 + anim.t * _SWEEP_SPEED, _SWEEP)
-            draw_line(canvas, sweep, pen, closed=False)
+            draw_line(canvas, stretch(line, 0.75 + anim.t * _SWEEP_SPEED, _SWEEP), done)
         elif anim.progress >= 1.0:
-            draw_line(canvas, points, pen)
+            draw_line(canvas, line, done)
         elif anim.progress > 0.002:
-            draw_line(canvas, stretch(points, 0.75, anim.progress), pen, closed=False)
+            draw_line(canvas, stretch(line, 0.75, anim.progress), done)
 
     # ------------------------------------------------------- the plate and the voice
 
     # `loading` runs to 1 with a download, `calm` only if no take runs meanwhile.
 
     def _draw_plate(self, canvas: QPainter, loading: float, calm: float) -> None:
-        frame, bar = self.frame, self._bar
-        lift = _CARD_LIFT * (1.0 - loading) if self.card else 0.0
-        # A download's track stays in place and leaves the plate more room.
-        gap = lerp(self._gap, 2.6 - _TRACK_WIDER, calm)
+        frame, bar, gap = self.frame, self._bar, self._gap
+        if self.card:
+            bar = bar._replace(bottom=bar.bottom - _CARD_LIFT)
+        if loading:
+            # A download's track stays in place and leaves the plate more room.
+            track, width = self._track(1.0 - calm)
+            bar = Bar(*(lerp(a, b, loading) for a, b in zip(bar, track)))
+            gap = lerp(gap, max(2.6, width / 2 + 0.4), calm)
         line = hairline(frame)
-        outer = crisp(frame, bar._replace(bottom=bar.bottom - lift,
-                                          radius=bar.radius - gap + line / 2))
+        outer = crisp(frame, bar._replace(radius=bar.radius - gap + line / 2))
         canvas.fillPath(outer.path, color(mix(_EDGE, _PLATE, loading)))
         canvas.fillPath(outer._replace(radius=outer.radius - line).path, color(_PLATE))
 
@@ -228,9 +226,10 @@ class StandardWide(WideLook):
         pixel = 1.0 / self.frame.unit
         reach = 13.0 if self.card else 9.5
         canvas.setOpacity(self.fill)
-        for lag, size, pen in (
-            (0.75, 0.62, round_pen(color(mix(_PLATE, mid, 0.4)), 1.2)),
-            (0.0, 1.0, round_pen(ink, max(1.9, 1.6 * pixel))),
+        spots = _voice_spots(left, right)
+        for lag, size, tint, width in (
+            (0.75, 0.62, color(mix(_PLATE, mid, 0.4)), 1.2),
+            (0.0, 1.0, ink, max(1.9, 1.6 * pixel)),
         ):
             terms = []
             for (_length, speed, phase, weight), energy in zip(
@@ -240,9 +239,9 @@ class StandardWide(WideLook):
                 terms += weight * math.cos(at), weight * math.sin(at)
             a, b, c, d, e, f = terms
             points = [
-                (left + x, middle + reach * size * envelope * math.tanh(
+                (x, middle + reach * size * envelope * math.tanh(
                     a * s1 + b * c1 + c * s2 + d * c2 + e * s3 + f * c3))
-                for x, envelope, s1, c1, s2, c2, s3, c3 in _voice_spots(right - left)
+                for x, envelope, s1, c1, s2, c2, s3, c3 in spots
             ]
-            draw_line(canvas, points, pen, closed=False)
+            draw_line(canvas, Line(points), (tint, width))
         canvas.setOpacity(1.0)
