@@ -49,7 +49,9 @@ def _tail(text: str) -> str:
     if len(text) <= _LIVE_CHARS:
         return text
     tail = text[-_LIVE_CHARS:]
-    return tail.partition(" ")[2] or tail
+    cut, _blank, rest = tail.partition(" ")
+    # Japanese has blanks only here and there: not everything before one is a word.
+    return rest if rest and len(cut) < _LIVE_CHARS // 4 else tail
 
 
 class Caption:
