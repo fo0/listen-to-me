@@ -57,9 +57,16 @@ jobs:
           retention-days: 2
 
   window:
-    name: Settings window above the taskbar
+    name: Settings window above the taskbar at ${{ matrix.scale }}
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { scale: "1", screens: "1920x1080 1366x768" }
+          - { scale: "1.25", screens: "1920x1080 1366x768", wizard: 1366x768 }
+          - { scale: "1.5", screens: "1920x1080 1600x900", before: 1920x1080 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,27 +88,35 @@ jobs:
         run: |
           python -m pip install --quiet --upgrade pip
           pip install --quiet -r requirements.txt
-      - name: Open the window at every resolution and scaling
-        timeout-minutes: 8
+      # The scaling is set by a process of its own first: a program keeps the
+      # one it was started with for the frames of its windows.
+      - name: Open the window twice at every resolution
+        timeout-minutes: 6
         shell: bash
         env:
           PYTHONUTF8: "1"
           PYTHONUNBUFFERED: "1"
+          SCALE: ${{ matrix.scale }}
+          SCREENS: ${{ matrix.screens }}
+          WIZARD: ${{ matrix.wizard }}
+          BEFORE: ${{ matrix.before }}
         run: |
-          run() { SCREEN=$1 timeout 90 python scripts/tmp_windows/icon_styles.py "$2" "$3"; }
+          run() {
+            python scripts/tmp_windows/set_screen.py "${1%x*}" "${1#*x}" "$SCALE"
+            SCREEN=$1 timeout 90 python scripts/tmp_windows/icon_styles.py "$SCALE" "$2"
+          }
           bad=0
-          for one in "1920x1080 1" "1920x1080 1.25" "1920x1080 1.5" "1366x768 1" "1366x768 1.25" "1600x900 1.5"; do
-            run $one window || bad=1
-          done
-          run 1366x768 1.25 wizard || bad=1
-          echo "== before this branch"
-          LTM_SRC="$PWD/before/src" run 1920x1080 1.5 window || echo "failed as expected"
-          LTM_SRC="$PWD/before/src" run 1366x768 1.25 window || echo "failed as expected"
+          for one in $SCREENS; do run "$one" window || bad=1; done
+          if [ -n "$WIZARD" ]; then run "$WIZARD" wizard || bad=1; fi
+          if [ -n "$BEFORE" ]; then
+            echo "== before this branch"
+            LTM_SRC="$PWD/before/src" run "$BEFORE" window || echo "failed as expected"
+          fi
           exit $bad
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: tmp-window
+          name: tmp-window-${{ matrix.scale }}
           path: out/
           if-no-files-found: ignore
           retention-days: 2
