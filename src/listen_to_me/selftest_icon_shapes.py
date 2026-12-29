@@ -267,19 +267,25 @@ def saved_place_is_the_round_icon_s() -> None:
 
 def size_and_shape_change_in_one_move() -> None:
     """The icon grows around the round icon's centre and onto its monitor, and
-    is saved once. No step in between is to be seen, whatever changes together."""
+    is saved once. No step in between is to be seen, whatever changes together:
+    the window shows nothing until the new picture is in it."""
     from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QApplication
 
     class _Watch(QObject):
         def eventFilter(self, win, event):  # noqa: N802 (Qt naming)
             if event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
                 seen.append(win.geometry().getRect())
+            if event.type() in (QEvent.Type.Resize, QEvent.Type.Paint):
+                drawn.append((event.type().name, win.windowOpacity()))
             return False
 
     seen: list[tuple] = []
+    drawn: list[tuple] = []
     with _screens(_DESKS[1]) as (main, left), _overlay() as (overlay, stub, saved):
         ocfg, watch = stub.cfg["overlay"], _Watch()
         overlay.set_visible(True)
+        QApplication.processEvents()
         overlay.win.installEventFilter(watch)
         for screen, spot in ((main, (900, 400)), (left, (-300, 700)), (main, (1856, 1016))):
             _become(overlay, stub, "round", "normal")
@@ -288,10 +294,12 @@ def size_and_shape_change_in_one_move() -> None:
                                 ("small", "line"), ("large", "round")):
                 was, px = (ocfg["x"], ocfg["y"]), overlay.win.width()
                 old = {"round": px}.get(overlay.win.mic.icon_shape, px // 3)
-                saved.clear()
-                seen.clear()
+                for events in (saved, seen, drawn):
+                    events.clear()
                 _become(overlay, stub, shape, size)
                 case = (spot, size, shape)
+                assert drawn[:2] == [("Resize", 0.0), ("Paint", 0.0)], (case, drawn)
+                assert overlay.win.windowOpacity() == 1.0, case
                 assert saved == [(ocfg["x"], ocfg["y"])], (case, saved)
                 assert seen and set(seen) == {overlay.win.geometry().getRect()}, (case, seen)
                 assert _is_whole(overlay, screen.geometry()), case

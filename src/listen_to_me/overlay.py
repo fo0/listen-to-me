@@ -404,16 +404,22 @@ class _FloatingIcon(QWidget):
     def take_place(self, shape: str, box: QRect) -> None:
         """Become the icon in `shape` at `box`. Position and size change in one
         go: one after the other, a bar that grows to the left would be seen
-        hanging over the edge first."""
+        hanging over the edge first. In between the window shows nothing, or
+        the old picture would stand cut off in the new place for a moment."""
         self.mic.set_icon_shape(shape)
         if box.size() == self.size():
             self.move(box.topLeft())
             return
+        self.mic.setGeometry(QRect(QPoint(0, 0), box.size()))
+        if self.isVisible():
+            self.mic.grab()  # the first picture takes longest, so it is made before
+        self.setWindowOpacity(0.0)
         self.setMinimumSize(0, 0)
         self.setMaximumSize(_NO_LIMIT, _NO_LIMIT)
         self.setGeometry(box)
         self.setFixedSize(box.size())
-        self.mic.setGeometry(self.rect())
+        self.repaint()
+        self.setWindowOpacity(1.0)
 
     def enterEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().enterEvent(event)
