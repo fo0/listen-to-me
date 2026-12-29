@@ -149,7 +149,8 @@ def transcript_stays_on_the_icon_for_its_time() -> None:
 def bubble_goes_when_the_icon_has_the_text() -> None:
     """The bubble comes along when the app moves the icon. Saved in the middle of
     a take, a bar has the words at once and the bubble is gone; round again, the
-    next words bring it back. So does the switch for the text in a bar."""
+    next words bring it back. So does the switch for the text in a bar, and the
+    round icon's bubble stays if both change at once."""
     with _overlay(live_preview=True) as (overlay, stub, _saved):
         overlay.set_visible(True)
         overlay.set_state("recording")
@@ -191,6 +192,9 @@ def bubble_goes_when_the_icon_has_the_text() -> None:
         stub.cfg["overlay"]["icon_transcript"] = True
         _become(overlay, stub, "round", "small")
         assert overlay.bubble.isVisible(), "the round icon lost its bubble"
+        stub.cfg["overlay"]["icon_transcript"] = False
+        _become(overlay, stub, "line")
+        assert overlay.bubble.isVisible(), "judged by the switch as it was"
 
 
 def icon_at_rest_names_the_saved_hotkey() -> None:
