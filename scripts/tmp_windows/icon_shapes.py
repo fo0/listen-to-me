@@ -292,6 +292,7 @@ def shapes():
                 time.sleep(0.5)
                 picture(key, "voice + 42 %")
                 ui(lambda: app.overlay.set_progress(None, None))
+                time.sleep(1.6)  # until the words are back, which come in one by one
                 app.post("toggle", "mic")
                 wait(lambda: app.state == "processing")
                 time.sleep(0.5)
@@ -580,8 +581,34 @@ def resize():
                 RESIZED.append(not odd)
     print("   MOVE ms", [round(1000 * v, 1) for v in COST.get("move", [])], flush=True)
     check("the icon changes its shape without a wrong picture in between", all(RESIZED), f"{RESIZED.count(False)} of {len(RESIZED)} changes, {frames_seen} pictures, {sum(map(bool, BLANK))} changes with {sum(BLANK)} pictures without an icon")
+    under_the_pointer(free)
     ui(lambda: [w.close() for w in keep])
     ui(app.overlay.reset_position)
+
+
+def under_the_pointer(free):
+    """The icon is not to be seen for a moment while it changes: a pointer that
+    rests on it is on it afterwards too, which keeps the icon from fading."""
+    from PySide6.QtGui import QCursor
+
+    from listen_to_me.overlay import IDLE_OPACITY
+
+    win, seen = app.overlay.win, []
+    use(style="standard", size="normal", shape="round", fade_when_idle=True)
+    ui(lambda: win.move(free.center().x(), 130))
+    time.sleep(0.6)
+    seen.append(("not on it", *ui(lambda: (win.hovered, round(win.mic._opacity, 2)))))
+    ui(lambda: QCursor.setPos(win.geometry().center()))
+    time.sleep(0.6)
+    seen.append(("on it", *ui(lambda: (win.hovered, round(win.mic._opacity, 2)))))
+    for shape in ("line", "card", "round", "card", "line", "round"):
+        use(shape=shape)
+        ui(lambda: QCursor.setPos(win.geometry().center()) if not win.geometry().contains(QCursor.pos()) else None)
+        time.sleep(0.4)
+        seen.append((shape, *ui(lambda: (win.hovered, round(win.mic._opacity, 2)))))
+    check("the icon knows of the pointer that rests on it, whatever its shape", seen[0][1:] == (False, round(IDLE_OPACITY, 2)) and all(s[1:] == (True, 1.0) for s in seen[1:]), seen)
+    pointer(free.center().x(), free.bottom() - 40)
+    use(fade_when_idle=False)
 
 
 RESIZED, BLANK, KEPT = [], [], []
@@ -626,9 +653,8 @@ def film():
         return w
 
     w = ui(build)
-    if SCALE != "1":
-        # Else Python deletes the window in this thread, and its icons still tick.
-        KEPT.append((w, players))
+    # Else Python deletes the window in this thread, and its icons still tick.
+    KEPT.append((w, players))
     pointer(1100, 700)
     wait(lambda: ui(lambda: rect(w))[0] >= 30)  # until the window manager has placed it
     time.sleep(0.8)
