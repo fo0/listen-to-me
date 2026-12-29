@@ -257,27 +257,30 @@ def unknown_download_size_is_no_number() -> None:
 def number_can_be_read() -> None:
     """Right beside the white digits it is dark enough for a contrast of 4.5:1,
     on water and on a light tile too, with and without a take around them."""
-    import numpy as np
-
+    linear = [v / 3294.6 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in range(256)]
     for style, state, progress in itertools.product(
         _styles(), ("download", "recording, download"), (0.07, 0.42, 0.55, 1.0)
     ):
         data, edge = _picture(_icon(style, state, 96, level=0.9, progress=progress), 2.0)
-        shares = np.frombuffer(data, np.uint8).reshape(edge, edge, 4)[:, :, 2::-1] / 255.0
-        shares = np.where(shares <= 0.04045, shares / 12.92, ((shares + 0.055) / 1.055) ** 2.4)
-        light = shares @ (0.2126, 0.7152, 0.0722)
+        light = [
+            0.0722 * linear[blue] + 0.7152 * linear[green] + 0.2126 * linear[red]
+            for blue, green, red in zip(data[0::4], data[1::4], data[2::4], strict=True)
+        ]
 
-        def around(reach: int) -> np.ndarray:
-            """The darkest light within `reach` pixels of each pixel."""
-            steps = range(-reach, reach + 1)
-            return np.min([np.roll(light, (y, x), (0, 1)) for y in steps for x in steps], axis=0)
+        def darkest(at: int, reach: int) -> float:
+            """The least light within `reach` pixels of the one at `at`."""
+            starts = range(at - reach * (edge + 1), at + reach * edge, edge)
+            return min(min(light[start : start + 2 * reach + 1]) for start in starts)
 
-        middle = (slice(round(edge * 0.32), round(edge * 0.68)), slice(edge // 5, -edge // 5))
-        outline = (light > 0.8) & (around(1) < 0.8)
-        contrast = ((light + 0.05) / (around(3) + 0.05))[middle][outline[middle]]
+        contrast = sorted(
+            (light[at] + 0.05) / (darkest(at, 3) + 0.05)
+            for y in range(round(edge * 0.32), round(edge * 0.68))
+            for at in range(y * edge + edge // 5, (y + 1) * edge - edge // 5)
+            if light[at] > 0.8 > darkest(at, 1)
+        )
         assert len(contrast) > 100, (style, state, progress, "the number is missing")
         # All but a few: where a stroke meets a curve, a pixel is half of either.
-        least = float(np.quantile(contrast, 0.02))
+        least = contrast[len(contrast) // 50]
         assert least >= 4.5, (style, state, progress, round(least, 2))
 
 
