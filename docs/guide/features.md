@@ -178,8 +178,8 @@ Everything Listen To Me does, in detail. The short version is in the
   including the copy a Settings test loaded; the next recording loads it back
   automatically, normally from the local cache — it downloads again only if the
   cache was deleted or the model folder changed. While something is
-  downloading — the Whisper model on first use, or an app update — the icon turns into a **progress ring
-  with the percentage in the middle**, so a multi-minute first download is
+  downloading — the Whisper model on first use, or an app update — the icon shows **how far it is, with
+  the percentage in the middle**, so a multi-minute first download is
   visible at a glance instead of behind a notification that has long since
   disappeared. When the total size cannot be determined it shows a rotating
   sweep instead of a made-up number. The tray tooltip carries the same line,
@@ -442,7 +442,7 @@ it, the Windows `.exe` build keeps itself current without a click:
   and again right before it is swapped in. Anything else is announced as
   before ("Update available: … — open Updates to review and install").
 - **When it installs.** The download runs in the background and is not shown
-  on the floating icon (that progress ring stays for model downloads and the
+  on the floating icon (that display stays for model downloads and the
   updates you start yourself). The program file is only swapped once the app
   has been idle for two minutes: not recording, not transcribing or typing,
   no download running, no recording playing, and no settings window, setup
