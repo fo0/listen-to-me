@@ -81,6 +81,48 @@ def cloud_models_are_told_apart() -> None:
     assert not any(row.recommended for row in models("openai", [("whisper-next", None, "")]))
 
 
+def cloud_live_models_are_priced_and_ranked() -> None:
+    """Live text doubles what a model without a stream costs and leaves the
+    price of one with a stream alone; the recommendation follows. A stream
+    model counts only where the app can talk to it."""
+    from .cloud_providers import OTHER, PAUSES, SPEECH, STREAM, default_model, models, streams
+
+    today = date(2026, 12, 29)
+
+    def table(provider, live_text, listed=None) -> dict:
+        return {row.id: row for row in models(provider, listed, today, live_text)}
+
+    def recommended(provider, live_text) -> str:
+        (name,) = [row.id for row in table(provider, live_text).values() if row.recommended]
+        return name
+
+    off, on = table("openai", False), table("openai", True)
+    batch, stream = "gpt-transcribe", "gpt-live-transcribe"
+    assert (off[batch].cost, on[batch].cost, on[stream].cost) == (1, 2, 3)
+    assert "$0.27" in off[batch].note and "$0.54" in on[batch].note, on[batch]
+    assert off[stream].note == on[stream].note == "Full stream, about $1.02 / h"
+    assert "Partial stream" in on[batch].note and "stream" not in off[batch].note
+    assert (on[batch].live, on[stream].live) == (PAUSES, STREAM)
+    # Four times the price for no better a rating is no recommendation; the
+    # same price and rating with a stream is one, but only for live text.
+    assert recommended("openai", False) == recommended("openai", True) == batch
+    assert recommended("google", False) == default_model("google") == "gemini-transcribe-1"
+    assert recommended("google", True) == "gemini-transcribe-live-1"
+
+    assert streams("litellm", "openai/gpt-live-transcribe") and not streams("google", stream)
+    rows = table("litellm", True, [
+        (stream, "realtime", "openai/gpt-live-transcribe"),
+        ("captions", "audio_transcription", "openai/gpt-live-transcribe"),
+        ("gemini-transcribe-live-1", "audio_transcription", "gemini/gemini-transcribe-live-1"),
+        ("gpt-realtime-whisper", "audio_transcription", "openai/gpt-realtime-whisper"),
+    ])
+    assert rows[stream].kind == SPEECH and rows[stream].note.endswith("OpenAI"), rows[stream]
+    # The engine only has the name, so an alias has to be the model's own.
+    assert rows["captions"].kind == OTHER and stream in rows["captions"].note
+    assert rows["gemini-transcribe-live-1"].kind == OTHER
+    assert rows["gpt-realtime-whisper"].kind == OTHER
+
+
 def cloud_connections_are_checked() -> None:
     """What is missing before a request can go out, where it would go, and
     that no reason quotes the value it is about."""
@@ -408,6 +450,7 @@ def cloud_config_survives_a_restart() -> None:
 
 LIGHT_CHECKS = [
     ("cloud models are told apart", cloud_models_are_told_apart),
+    ("cloud live models are priced and ranked", cloud_live_models_are_priced_and_ranked),
     ("cloud connections are checked", cloud_connections_are_checked),
     ("cloud requests keep their promises", cloud_requests_keep_their_promises),
     ("cloud failures say what they mean", cloud_failures_say_what_they_mean),

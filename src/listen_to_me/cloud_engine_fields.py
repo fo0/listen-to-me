@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from . import cloud_providers, netutil
 from .cloud_connections import CONNECTED, FAILED, TESTING, CloudConnections
 from .cloud_model_combo import CloudModelCombo
-from .cloud_providers import LITELLM, STARS_TIP
+from .cloud_providers import LITELLM, RATING_TIP
 from .mic_test_widget import StatusLabel
 from .qtutil import elastic_combo, let_shrink, pin_width, set_status_feedback
 from .widgets import InfoButton, make_label_with_info
@@ -142,7 +142,7 @@ class CloudEngineFields:
         form.addRow(key_label, self.key_row)
         self.status.add_to_form(form)
         form.addRow(
-            make_label_with_info(self._label("model"), STARS_TIP, buddy=self.model_combo),
+            make_label_with_info(self._label("model"), RATING_TIP, buddy=self.model_combo),
             self.model_combo,
         )
 
