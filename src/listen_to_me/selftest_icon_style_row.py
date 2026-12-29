@@ -1,8 +1,9 @@
-"""The self-test's checks for `icon_style_row.py`, wired up in `selftest.py`: the
-"Icon style" row, and how its value gets to the floating icon.
+"""The self-test's checks for `icon_shape_row.py` and `icon_style_row.py`, wired
+up in `selftest.py`: the "Icon shape" and "Icon style" rows, what the previews
+play, and how a style gets to the floating icon.
 
-How a style is drawn is checked elsewhere; here it is the style a widget was
-given."""
+How a style is drawn is checked elsewhere; here it is the style and the shape a
+widget was given."""
 
 from __future__ import annotations
 
@@ -13,9 +14,12 @@ import time
 import types
 from pathlib import Path
 
-from .selftest_icon_style_fit import tiles_fit_the_page, tooltip_covers_no_tile
+from .selftest_icon_style_fit import (
+    another_shape_or_size_keeps_the_page, tiles_fit_the_page, tooltip_covers_no_tile,
+)
 
 STYLES = ["standard", "classic", "modern", "fancy"]
+SHAPES = ["round", "line", "card"]
 
 
 @contextlib.contextmanager
@@ -36,7 +40,8 @@ def _window(show: bool = True, **overlay):
         try:
             # On a real desktop the pointer may rest where the window opens. The
             # events that the checks send themselves still arrive.
-            window.icon_style_row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            for row in (window.icon_shape_row, window.icon_style_row):
+                row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             if show:
                 window.show()
                 window._show_page("Overlay")
@@ -79,14 +84,14 @@ def style_is_chosen_by_tile() -> None:
     assert DEFAULTS["overlay"]["style"] == "standard"
     with _fake_pynput(), _window(show=False) as (window, stub):
         row = window.icon_style_row
-        assert [(tile.style_value, tile.text()) for tile in row.tiles] == ICON_STYLES
+        assert [(tile.value, tile.text()) for tile in row.tiles] == ICON_STYLES
         assert [tile.icon.icon_style for tile in row.tiles] == STYLES == [v for v, _ in ICON_STYLES]
         assert row.value() == "standard" and not window._is_dirty()
         for tile in row.tiles:
             tile.click()
             assert [t for t in row.tiles if t.isChecked()] == [tile], tile.text()
-            assert window._collect()["overlay"]["style"] == tile.style_value
-            assert window._is_dirty() == (tile.style_value != "standard"), tile.text()
+            assert window._collect()["overlay"]["style"] == tile.value
+            assert window._is_dirty() == (tile.value != "standard"), tile.text()
             assert window._unsaved_timer.isActive(), "the footer does not hear of the change"
             voiced = QAccessible.queryAccessibleInterface(tile)
             assert voiced.role() == QAccessible.Role.RadioButton, voiced.role()
@@ -103,35 +108,86 @@ def style_is_chosen_by_tile() -> None:
             assert window._collect()["overlay"]["style"] == shown, value
 
 
+def shape_is_chosen_by_button() -> None:
+    """Three radio buttons in the order of `ICON_SHAPES`, one of them chosen; the
+    previews change along at once and keep their style, the config changes with
+    Apply, and a stored value that is no shape shows, and saves, as Round."""
+    from PySide6.QtGui import QAccessible
+
+    from .icon_shapes import ICON_SHAPES
+    from .selftest import _fake_pynput
+
+    with _fake_pynput(), _window(show=False, style="classic") as (window, stub):
+        row, styles = window.icon_shape_row, window.icon_style_row
+        assert [(button.value, button.text()) for button in row.tiles] == ICON_SHAPES
+        assert [value for value, _name in ICON_SHAPES] == SHAPES
+        assert row.value() == "round" and not window._is_dirty()
+        for button in reversed(row.tiles):
+            button.click()
+            assert [b for b in row.tiles if b.isChecked()] == [button], button.text()
+            assert window._collect()["overlay"]["shape"] == button.value
+            assert window._is_dirty() == (button.value != "round"), button.text()
+            assert {tile.icon.icon_shape for tile in styles.tiles} == {button.value}
+            assert styles.value() == "classic", "the shape changed the style"
+            voiced = QAccessible.queryAccessibleInterface(button)
+            assert voiced.role() == QAccessible.Role.RadioButton, voiced.role()
+            assert voiced.text(QAccessible.Text.Name) == button.text()
+            tip = voiced.text(QAccessible.Text.Description)
+            assert window.chk_o_live.text() in tip == row.tiles[0].toolTip(), tip
+        row.tiles[2].click()
+        assert window._apply_values() and not window._is_dirty()
+        stored = json.loads(stub.cfg.path.read_text(encoding="utf-8"))
+        assert stored["overlay"]["shape"] == "card", stored["overlay"]
+    for value, shown in (("line", "line"), ("hexagon", "round"), (None, "round"), ([], "round")):
+        with _window(show=False, shape=value) as (window, _stub):
+            assert window.icon_shape_row.value() == shown, value
+            assert {tile.icon.icon_shape for tile in window.icon_style_row.tiles} == {shown}, value
+            assert window._collect()["overlay"]["shape"] == shown, value
+
+
 def only_the_tile_looked_at_records() -> None:
     """The preview under the pointer or the keyboard focus records, on levels
-    that sound like speech, and no other; it rests when that is over, and all
-    of them once the page is hidden."""
-    from PySide6.QtCore import QTimer
-
+    that sound like speech, and no other, in every shape."""
     from .icon_style_speech import speech
 
-    with _window(show=False) as (window, _stub):
+    for shape in SHAPES:
+        _only_one_records(shape)
+
+    loud = [sum(speech(i / 100)) for i in range(6000)]
+    assert all(0 <= v <= 1 for i in range(600) for v in speech(i / 10))
+    assert max(loud[:30]) > 0.5, "a preview opens on a pause"
+    voiced = [i for i, level in enumerate(loud) if level > 0.05]
+    assert 0.5 < len(voiced) / len(loud) < 0.95, "no pauses, or little else"
+    peaks = sum(loud[i - 1] < loud[i] >= loud[i + 1] for i in voiced[1:-1])
+    assert 3 < peaks / (len(voiced) / 100) < 5, "not the pace of speech"
+
+
+def _only_one_records(shape: str) -> None:
+    """It rests when the pointer or the focus is gone, and all of them once the
+    page is hidden."""
+    from PySide6.QtCore import QTimer
+
+    with _window(show=False, shape=shape) as (window, _stub):
         row = window.icon_style_row
         standard, classic, modern, _fancy = row.tiles
 
         def levels(seconds: float) -> dict[str, tuple]:
             """What each preview was last told, `seconds` into the speech."""
-            row._began = time.monotonic() - seconds
-            row._feed.timeout.emit()
-            return {tile.style_value: tile.icon.anim._levels for tile in row.tiles}
+            row.preview._began = time.monotonic() - seconds
+            row.preview._feed.timeout.emit()
+            return {tile.value: tile.icon.anim._levels for tile in row.tiles}
 
         def expect(style: str | None, when: str) -> None:
             expected = [style] if style else []
-            on = [tile.style_value for tile in row.tiles if tile.icon.anim.recording]
+            on = [tile.value for tile in row.tiles if tile.icon.anim.recording]
             assert on == expected, (when, on)
-            assert row._feed.isActive() == bool(style), when
+            assert row.preview._feed.isActive() == bool(style), when
             one, other = levels(0.1), levels(0.3)
             moved = [name for name in STYLES if one[name] != other[name]]
             assert moved == expected, (when, "fed", moved)
 
         def running() -> list[str]:
-            timers = [(t.style_value, t.icon.findChildren(QTimer)) for t in row.tiles]
+            timers = [(t.value, t.icon.findChildren(QTimer)) for t in row.tiles]
             return [style for style, found in timers if any(timer.isActive() for timer in found)]
 
         assert not running(), "the previews run on a page nobody has opened"
@@ -171,42 +227,114 @@ def only_the_tile_looked_at_records() -> None:
         assert not running(), running()
         expect(None, "page hidden")
 
-    loud = [sum(speech(i / 100)) for i in range(6000)]
-    assert all(0 <= v <= 1 for i in range(600) for v in speech(i / 10))
-    assert max(loud[:30]) > 0.5, "a preview opens on a pause"
-    voiced = [i for i, level in enumerate(loud) if level > 0.05]
-    assert 0.5 < len(voiced) / len(loud) < 0.95, "no pauses, or little else"
-    peaks = sum(loud[i - 1] < loud[i] >= loud[i + 1] for i in voiced[1:-1])
-    assert 3 < peaks / (len(voiced) / 100) < 5, "not the pace of speech"
+
+def wide_previews_play_a_take_as_set() -> None:
+    """A wide preview shows what the settings on the page let the icon show: the
+    clock and the voice, the words one after another only with the live preview,
+    the finished text only with its switch and for the time set there, and then
+    the next take. The round one just goes on recording."""
+    from .icon_style_speech import SENTENCE, take
+
+    ends = [t / 20 for t in range(2000) if take(t / 20)[0] != take((t + 1) / 20)[0]]
+    spoken, transcribed = ends
+    for shape in SHAPES:
+        for live in (True, False):
+            for transcript in (True, False):
+                with _window(shape=shape, live_preview=live, show_preview=transcript,
+                             preview_seconds=9) as (window, _stub):
+                    tile = window.icon_style_row.tiles[1]
+                    preview, icon = window.icon_style_row.preview, tile.icon
+                    when = (shape, live, transcript)
+
+                    def at(seconds: float) -> str:
+                        preview._began = time.monotonic() - seconds
+                        preview._feed.timeout.emit()
+                        return icon.anim.mode
+
+                    _point(tile, True)
+                    if shape == "round":
+                        assert {at(t) for t in (0.5, spoken + 1, transcribed + 9)} == {"recording"}
+                        assert icon.caption.live == "" and icon.caption.clock is None, when
+                        continue
+                    assert at(0.5) == "recording" and icon.caption.live == "", when
+                    assert icon.caption.clock == "0:00", when
+                    heard = []
+                    for step in range(int(spoken * 10)):
+                        assert at(step / 10) == "recording", (when, step)
+                        heard.append(icon.caption.live)
+                    assert icon.caption.clock == f"0:0{int(spoken - 0.1)}", when
+                    texts = list(dict.fromkeys(heard))
+                    if live:
+                        words = SENTENCE.split()
+                        assert texts == [" ".join(words[:n]) for n in range(len(words) + 1)], texts
+                    else:
+                        assert texts == [""], (when, texts)
+                    assert at(spoken + 0.1) == "processing" and not icon.shows_transcript, when
+                    assert icon.caption.live == (SENTENCE if live else ""), when
+                    assert at(transcribed + 0.1) == "idle", when
+                    assert icon.shows_transcript == transcript, when
+                    if transcript:
+                        assert icon.caption.seconds == 9, (when, icon.caption.seconds)
+                        assert at(transcribed + 60) == "idle" and icon.shows_transcript, when
+                        assert time.monotonic() - preview._began > transcribed, (
+                            when, "the next take began before the icon had shown it all",
+                        )
+                        icon._drop_transcript()
+                    # At rest for a moment, then from the start.
+                    preview._feed.timeout.emit()
+                    assert -2 < time.monotonic() - preview._began < -0.5, when
+                    preview._feed.timeout.emit()
+                    assert icon.anim.mode == "idle" and not icon.shows_transcript, when
+                    assert at(0.1) == "recording" and icon.caption.live == "", when
+                    at(transcribed + 0.1)
+                    _point(tile, False)
+                    assert icon.anim.mode == "idle" and not icon.shows_transcript, when
+
+
+def previews_name_the_hotkey() -> None:
+    """At rest a preview says the hotkey of the General page, also one that is
+    not saved yet, and nothing where there is none."""
+    with _window(show=False, shape="card") as (window, _stub):
+        def named() -> set[str]:
+            return {tile.icon.caption.hotkey for tile in window.icon_style_row.tiles}
+
+        assert named() == {"Ctrl+Alt+Space"}, named()
+        window.hotkey_edit.set_combo("<shift>+<f9>")
+        assert named() == {"Shift+F9"}, named()
+        window.hotkey_edit.set_combo("")
+        assert named() == {""}, named()
 
 
 def previews_follow_the_size_at_once() -> None:
-    """"Icon size" resizes the previews while it is still unsaved; the floating
-    icon waits for Apply."""
+    """"Icon size" resizes the previews while it is still unsaved, in every
+    shape; the floating icon waits for Apply."""
+    from .icon_shapes import icon_box
     from .overlay import Overlay, icon_size
 
-    with _window(size="small") as (window, stub):
-        row, combo = window.icon_style_row, window.icon_size_combo
-        overlay = Overlay(stub)
-        try:
-            for size in ("small", "large", "normal"):
-                combo.setCurrentIndex(combo.findData(size))
-                px = icon_size(size)
-                assert {(t.icon.width(), t.icon.height()) for t in row.tiles} == {(px, px)}, size
-                assert overlay.win.width() == icon_size("small"), "changed without Apply"
-        finally:
-            overlay.destroy()
+    for shape in SHAPES:
+        with _window(size="small", shape=shape) as (window, stub):
+            row, combo = window.icon_style_row, window.icon_size_combo
+            overlay = Overlay(stub)
+            try:
+                before = overlay.win.size()
+                for size in ("small", "large", "normal"):
+                    combo.setCurrentIndex(combo.findData(size))
+                    drawn = {(t.icon.width(), t.icon.height()) for t in row.tiles}
+                    assert drawn == {icon_box(shape, icon_size(size))}, (shape, size, drawn)
+                    assert overlay.win.size() == before, "changed without Apply"
+            finally:
+                overlay.destroy()
 
 
 def keyboard_moves_the_selection() -> str | None:
-    """Tab stops once, at the selected tile; the arrow keys select its
-    neighbour, whose preview then records."""
+    """Tab stops once in either row, at the chosen option; the arrow keys choose
+    its neighbour. A style then plays, a shape changes the previews."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
-    with _window(style="classic") as (window, _stub):
-        row = window.icon_style_row
+    with _window(style="classic", shape="line") as (window, _stub):
+        row, shapes = window.icon_style_row, window.icon_shape_row
         window.activateWindow()
         window.icon_size_combo.setFocus()
         QApplication.processEvents()
@@ -219,16 +347,29 @@ def keyboard_moves_the_selection() -> str | None:
 
         # Backwards first: Qt puts that right itself once a tile had the focus.
         assert press("Backtab") is row.tiles[1], "not entered at the selected tile"
+        assert press("Backtab") is shapes.tiles[1], "not to the chosen shape"
+        assert shapes.tiles[1].keyed and row.preview.icon is None, "no focus ring"
         assert press("Backtab") is window.chk_o_fade, "a second stop"
+        assert press("Tab") is shapes.tiles[1], "Tab does not enter at the chosen shape"
+        # Two tiles a line for a wide icon: the arrow keys go up and down as well.
+        assert press("Tab") is row.tiles[1]
+        for key, style in (("Down", "fancy"), ("Left", "modern"), ("Up", "standard"),
+                           ("Right", "classic")):
+            assert press(key).value == style == row.value(), (key, row.value())
+        assert press("Backtab") is shapes.tiles[1]
+        for key, shape in (("Right", "card"), ("Right", "card"), ("Left", "line"),
+                           ("Left", "round"), ("Left", "round")):
+            assert press(key).value == shape == shapes.value(), (key, shapes.value())
+            assert row.tiles[0].icon.icon_shape == shape, key
         assert press("Tab") is row.tiles[1], "Tab does not enter at the selected tile"
-        assert row.recording is row.tiles[1]
+        assert row.preview.icon is row.tiles[1].icon
         assert press("Tab") is window.icon_size_combo, "Tab stops at a second tile"
         assert press("Backtab") is row.tiles[1]
         for key, style in (("Right", "modern"), ("Right", "fancy"), ("Right", "fancy"),
                            ("Left", "modern"), ("Left", "classic"), ("Left", "standard")):
-            assert press(key).style_value == style == row.value(), (key, row.value())
-            assert row.recording is row.current(), key
-        assert press("Backtab") is window.chk_o_fade
+            assert press(key).value == style == row.value(), (key, row.value())
+            assert row.preview.icon is row.current().icon, key
+        assert press("Backtab") is shapes.tiles[0]
     return None
 
 
@@ -292,14 +433,14 @@ def floating_icon_takes_the_style_with_apply() -> None:
 
 
 def search_finds_the_icon_style() -> None:
-    """"Find a setting" knows the row by its label, by the styles and by "look":
-    in the list, in what a screen reader hears of it and for Enter, which lands
-    on the selected tile."""
+    """"Find a setting" knows the rows by their labels, by their options and by
+    words for them: in the list, in what a screen reader hears of it and for
+    Enter, which lands on the chosen option."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
-    with _window(style="fancy") as (window, _stub):
+    with _window(style="fancy", shape="card") as (window, _stub):
         search, row = window.settings_search, window.icon_style_row
         field = window.settings_search_edit
         window._show_page("General")
@@ -321,15 +462,25 @@ def search_finds_the_icon_style() -> None:
         QApplication.processEvents()
         assert window.stack.currentIndex() == window._page_index["Overlay"]
         assert window.focusWidget() is row.tiles[3], window.focusWidget()
+        for term in ("shape", "round", "one line", "Two lines", "wide", "text"):
+            assert "Icon shape — Overlay" in typed(term), term
+        assert typed("wide shape") == ["Icon shape — Overlay"]
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        QApplication.processEvents()
+        assert window.focusWidget() is window.icon_shape_row.tiles[2], window.focusWidget()
 
 
 LIGHT_CHECKS = [
     ("icon style is chosen by tile", style_is_chosen_by_tile),
+    ("icon shape is chosen by button", shape_is_chosen_by_button),
     ("only the icon style looked at records", only_the_tile_looked_at_records),
+    ("wide icon previews play a take as set", wide_previews_play_a_take_as_set),
+    ("icon previews name the hotkey", previews_name_the_hotkey),
     ("icon previews follow the size at once", previews_follow_the_size_at_once),
-    ("arrow keys move the icon style", keyboard_moves_the_selection),
+    ("arrow keys move the icon shape and style", keyboard_moves_the_selection),
     ("floating icon takes the style with Apply", floating_icon_takes_the_style_with_apply),
     ("icon style tiles fit the page", tiles_fit_the_page),
+    ("another icon shape or size keeps the page", another_shape_or_size_keeps_the_page),
     ("tooltip covers no icon style tile", tooltip_covers_no_tile),
     ("settings search finds the icon style", search_finds_the_icon_style),
 ]

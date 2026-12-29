@@ -492,6 +492,10 @@ for quick actions.</p>
 <ul>
 <li><b>Style:</b> choose Standard, Classic, Modern or Fancy under
 <b>Settings → Overlay → Icon style</b>. Point at one to see it record.</li>
+<li><b>Shape:</b> under <b>Icon shape</b>, <b>One line</b> and <b>Two lines</b>
+make the icon three times as wide and show the text in it, without a bubble
+beside it: the finished one after a recording, and the words while you speak
+with <b>Live transcript preview while recording</b> on.</li>
 <li><b>Size &amp; placement:</b> choose small (48&nbsp;px), normal (64&nbsp;px),
 or large (96&nbsp;px) under <b>Settings → Overlay → Icon size</b>. The icon
 remembers which monitor you dragged it to, and an always-on-top watchdog brings
