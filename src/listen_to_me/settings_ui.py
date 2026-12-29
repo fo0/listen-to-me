@@ -535,10 +535,12 @@ class SettingsWindow(QDialog):
         # only on purpose (see done()).
         remembered = getattr(app, "settings_geometry", None)
         if remembered is not None:
+            self.setMinimumHeight(0)  # on a low screen it was left below the 600
             try:
                 self._screen_clamped = bool(self.restoreGeometry(remembered))
             except Exception:
                 log.debug("could not restore the settings window geometry", exc_info=True)
+            self.setMinimumHeight(min(600, self.height()))
         # Whether input_combo holds the enumerated devices or only the
         # placeholder (see _load_devices / _selected_input_device).
         self._devices_loaded = False

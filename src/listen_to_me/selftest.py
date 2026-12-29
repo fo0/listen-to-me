@@ -20132,7 +20132,11 @@ def _settings_window_reopens_as_it_was_left():
 
     The offscreen screen is 800×800, so only the height is compared: Qt fits a
     restored width to the screen (and the 840 minimum then wins), while a
-    height that fits comes back exactly."""
+    height that fits comes back exactly. So does one below the 600 minimum, as
+    a low screen leaves it: the minimum pushed the Save/Cancel row under the
+    taskbar the second time (#574)."""
+    from PySide6.QtCore import QRect
+
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
 
@@ -20152,9 +20156,27 @@ def _settings_window_reopens_as_it_was_left():
         reopened = SettingsWindow(stub)
         try:
             assert reopened._screen_clamped, "a restored size was clamped like the default"
-            assert reopened.height() == 640, reopened.height()
+            assert (reopened.height(), reopened.minimumHeight()) == (640, 600)
         finally:
             reopened.deleteLater()
+
+        class _LowScreen:
+            def availableGeometry(self):
+                return QRect(0, 0, 1093, 566)
+
+        stub.settings_geometry = None
+        first = SettingsWindow(stub)
+        first.screen = lambda: _LowScreen()
+        first.show()
+        app.processEvents()
+        height = first.height()
+        first.done(0)
+        second = SettingsWindow(stub)
+        try:
+            assert height < 566 and second.height() == height, (height, second.height())
+            assert second.minimumHeight() <= height, second.minimumHeight()
+        finally:
+            _delete_now(app, first, second)
         assert "settings_geometry" not in stub.cfg.data
 
 
