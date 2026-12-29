@@ -241,12 +241,14 @@ class RunningWords:
 
     def _shorten(self, layer: _Layer, slot: Slot) -> None:
         """Beside its number a download keeps only the first word if the letters
-        had to be much smaller for all of them."""
+        had to be much smaller for all of them, or too small to read."""
         grid = self._grid
-        font = grid.letters(grid.pixels(slot.size, LEAST_LETTERS), slot.weight)
+        pixels, least = (grid.pixels(size, LEAST_LETTERS) for size in (slot.size, 0.0))
+        font = grid.letters(pixels, slot.weight)
         full = layer.words.text
         wide = QFontMetricsF(font).horizontalAdvance(full) / grid.scale
-        text = full if _MUCH_SMALLER * wide <= slot.right - slot.left else full.partition(" ")[0]
+        narrow = max(_MUCH_SMALLER, least / pixels) * wide
+        text = full if narrow <= slot.right - slot.left else full.partition(" ")[0]
         if text != layer.flows[0].text:
             layer.flows = [Flow(STILL, text, self._ink)]
 
