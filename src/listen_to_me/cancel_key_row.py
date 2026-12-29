@@ -23,7 +23,8 @@ log = logging.getLogger(__name__)
 _INFO = (
     "Discards the running dictation and inserts nothing, like “Cancel recording” in the "
     "tray menu, from any application. The application in front gets the key as well, so Esc "
-    "may close a dialog there. Esc in a window or menu of this app does not cancel. A system "
+    "may close a dialog there. In hold mode prefer an F-key: with Alt held down, Windows "
+    "switches windows on Esc. Esc in a window or menu of this app does not cancel. A system "
     "audio recording is never cancelled this way."
 )
 _TOOLTIP = (

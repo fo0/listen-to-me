@@ -19,8 +19,9 @@ Everything Listen To Me does, in detail. The short version is in the
   hotkey** (Settings → General, empty = off; `Esc`, `F8` or `Ctrl+Alt+C`, say)
   **one key discards a running dictation** from any app, without the way to the
   tray menu. The app in front gets the key too, since a hotkey listener cannot
-  hold it back. It cancels nothing with a further modifier or while the hotkey is
-  paused, `Esc` in a window or menu of this app closes that instead, and a
+  hold it back; in hold mode prefer an F-key, as Windows switches windows on
+  `Ctrl+Alt+Esc`. It cancels nothing with a further modifier or while the hotkey
+  is paused, `Esc` in a window or menu of this app closes that instead, and a
   system-audio recording is never ended by it.
 - **A second hotkey records what the computer plays** — a call, a meeting, a
   video: the playback is transcribed by the same engine and inserted at
