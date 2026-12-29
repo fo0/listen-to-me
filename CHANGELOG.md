@@ -23,8 +23,8 @@ changes at a glance.
   `cloud_model`. (#567)
 - **Live text while you speak, with a cloud engine too.** OpenAI's
   `gpt-live-transcribe` and Google's `gemini-transcribe-live-1` show every word
-  as you say it; with the other models a phrase appears whenever you pause, which
-  about doubles their cost. One switch, the live transcript preview, now also
+  as you say it; with the other models a phrase at a time appears, which about
+  doubles their cost. One switch, the live transcript preview, now also
   below the model on Settings → Engine; while it is on, audio is sent before the
   recording ends. The model list shows the cost with up to three `$`, and its
   prices and recommendation follow the switch. (#569)

@@ -35,8 +35,8 @@ _LIVE_TIP = (
     "The text appears in the bubble while you speak. For that the recording is sent "
     "while you speak, also one you cancel.\n"
     "Full stream: word by word, at the price in the list.\n"
-    "Partial stream: a phrase whenever you pause. The whole recording is sent again at "
-    "the end, which doubles the cost.\n"
+    "Partial stream: a phrase at a time, at least five seconds apart. The whole recording "
+    "is sent again at the end, which doubles the cost.\n"
     "The same switch as on the Overlay page."
 )
 _KEY_TIPS = {
@@ -155,12 +155,10 @@ class CloudEngineFields:
         self.show_button.toggled.connect(self._set_key_shown)
         self.test_button.clicked.connect(self._test)
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
-        self.model_combo.activated.connect(self._on_model_picked)
-        self.model_combo.opened.connect(
-            lambda: self._connections.fetch_once(self._provider)
-        )
+        self.model_combo.activated.connect(lambda _index: self._follow_model(picked=True))
+        self.model_combo.opened.connect(self._on_list_opened)
         connections.changed.connect(self._on_connection_changed)
-        connections.live_changed.connect(lambda _on: self._provider and self._list_models())
+        connections.live_changed.connect(self._on_live_changed)
 
     def _label(self, text: str) -> str:
         return f"{self._prefix} {text}:" if self._prefix else f"{text[0].upper()}{text[1:]}:"
@@ -201,6 +199,7 @@ class CloudEngineFields:
             self._refresh()
         else:
             self.status.setText("")
+        self._follow_model()
 
     def model(self) -> str:
         """The `cloud_model` to store. Of an engine that is not a hosted one,
@@ -218,7 +217,7 @@ class CloudEngineFields:
         who = cloud_providers.provider_name(self._provider)
         if cloud_providers.streams(self._provider, model):
             return f"The recording is sent to {who} while you speak."
-        return f"Each phrase is sent to {who} when you pause, which doubles the cost."
+        return f"Each phrase is sent to {who} while you speak, which doubles the cost."
 
     def problem(self) -> tuple[QWidget, str] | None:
         """What Save has to refuse: the field to fill in, and why."""
@@ -260,10 +259,26 @@ class CloudEngineFields:
     def _on_model_changed(self, _index: int) -> None:
         if self._provider and not self._loading:
             self._models[self._provider] = self.model_combo.model_id()
+        self._follow_model()
 
-    def _on_model_picked(self, _index: int) -> None:
-        streams = cloud_providers.streams(self._provider, self.model_combo.model_id())
-        self._connections.follow_model(self, streams)
+    def _follow_model(self, picked: bool = False) -> None:
+        """Live text follows the main engine's model only: a fallback engine may
+        never run, and the switch would double what the main one costs."""
+        if self.live_row is not None:
+            streams = cloud_providers.streams(self._provider, self.model_combo.model_id())
+            self._connections.follow_model(streams, picked)
+
+    def _on_live_changed(self, _on: bool) -> None:
+        """New prices, but every model where it is: sorted anew under an arrow
+        key that has just picked one, the next would lead back to it."""
+        if self._provider:
+            selected = self.model_combo.model_id()
+            self.model_combo.renew_models(self._connections.models(self._provider, selected))
+
+    def _on_list_opened(self) -> None:
+        if self._provider:
+            self._list_models()  # in the order of the prices now
+            self._connections.fetch_once(self._provider)
 
     def _on_connection_changed(self, provider: str) -> None:
         if provider == self._provider:
@@ -294,8 +309,8 @@ class CloudEngineFields:
         self.destination.set_text(text)
 
     def _list_models(self) -> None:
-        """Fill the dropdown anew and leave the model that is selected in it:
-        live text and what the provider answers change the order, not the choice."""
+        """Fill the dropdown anew, best first, and leave the model that is
+        selected in it."""
         provider = self._provider
         selected = self._models.get(provider, "")
         rows = self._connections.models(provider, selected)

@@ -48,7 +48,7 @@ UNKNOWN = "unknown"  # a name of the user's own that nothing explains
 
 # How a model shows its words while the recording still runs (ADR-0016).
 STREAM = "stream"  # word by word, over one open connection (`cloud_stream`)
-PAUSES = "pauses"  # a phrase at a time: the app sends one whenever the speaker pauses
+PAUSES = "pauses"  # a phrase at a time: the app sends one in a pause of the speaker
 
 
 @dataclass(frozen=True)
@@ -98,8 +98,9 @@ RATING_TIP = (
     f"$ Cost per hour of speech: 1 = up to ${_CHEAP:.2f}, 2 = up to ${_MEDIUM:.2f}, "
     "3 = more.\n"
     "Full stream: with live text on, the words appear while you speak.\n"
-    "Partial stream: with live text on, a phrase appears whenever you pause. Each one is "
-    "sent for the preview and again with the whole recording, which doubles the cost."
+    "Partial stream: with live text on, the words appear phrase by phrase, at least five "
+    "seconds apart. Each phrase is sent for the preview and again with the whole "
+    "recording, which doubles the cost."
 )
 
 # What the dropdown lists before the provider was asked, best first.

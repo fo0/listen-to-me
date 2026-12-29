@@ -56,7 +56,7 @@ class CloudConnections(QObject):
         self._running: dict[str, int] = {}
         self._generation = 0
         self.live_text = bool(cfg["overlay"]["live_preview"])
-        self._live_for: object = None  # whose streaming model switched it on
+        self._live_by_model = False  # a streaming model switched it on, not the user
         self._answered.connect(self._on_answered)
 
     # ----------------------------------------------------------------- values
@@ -85,18 +85,18 @@ class CloudConnections(QObject):
 
     def set_live_text(self, on: bool) -> None:
         if on != self.live_text:
-            self.live_text, self._live_for = on, None
+            self.live_text, self._live_by_model = on, False
             self.live_changed.emit(on)
 
-    def follow_model(self, card: object, streams: bool) -> None:
-        """Somebody chose a model by hand on `card`. One with a stream costs
-        more for nothing but live text, so that goes on with it, and off again
-        with the next one without: left on, it would double what that costs.
-        What the user switched themselves stays."""
-        if streams and not self.live_text:
+    def follow_model(self, streams: bool, picked: bool = False) -> None:
+        """The main engine has another model now, `picked` by hand or not. One
+        with a stream costs more for nothing but live text, so picking it
+        switches that on. As soon as the model has none it goes off again: left
+        on, it would double what that one costs. What the user switched stays."""
+        if picked and streams and not self.live_text:
             self.set_live_text(True)
-            self._live_for = card
-        elif not streams and self._live_for is card:
+            self._live_by_model = True
+        elif not streams and self._live_by_model:
             self.set_live_text(False)
 
     def mirror_live_text(self, box: QCheckBox) -> None:

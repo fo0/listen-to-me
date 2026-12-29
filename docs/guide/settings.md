@@ -114,12 +114,13 @@ pointer. The model decides how it works:
 
 - **Full stream** — the audio is sent while you speak and the words appear as you
   say them. That transcript is the final text, so the recording is paid for once.
-  Selecting such a model ticks the switch, and selecting one without a stream next
-  takes that back. With the switch off it still works, but the audio is sent only
-  after the recording.
-- **Partial stream** — every other model. A phrase is sent and appears whenever
-  you pause. At the end the whole recording is sent again for the final text, so
-  it costs about twice as much.
+  Selecting such a model for the main engine ticks the switch; once the main engine
+  has no such model any more, the app takes that back. With the switch off it still
+  works, but the audio is sent only after the recording.
+- **Partial stream** — every other model. A phrase at a time is sent and appears,
+  at least five seconds apart. At the end the whole recording is sent again for the
+  final text, so it costs about twice as much. Each phrase counts towards the
+  provider's request limit, which is low on a free plan.
 
 | Model                      | Provider | Word error rate | Live text      | Per hour, live text off | Per hour, live text on |
 | -------------------------- | -------- | --------------- | -------------- | ----------------------- | ---------------------- |
