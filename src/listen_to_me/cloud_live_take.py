@@ -157,8 +157,7 @@ class LiveTake:
             self._app.post("preview_text", text)
 
     def _say_it_stopped(self, why: str) -> None:
-        """Else the bubble would stand still on its last words. At the end,
-        because it shows the end of a long text; and for the bubble alone."""
+        """Else the live text would stand still on its last words."""
         if self._running():
             note = f"(live text stopped{why} — still recording)"
-            self._app.post("preview_text", f"{self._shown}\n{note}".lstrip())
+            self._app.post("preview_stopped", (self._shown, note))

@@ -1652,6 +1652,9 @@ class App:
         elif kind == "preview_text":
             if self.overlay is not None and self.state == STATE_RECORDING:
                 self.overlay.show_live(str(payload))
+        elif kind == "preview_stopped":
+            if self.overlay is not None and self.state == STATE_RECORDING:
+                self.overlay.show_live(*payload)
         elif kind == "flash_text":
             if self.overlay is not None and self.cfg["overlay"]["show_preview"]:
                 self.overlay.flash(str(payload))

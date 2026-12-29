@@ -230,8 +230,8 @@ def cloud_phrase_that_fails_loses_nothing() -> None:
         app.record(_speech(4.5), silence(0.9))
         until(lambda: app.shown, "the first phrase")
         app.record(_speech(5, 2), silence(0.9))
-        note = "One.\n(live text stopped: OpenAI is at its limit for this key — still recording)"
-        until(lambda: app.shown[-1] == note, "the note")
+        note = "(live text stopped: OpenAI is at its limit for this key — still recording)"
+        until(lambda: app.shown[-1] == ("One.", note), "the note")
         app.record(_speech(6, 3), silence(0.9), _speech(1, 4))
         assert app.end() == "One. Rest." and len(engine.pieces) == 3
         assert engine.heard(0, 2) == _audible(app.audio)

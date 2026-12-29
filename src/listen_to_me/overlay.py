@@ -1262,11 +1262,12 @@ class Overlay:
 
     # ------------------------------------------------------------- bubble
 
-    def show_live(self, text: str) -> None:
+    def show_live(self, text: str, note: str = "") -> None:
         """Show what was understood so far, on the icon and in the bubble. It
-        stays until the state changes."""
-        self.win.mic.set_live_text(text)
-        self._say_in_bubble(text)
+        stays until the state changes. `note` is about the recording that runs
+        and comes at the end, which is what both show of a long text."""
+        self.win.mic.set_live_text(text, note)
+        self._say_in_bubble(f"{text}\n{note}".strip() if note else text)
 
     def _has_bubble(self) -> bool:
         """Whether text appears in a bubble: beside the round icon, and at the

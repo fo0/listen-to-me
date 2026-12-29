@@ -387,6 +387,8 @@ def texts_reach_the_icon_or_the_bubble() -> None:
     """The icon is told every text in every shape. A bubble appears beside the
     round one and at the mouse pointer, and only there "Listening…" and the like
     can be read: the icon has words of its own for them."""
+    from .app import App
+
     for shape, anchor in itertools.product(_SHAPES, ("icon", "cursor")):
         with _overlay(shape=shape, preview_anchor=anchor, live_preview=True,
                       preview_seconds=9) as (overlay, _stub, _saved):
@@ -406,8 +408,17 @@ def texts_reach_the_icon_or_the_bubble() -> None:
             overlay.show_live("Please check the offer")
             assert caption.live == "Please check the offer", (case, caption.live)
             assert bubble() == ("Please check the offer" if bubbles else None), (case, bubble())
+            app = types.SimpleNamespace(overlay=overlay, state="recording")
+            App._handle(app, "preview_stopped", ("Please check the offer", "(still recording)"))
+            said = "Please check the offer\n(still recording)" if bubbles else None
+            assert bubble() == said, (case, bubble())
+            anim = overlay.win.mic.anim
+            shown = caption.wanted(anim, True).text
+            assert shown == "Please check the offer (still recording)", (case, shown)
 
             overlay.set_state("processing")
+            shown = caption.wanted(anim, True).text
+            assert shown == "Please check the offer", (case, shown)
             assert caption.clock is None, (case, "the clock of the take goes on")
             assert caption.live == "Please check the offer", (case, "words lost")
             assert bubble() == ("Transcribing…" if bubbles else None), (case, bubble())

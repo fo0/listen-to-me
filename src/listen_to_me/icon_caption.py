@@ -58,18 +58,18 @@ class Caption:
     def __init__(self) -> None:
         self.hotkey = ""  # as it is to be read, "" = none
         self.paused = False
-        self.live = ""
+        self.live = self.note = ""  # what was understood, and what is to be known of it
         self.clock: str | None = None  # how long the take or its transcription runs
         self.seconds = 0.0  # how long the transcript is to be seen at least
         self._opening = ("", "")  # of the transcript, for a line and for a card
 
     def begin_take(self) -> None:
-        self.live = ""
+        self.set_live("")
         self.clock = None
         self.drop_transcript()
 
-    def set_live(self, text: str) -> None:
-        self.live = _tail(_one_line(text))
+    def set_live(self, text: str, note: str = "") -> None:
+        self.live, self.note = _tail(_one_line(text)), note
 
     def set_transcript(self, text: str, seconds: float) -> None:
         text = _one_line(text)
@@ -91,7 +91,8 @@ class Caption:
         if anim.mode == PROGRESS:
             return Words(LOAD, _DOWNLOADING, progress_label(anim.progress))
         if anim.mode == RECORDING:
-            return Words(LIVE, self.live) if self.live else None
+            live = f"{self.live} {self.note}".strip()
+            return Words(LIVE, live) if live else None
         # The transcript arrives a moment before the app is done transcribing.
         if self.has_transcript:
             return Words(DONE, self._opening[card])
