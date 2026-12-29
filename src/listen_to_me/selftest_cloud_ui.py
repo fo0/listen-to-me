@@ -127,13 +127,6 @@ def hosted_engine_shows_its_own_rows() -> None:
         assert not fields.status.text(), "the answer was about the old key"
         assert window._collect()["cloud"]["litellm"]["api_key"] == "sk-other"
 
-        # A preview while recording would be one paid request after the other.
-        hint = window._live_preview_hint
-        assert hint.isHidden()
-        window.chk_o_live.setChecked(True)
-        assert not hint.isHidden()
-        window.chk_o_live.setChecked(False)
-
         # OpenAI has no address to enter, and nothing of LiteLLM's is lost.
         pick_backend(window, "openai")
         assert not form.isRowVisible(fields.server_edit) and not fields.key_edit.text()
@@ -315,6 +308,183 @@ def model_dropdown_filters_and_recommends() -> None:
         _delete_now(app, combo)
 
 
+def _providers(cfg) -> None:
+    """The config of somebody with a key for every provider."""
+    _litellm(cfg)
+    cfg["backend"], cfg["cloud_model"] = "google", "gemini-transcribe-1"
+    for provider in ("openai", "google"):
+        cfg["cloud"][provider]["api_key"] = "sk-secret"
+
+
+def _pick_model(combo, name: str) -> None:
+    """Open the list of `combo` and click the model `name`."""
+    combo.showPopup()
+    combo._popup._pick(combo.model().index(combo.findText(name), 0))
+    assert combo.currentText() == name, combo.currentText()
+
+
+def live_text_is_one_switch() -> None:
+    """The Engine page and the Overlay page switch the same setting, only for a
+    hosted main engine on the first. The line on the second says what is sent."""
+    from PySide6.QtWidgets import QCheckBox
+
+    with _window(_providers, _LISTED) as window:
+        fields, form, hint = window.cloud_fields, window._engine_form, window._live_preview_hint
+        box, other = fields.live_row.findChild(QCheckBox), window.chk_o_live
+        assert form.isRowVisible(fields.live_row) and window.fallback_card.cloud_fields.live_row is None
+        assert not box.isChecked() and not other.isChecked() and hint.isHidden()
+        for clicked in (box, other):
+            clicked.click()
+            assert box.isChecked() and other.isChecked()
+            assert window._collect()["overlay"]["live_preview"] is True
+            assert window._collect() != window._saved_snapshot, "waits for Save"
+            clicked.click()
+            assert not box.isChecked() and window._collect() == window._saved_snapshot
+
+        other.click()
+        assert not hint.isHidden() and "doubles" in hint.text(), hint.text()
+        combo = fields.model_combo
+        combo.setCurrentIndex(combo.findText("gemini-transcribe-live-1"))
+        assert "Google Gemini while you speak" in hint.text(), hint.text()
+        pick_backend(window, "openai")
+        assert "OpenAI" in hint.text() and "doubles" in hint.text(), hint.text()
+        pick_backend(window, "litellm")
+        assert hint.isHidden(), "no model yet, so nothing is known"
+        window.cloud_fields.test_button.click()
+        assert "LiteLLM" in hint.text() and not hint.isHidden(), hint.text()
+        box.click()
+        assert hint.isHidden()
+        box.click()
+        pick_backend(window, "faster-whisper")
+        assert hint.isHidden() and not form.isRowVisible(fields.live_row)
+        assert other.isChecked(), "the engine on this PC shows live text as well"
+
+    def stored(cfg) -> None:
+        cfg["overlay"]["live_preview"] = True
+
+    with _window(stored) as window:
+        assert window.cloud.live_text and window._collect() == window._saved_snapshot
+
+
+def live_text_decides_the_prices() -> None:
+    """The switch re-prices and re-orders both lists without a request, and
+    leaves the selected model alone, also one nobody picked."""
+    from . import cloud_providers
+
+    def change(cfg) -> None:
+        _providers(cfg)
+        cfg["vram_fallback"].update(enabled=True, backend="openai", cloud_model="whisper-1")
+
+    with _window(change) as window:
+        def rows(fields) -> dict:
+            combo = fields.model_combo
+            return {combo.itemText(i): combo.itemData(i) for i in range(combo.count())}
+
+        def recommended(fields) -> list:
+            return [name for name, row in rows(fields).items() if row.recommended]
+
+        def no_request(provider) -> None:
+            raise AssertionError(f"asked {provider}")
+
+        main, fallback = window.cloud_fields, window.fallback_card.cloud_fields
+        window.cloud.test = no_request
+        assert recommended(main) == ["gemini-transcribe-1"]
+        assert rows(fallback)["gpt-transcribe"].cost == 1
+        window.chk_o_live.click()
+        assert recommended(main) == ["gemini-transcribe-live-1"]
+        assert rows(main)["gemini-transcribe-1"].note == "Partial stream, about $0.38 / h"
+        assert rows(fallback)["gpt-transcribe"].cost == 2
+        assert (main.model(), fallback.model()) == ("gemini-transcribe-1", "whisper-1")
+        window.chk_o_live.click()
+        assert window._collect() == window._saved_snapshot
+
+    # No model in the config: the one the engine uses then, not the suggestion.
+    def unnamed(cfg) -> None:
+        cfg["backend"], cfg["overlay"]["live_preview"] = "google", True
+
+    with _window(unnamed) as window:
+        assert window.cloud_fields.model() == cloud_providers.selected_model(window.cfg)
+
+    # Suggested when the engine was selected, and it stays when the provider answers.
+    def local(cfg) -> None:
+        cfg["cloud"]["google"]["api_key"] = "sk-secret"
+
+    listed = [("gemini-transcribe-1", None, ""), ("gemini-transcribe-live-1", None, "")]
+    with _window(local, listed) as window:
+        pick_backend(window, "google")
+        window.chk_o_live.click()
+        window.cloud_fields.test_button.click()
+        assert "Connected" in window.cloud_fields.status.text()
+        assert window.cloud_fields.model() == "gemini-transcribe-1", window.cloud_fields.model()
+
+
+def streaming_model_brings_live_text() -> None:
+    """A model with a stream, picked by hand, switches live text on: nothing
+    else is worth its price. Loaded, it does not, and off stays off."""
+
+    def stored(cfg) -> None:
+        _providers(cfg)
+        cfg["cloud_model"] = "gemini-transcribe-live-1"
+        cfg["vram_fallback"].update(enabled=True, backend="openai", cloud_model="gpt-transcribe")
+
+    listed = [("gemini-transcribe-1", None, ""), ("gemini-transcribe-live-1", None, "")]
+    with _window(stored, listed) as window:
+        live, combo = window.chk_o_live, window.cloud_fields.model_combo
+        window.cloud_fields.test_button.click()
+        _pick_model(combo, "gemini-transcribe-live-1")
+        assert not live.isChecked() and window._collect() == window._saved_snapshot
+        _pick_model(combo, "gemini-transcribe-1")
+        assert not live.isChecked(), "a phrase at a time costs double: not by itself"
+        _pick_model(combo, "gemini-transcribe-live-1")
+        assert live.isChecked() and window.cloud_fields.model() == "gemini-transcribe-live-1"
+        live.click()
+        _pick_model(combo, "gemini-transcribe-live-1")
+        window.cloud_fields.test_button.click()
+        assert not live.isChecked(), "switched off by hand"
+
+    listed = [("gpt-transcribe", None, ""), ("gpt-live-transcribe", None, "")]
+    with _window(stored, listed) as window:
+        fallback = window.fallback_card.cloud_fields.model_combo
+        fallback.setCurrentIndex(fallback.findText("gpt-live-transcribe"))
+        assert not window.chk_o_live.isChecked(), "not a choice by hand"
+        _pick_model(fallback, "gpt-transcribe")
+        _pick_model(fallback, "gpt-live-transcribe")
+        assert window.chk_o_live.isChecked()
+
+
+def model_rows_show_what_they_cost() -> None:
+    """Stars, cost and the kind of stream reach a screen reader; every row can
+    be painted at any width, one without a known price too."""
+    from PySide6.QtCore import Qt
+
+    from . import cloud_providers
+    from .cloud_model_combo import CloudModelCombo
+    from .cloud_providers import OTHER, SPEECH, UNKNOWN, CloudModel
+    from .selftest import _delete_now, _ensure_qapp
+
+    app = _ensure_qapp()
+    combo = CloudModelCombo()
+    try:
+        listed = [("gemini-transcribe-1", "audio_transcription", ""), ("own", None, "")]
+        combo.set_models(cloud_providers.models("litellm", listed, live_text=True), "")
+        spoken = [combo.itemData(row, Qt.ItemDataRole.AccessibleTextRole) for row in (0, 1)]
+        assert "3 of 3 stars, cost 2 of 3, Partial stream" in spoken[0], spoken
+        assert "cost" not in spoken[1], spoken
+        combo.show()
+        kinds = [CloudModel(f"{kind}-{cost}", kind, stars, "note", cost > 1, cost == 1, cost)
+                 for kind in (SPEECH, UNKNOWN, OTHER) for stars in (0, 2) for cost in range(4)]
+        for model in kinds:
+            combo.set_models([model, *kinds], model.id)
+            for width in (60, 160, 260, 500):
+                combo.resize(width, 30)
+                assert not combo.grab().isNull()
+        combo.showPopup()
+        combo._popup.compatible.setChecked(False)
+        assert not combo._popup.grab().isNull()
+    finally:
+        _delete_now(app, combo)
+
+
 LIGHT_CHECKS = [
     ("engine dropdown has groups", engine_dropdown_has_groups),
     ("hosted engine shows its own rows", hosted_engine_shows_its_own_rows),
@@ -322,4 +492,8 @@ LIGHT_CHECKS = [
     ("looking around changes nothing", looking_around_changes_nothing),
     ("server text is never HTML", server_text_is_never_html),
     ("model dropdown filters and recommends", model_dropdown_filters_and_recommends),
+    ("live text is one switch", live_text_is_one_switch),
+    ("live text decides the prices", live_text_decides_the_prices),
+    ("streaming model brings live text", streaming_model_brings_live_text),
+    ("model rows show what they cost", model_rows_show_what_they_cost),
 ]

@@ -1,5 +1,5 @@
 """The rows of a hosted engine on Settings → Engine: server, API key with its
-test, model, and where the recordings go (ADR-0015).
+test, model, live text, and where the recordings go (ADR-0015).
 
 The main card and the fallback card each have a set. Both edit the window's one
 `CloudConnections`, so a key entered on one card is there on the other. Main
@@ -8,7 +8,9 @@ thread only, like every widget.
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -28,6 +30,14 @@ from .widgets import InfoButton, make_label_with_info
 _SENT_TIP = (
     "The recording and your initial prompt go to the provider, which bills your key. "
     "Engines on this PC send nothing."
+)
+_LIVE_TIP = (
+    "The text appears in the bubble while you speak. For that the recording is sent "
+    "while you speak, also one you cancel.\n"
+    "Full stream: word by word, at the price in the list.\n"
+    "Partial stream: a phrase whenever you pause. The whole recording is sent again at "
+    "the end, which doubles the cost.\n"
+    "The same switch as on the Overlay page."
 )
 _KEY_TIPS = {
     "openai": "An API key from platform.openai.com. A ChatGPT subscription has none.",
@@ -70,10 +80,27 @@ class _Destination(QWidget):
         self.setFixedHeight(max(InfoButton.SIZE, height))
 
 
+def _live_row(connections: CloudConnections) -> QWidget:
+    """The switch for live text, here as well because it changes what the model
+    above costs."""
+    container = QWidget()
+    row = QHBoxLayout(container)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(6)
+    box = QCheckBox("Live text while you speak")
+    box.setToolTip(_LIVE_TIP)
+    connections.mirror_live_text(box)
+    row.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
+    row.addWidget(InfoButton(_LIVE_TIP, accessible_name="About live text while you speak"))
+    row.addStretch(1)
+    return container
+
+
 class CloudEngineFields:
     """The rows, added to `form` where it stands now by `add_rows` and
     `add_destination`; `show` picks the provider, "" hides them all. `prefix`
-    goes in front of each label ("Fallback")."""
+    goes in front of each label ("Fallback"); the fallback engine's rows have no
+    switch for live text, which is one for both."""
 
     def __init__(self, form: QFormLayout, connections: CloudConnections, cfg, prefix: str = ""):
         self._form = form
@@ -84,8 +111,9 @@ class CloudEngineFields:
         # The model of each provider, so that a look at another one loses none.
         self._stored = str(cfg["cloud_model"] or "").strip()
         self._models: dict[str, str] = {}
+        self._listed = ""  # the provider whose models the dropdown has
         if cloud_providers.is_cloud(cfg["backend"]):
-            self._models[cfg["backend"]] = self._stored
+            self._models[cfg["backend"]] = cloud_providers.selected_model(cfg)
 
         self.server_edit = QLineEdit()
         self.server_edit.setPlaceholderText("e.g. https://litellm.example.com")
@@ -116,6 +144,7 @@ class CloudEngineFields:
         self.model_combo = CloudModelCombo()
         elastic_combo(self.model_combo)
         let_shrink(self.model_combo)
+        self.live_row = None if prefix else _live_row(connections)
         self.destination = _Destination(
             "About recordings the fallback engine sends" if prefix else "About sent recordings"
         )
@@ -126,10 +155,12 @@ class CloudEngineFields:
         self.show_button.toggled.connect(self._set_key_shown)
         self.test_button.clicked.connect(self._test)
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
+        self.model_combo.activated.connect(self._on_model_picked)
         self.model_combo.opened.connect(
             lambda: self._connections.fetch_once(self._provider)
         )
         connections.changed.connect(self._on_connection_changed)
+        connections.live_changed.connect(lambda _on: self._provider and self._list_models())
 
     def _label(self, text: str) -> str:
         return f"{self._prefix} {text}:" if self._prefix else f"{text[0].upper()}{text[1:]}:"
@@ -145,6 +176,8 @@ class CloudEngineFields:
             make_label_with_info(self._label("model"), RATING_TIP, buddy=self.model_combo),
             self.model_combo,
         )
+        if self.live_row is not None:
+            form.addRow("", self.live_row)
 
     def add_destination(self) -> None:
         self._form.addRow("", self.destination)
@@ -159,8 +192,9 @@ class CloudEngineFields:
         self._provider = provider
         shown = bool(provider)
         self._form.setRowVisible(self.server_edit, provider == LITELLM)
-        for field in (self.key_row, self.model_combo, self.destination):
-            self._form.setRowVisible(field, shown)
+        for field in (self.key_row, self.model_combo, self.live_row, self.destination):
+            if field is not None:
+                self._form.setRowVisible(field, shown)
         if shown:
             self.key_edit.setToolTip(_KEY_TIPS.get(provider, ""))
             self.mask_key()
@@ -174,6 +208,17 @@ class CloudEngineFields:
         if not self._provider:
             return self._stored
         return self._models.get(self._provider) or self.model_combo.model_id()
+
+    def live_text_hint(self) -> str:
+        """What live text means for the selected model, in one line; "" while
+        it is off or this is not a hosted engine."""
+        model = self.model() if self._provider else ""
+        if not model or not self._connections.live_text:
+            return ""
+        who = cloud_providers.provider_name(self._provider)
+        if cloud_providers.streams(self._provider, model):
+            return f"The recording is sent to {who} while you speak."
+        return f"Each phrase is sent to {who} when you pause, which doubles the cost."
 
     def problem(self) -> tuple[QWidget, str] | None:
         """What Save has to refuse: the field to fill in, and why."""
@@ -216,6 +261,12 @@ class CloudEngineFields:
         if self._provider and not self._loading:
             self._models[self._provider] = self.model_combo.model_id()
 
+    def _on_model_picked(self, _index: int) -> None:
+        """Somebody chose a model by hand. One with a stream costs more for
+        nothing but live text, so that goes on with it."""
+        if cloud_providers.streams(self._provider, self.model_combo.model_id()):
+            self._connections.set_live_text(True)
+
     def _on_connection_changed(self, provider: str) -> None:
         if provider == self._provider:
             self._refresh()
@@ -233,15 +284,7 @@ class CloudEngineFields:
         )
         self.test_button.setEnabled(state.kind != TESTING)
         self.model_combo.set_state_text("Loading…" if state.kind == TESTING else "")
-        selected = self._models.get(provider, "")
-        rows = self._connections.models(provider, selected)
-        if not selected and any(row.id == self._stored for row in rows):
-            selected = self._stored  # from before a change to an engine on this PC
-        self._loading = True
-        try:
-            self.model_combo.set_models(rows, selected)
-        finally:
-            self._loading = False
+        self._list_models()
         host = cloud_providers.server_name(provider, conn)
         text = f"Recordings are sent to {host or 'this server'}"
         if self._prefix:
@@ -251,3 +294,22 @@ class CloudEngineFields:
         elif not (netutil.verify() or cloud_providers.on_this_pc(provider, conn)):
             text += " without checking its certificate (Settings → General)"
         self.destination.set_text(text)
+
+    def _list_models(self) -> None:
+        """Fill the dropdown anew and leave the model that is selected in it:
+        live text and what the provider answers change the order, not the choice."""
+        provider = self._provider
+        selected = self._models.get(provider, "")
+        rows = self._connections.models(provider, selected)
+        if not selected:
+            # The one from before a change to an engine on this PC, else the one
+            # that was suggested here.
+            suggested = self.model_combo.model_id() if provider == self._listed else ""
+            offered = {row.id for row in rows}
+            selected = next((m for m in (self._stored, suggested) if m in offered), "")
+        self._listed = provider
+        self._loading = True
+        try:
+            self.model_combo.set_models(rows, selected)
+        finally:
+            self._loading = False

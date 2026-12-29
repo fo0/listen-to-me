@@ -14,6 +14,7 @@ import threading
 from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QCheckBox
 
 from . import cloud_providers
 from .cloud_client import CloudError, list_models
@@ -35,9 +36,11 @@ class State:
 
 
 class CloudConnections(QObject):
-    """`changed` names the provider whose values, models or state are new."""
+    """`changed` names the provider whose values, models or state are new,
+    `live_changed` says that live text was switched on or off."""
 
     changed = Signal(str)
+    live_changed = Signal(bool)
     _answered = Signal(int, str, object, str)  # generation, provider, models, error
 
     def __init__(self, cfg, parent=None):
@@ -52,6 +55,7 @@ class CloudConnections(QObject):
         self._states: dict[str, State] = {}
         self._running: dict[str, int] = {}
         self._generation = 0
+        self.live_text = bool(cfg["overlay"]["live_preview"])
         self._answered.connect(self._on_answered)
 
     # ----------------------------------------------------------------- values
@@ -76,6 +80,20 @@ class CloudConnections(QObject):
         self._states.pop(provider, None)
         self.changed.emit(provider)
 
+    # -------------------------------------------------------------- live text
+
+    def set_live_text(self, on: bool) -> None:
+        if on != self.live_text:
+            self.live_text = on
+            self.live_changed.emit(on)
+
+    def mirror_live_text(self, box: QCheckBox) -> None:
+        """Make `box` a switch for live text: the Engine page and the Overlay
+        page each have one, and it decides what a model costs."""
+        box.setChecked(self.live_text)
+        box.toggled.connect(self.set_live_text)
+        self.live_changed.connect(box.setChecked)
+
     # ------------------------------------------------------------ the provider
 
     def state(self, provider: str) -> State:
@@ -85,10 +103,12 @@ class CloudConnections(QObject):
         """The provider's models, or the ones the app knows until it was asked —
         with `selected` among them in any case: it is what the config says."""
         listed = self._listed.get(provider)
-        rows = cloud_providers.models(provider, listed)
+        rows = cloud_providers.models(provider, listed, live_text=self.live_text)
         if selected and all(row.id != selected for row in rows):
             if listed is None:
-                (row,) = cloud_providers.models(provider, [(selected, None, "")])
+                (row,) = cloud_providers.models(
+                    provider, [(selected, None, "")], live_text=self.live_text
+                )
                 row = replace(row, recommended=False)
             else:
                 row = CloudModel(selected, UNKNOWN, note="Not offered by the provider")

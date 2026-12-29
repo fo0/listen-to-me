@@ -1,6 +1,6 @@
 """The model dropdown of a hosted engine: every model with its stars, what it
-costs and whether it is the recommended one, and a "Compatible only" filter
-above the list (ADR-0015).
+costs, how it does live text and whether it is the recommended one, and a
+"Compatible only" filter above the list (ADR-0015).
 
 A `QComboBox` for the closed state, the keyboard and the forms it stands in;
 the list that opens is a popup of its own, because Qt's has no room for a
@@ -36,20 +36,21 @@ COMPATIBLE_TIP = (
     "does; otherwise the app goes by its name."
 )
 _BADGE = "Recommended"
-_STAR = "★"
+_STAR, _DOLLAR = "★", "$"
 _MODEL_ROLE = Qt.ItemDataRole.UserRole
 _GAP = 12
 _MAX_ROWS = 9
-_MIN_POPUP_WIDTH = 500
+_MIN_POPUP_WIDTH = 680  # a name as long as Voxtral's, with its note and the badge
 
 
 def _spoken(model: CloudModel) -> str:
-    """A row for a screen reader: the stars are painted, not text."""
+    """A row for a screen reader: stars and cost are painted, not text."""
     stars = f"{model.stars} of 3 stars" if model.stars else ""
     if not stars and model.kind != OTHER:
         stars = "not rated"
+    cost = f"cost {model.cost} of 3" if model.cost else ""
     recommended = _BADGE.lower() if model.recommended else ""
-    return ", ".join(filter(None, (model.id, recommended, stars, model.note)))
+    return ", ".join(filter(None, (model.id, recommended, stars, cost, model.note)))
 
 
 def _bold(font):
@@ -77,27 +78,44 @@ def _paint_badge(painter: QPainter, right: int, area: QRect, fill: str = "accent
     return pill.left()
 
 
-def _paint_stars(painter: QPainter, right: int, area: QRect, model: CloudModel) -> int:
-    """Its stars ending at `right`, or "not rated"; returns where they begin."""
-    if model.kind == OTHER:
-        return right
-    tokens, metrics = theme.tokens(), painter.fontMetrics()
-    if not model.stars:
-        text = "not rated"
-        width = metrics.horizontalAdvance(text)
-        painter.setPen(QColor(tokens["muted"]))
-        painter.drawText(QRect(right - width, area.top(), width, area.height()), _LEFT, text)
-        return right - width
-    step = metrics.horizontalAdvance(_STAR) + 1
-    left = right - 3 * step
+_LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+
+
+def _marks_width(metrics, mark: str) -> int:
+    return 3 * (metrics.horizontalAdvance(mark) + 1)
+
+
+def _paint_marks(
+    painter: QPainter, right: int, area: QRect, mark: str, count: int, token: str, empty: str
+) -> int:
+    """Three marks ending at `right`, `count` of them in the color `token`, the
+    rest in `empty`; returns where they begin."""
+    tokens, width = theme.tokens(), _marks_width(painter.fontMetrics(), mark)
+    left, step = right - width, width // 3
     for index in range(3):
-        color = tokens["warning"] if index < model.stars else tokens["border"]
-        painter.setPen(QColor(color))
-        painter.drawText(QRect(left + index * step, area.top(), step, area.height()), _LEFT, _STAR)
+        painter.setPen(QColor(tokens[token if index < count else empty]))
+        painter.drawText(QRect(left + index * step, area.top(), step, area.height()), _LEFT, mark)
     return left
 
 
-_LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+def _paint_stars(
+    painter: QPainter, right: int, area: QRect, model: CloudModel, empty: str = "border"
+) -> int:
+    """Its stars ending at `right`, or "not rated"; returns where they begin."""
+    if model.stars:
+        return _paint_marks(painter, right, area, _STAR, model.stars, "warning", empty)
+    text = "not rated"
+    width = painter.fontMetrics().horizontalAdvance(text)
+    painter.setPen(QColor(theme.tokens()["muted"]))
+    painter.drawText(QRect(right - width, area.top(), width, area.height()), _LEFT, text)
+    return right - width
+
+
+def _paint_cost(
+    painter: QPainter, right: int, area: QRect, model: CloudModel, empty: str = "border"
+) -> int:
+    """What it costs, ending at `right`; nothing while the app does not know."""
+    return _paint_marks(painter, right, area, _DOLLAR, model.cost, "success", empty)
 
 
 def _badge_width(metrics) -> int:
@@ -105,7 +123,7 @@ def _badge_width(metrics) -> int:
 
 
 class _RowDelegate(QStyledItemDelegate):
-    """Name, note, stars and badge of one model, in columns."""
+    """Name, note, stars, cost and badge of one model, in columns."""
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 (Qt naming)
         return QSize(_MIN_POPUP_WIDTH, option.fontMetrics.height() + 16)
@@ -138,7 +156,14 @@ class _RowDelegate(QStyledItemDelegate):
         if model.recommended:
             # On the selected row the pill would be the color of the row.
             _paint_badge(painter, right, inner, "accent_soft" if fill != selected else "base")
-        right = _paint_stars(painter, right - slot - _GAP // 2, inner, model) - _GAP
+        right -= slot + _GAP // 2
+        if model.kind != OTHER:  # nothing to rate: the note takes the room
+            empty = "disabled" if fill else "border"  # which the fill would swallow
+            if model.cost:
+                _paint_cost(painter, right, inner, model, empty)
+            right -= _marks_width(option.fontMetrics, _DOLLAR) + _GAP // 2
+            right = _paint_stars(painter, right, inner, model, empty)
+        right -= _GAP
         name_font = _bold(painter.font()) if enabled else painter.font()
         painter.setFont(name_font)
         metrics = painter.fontMetrics()
@@ -231,8 +256,11 @@ class _Popup(QFrame):
     def _pick(self, index: QModelIndex) -> None:
         if index.isValid() and index.flags() & Qt.ItemFlag.ItemIsEnabled:
             self.hide()
-            self._combo.setCurrentIndex(index.row())
-            self._combo.activated.emit(index.row())
+            if index.row() != self._combo.currentIndex():
+                # The same one again is no new choice: live text that was
+                # switched off for it since stays off.
+                self._combo.setCurrentIndex(index.row())
+                self._combo.activated.emit(self._combo.currentIndex())
             self._combo.setFocus(Qt.FocusReason.PopupFocusReason)
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt naming)
@@ -347,12 +375,33 @@ class CloudModelCombo(QComboBox):
         color = self.palette().color(QPalette.ColorRole.PlaceholderText)
         if model is not None:
             text, color = model.id, QColor(theme.tokens()["text"])
-            if model.recommended:
-                right = _paint_badge(painter, right, area) - _GAP // 2
-            right = _paint_stars(painter, right, area, model) - _GAP
+            right = self._paint_rating(painter, area, model) - _GAP
         if not self.isEnabled():
             color = QColor(theme.tokens()["disabled"])
         painter.setPen(color)
         room = right - area.left()
         shown = painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, room)
         painter.drawText(QRect(area.left(), area.top(), room, area.height()), _LEFT, shown)
+
+    @staticmethod
+    def _paint_rating(painter: QPainter, area: QRect, model: CloudModel) -> int:
+        """Badge, cost and stars from the right, without those the name leaves
+        no room for; returns where they begin."""
+        metrics = painter.fontMetrics()
+        parts = []
+        if model.recommended:
+            parts.append((_paint_badge, _badge_width(metrics), ()))
+        if model.cost:
+            parts.append((_paint_cost, _marks_width(metrics, _DOLLAR), (model,)))
+        if model.kind != OTHER:
+            width = _marks_width(metrics, _STAR) if model.stars else (
+                metrics.horizontalAdvance("not rated")
+            )
+            parts.append((_paint_stars, width, (model,)))
+        room = area.width() - _GAP - metrics.horizontalAdvance(model.id)
+        while parts and sum(width + _GAP // 2 for _paint, width, _args in parts) > room:
+            del parts[0]  # the badge first: the open list has it as well
+        right = area.right() + _GAP // 2
+        for paint, _width, args in parts:
+            right = paint(painter, right - _GAP // 2, area, *args)
+        return right
