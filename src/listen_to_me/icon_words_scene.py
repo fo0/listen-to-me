@@ -90,6 +90,8 @@ class Scene:
         if not moved and not self.moving:
             return
         self._stale = True
+        self._ghosts = [ghost for ghost in self._ghosts
+                        if self._now - ghost.since < FADE_SECONDS]
         if self._now >= self._until:
             self._settle()
         elif self._now - seconds < self._full <= self._now:
