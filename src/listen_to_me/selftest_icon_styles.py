@@ -386,8 +386,9 @@ def number_and_words_can_be_read() -> None:
         if shape == "round":
             continue
         widget = _icon(style, state, 96, shape, level=0.9)
-        # Enough for every part of the room, whatever the letters are like.
-        widget.set_live_text("Please check the offer by Friday and let me know so we can plan")
+        # So short that every part of the room has some, whatever the letters are like.
+        widget.set_live_text("so it is up to us to do it as it is on " * 4)
+        _run(widget, 60, 0.9)  # until they are all in
         for step in range(5):
             _run(widget, 5, 0.9)
             contrast = (_contrast(widget, "hint") if state == "idle"
