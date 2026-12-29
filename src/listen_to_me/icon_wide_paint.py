@@ -8,7 +8,7 @@ from collections.abc import Callable
 from functools import lru_cache
 from typing import NamedTuple
 
-from PySide6.QtCore import QPointF, QRectF
+from PySide6.QtCore import QRectF
 from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPainterPath
 
 from .icon_paint import Frame, linear, radial
@@ -94,20 +94,27 @@ def outline(bar: Bar, count: int) -> tuple[Spot, ...]:
     return tuple(track.at(i / count) for i in range(count))
 
 
+@lru_cache(maxsize=16)
+def _angles(bar: Bar, steps: int) -> tuple[float, ...]:
+    """Where the points of `outline` are seen from the middle of `bar`, as
+    shares of a full turn that never go back."""
+    x, y = (bar.left + bar.right) / 2, (bar.top + bar.bottom) / 2
+    angles = [0.0]
+    for spot in outline(bar, steps)[1:]:
+        angles.append(max(angles[-1], math.atan2(spot.y - y, spot.x - x) / math.tau % 1.0))
+    return (*angles, 1.0)
+
+
 def around(bar: Bar, color_at: Callable[[float], QColor], steps: int = 40) -> QBrush:
     """A brush whose colours run along the outline of `bar`: `color_at` gets
     the share of the length. A plain conical gradient goes by angle, which on a
     long bar crams most of its colours into the two ends."""
-    middle = QPointF((bar.left + bar.right) / 2, (bar.top + bar.bottom) / 2)
-    stops = [(0.0, color_at(0.0))]
-    for i, spot in enumerate(outline(bar, steps)):
-        if i:
-            angle = math.atan2(spot.y - middle.y(), spot.x - middle.x()) / math.tau % 1.0
-            stops.append((max(stops[-1][0], angle), color_at(i / steps)))
-    stops.append((1.0, color_at(1.0)))
-    gradient = QConicalGradient(middle, 0.0)
+    gradient = QConicalGradient((bar.left + bar.right) / 2, (bar.top + bar.bottom) / 2, 0.0)
     # Qt counts the angles the other way round.
-    gradient.setStops([(1.0 - at, ink) for at, ink in reversed(stops)])
+    gradient.setStops([
+        (1.0 - angle, color_at(i / steps))
+        for i, angle in reversed(list(enumerate(_angles(bar, steps))))
+    ])
     return QBrush(gradient)
 
 
@@ -139,3 +146,29 @@ def soft_bar(canvas: QPainter, frame: Frame, bar: Bar, stops: list[tuple[float, 
     for x, start_x in ((left, left - reach), (right, right)):
         for y, start_y in ((top, top - reach), (bottom, bottom)):
             canvas.fillRect(QRectF(start_x, start_y, reach, reach), radial(x, y, radius, stops))
+
+
+# ------------------------------------------------------- on whole device pixels
+
+
+def hairline(frame: Frame) -> float:
+    """The thinnest line: a pixel as the widget counts them, in whole device
+    pixels, or it would be a blur of two."""
+    return max(1, int(frame.scale / frame.unit + 0.01)) / frame.scale
+
+
+def whole(frame: Frame, units: float, least: int = 1) -> float:
+    """`units`, rounded to device pixels, at least `least` of them."""
+    return max(least, round(units * frame.scale)) / frame.scale
+
+
+def crisp(frame: Frame, bar: Bar, width: float = 0.0) -> Bar:
+    """`bar`, moved by less than a pixel so that a line of `width` along its
+    outline, or its edge without any, fills whole device pixels."""
+    rect, half = bar.rect, width / 2
+    left, top = (whole(frame, v - half, 0) + half for v in (rect.left(), rect.top()))
+    right, bottom = (whole(frame, v + half, 0) - half for v in (rect.right(), rect.bottom()))
+    radius = min(bar.radius, (bottom - top) / 2)
+    if bar.top == bar.bottom:  # a pill stays one
+        radius = (bottom - top) / 2
+    return Bar(left + radius, right - radius, top + radius, bottom - radius, radius)

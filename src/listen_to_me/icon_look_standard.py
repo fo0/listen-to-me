@@ -34,14 +34,14 @@ _BANDS = (
     ((20.0, 45.0, 5.0), 27.0, 1.05, 4.8),
 )
 
-_HARMONICS = (
+HARMONICS = (
     # (freq, weight, speed, phase)
     (2, 1.0, 0.45, 0.3),
     (3, 0.8, -0.32, 2.0),
     (5, 0.5, 0.58, 4.1),
     (7, 0.25, -0.7, 1.1),
 )
-_HARMONIC_WEIGHT_SUM = sum(h[1] for h in _HARMONICS)
+HARMONIC_WEIGHT_SUM = sum(h[1] for h in HARMONICS)
 _RING_STEPS = 96
 
 
@@ -60,9 +60,9 @@ def _ring_points(cx: float, cy: float, base_r: float, amp_scale: float,
     for i in range(_RING_STEPS):
         angle = (i / _RING_STEPS) * 2.0 * math.pi
         s = 0.0
-        for freq, w, speed, phase in _HARMONICS:
+        for freq, w, speed, phase in HARMONICS:
             s += w * math.sin(freq * angle + t * speed + phase + jitter * freq * 0.25)
-        radii.append(base_r + (s / _HARMONIC_WEIGHT_SUM) * amp_scale)
+        radii.append(base_r + (s / HARMONIC_WEIGHT_SUM) * amp_scale)
 
     for _ in range(2):
         radii = [
@@ -77,25 +77,19 @@ def _ring_points(cx: float, cy: float, base_r: float, amp_scale: float,
     return points
 
 
-def _smooth_closed_path(points: list[tuple[float, float]]) -> QPainterPath:
-    n = len(points)
+def curve_through(points: list[tuple[float, float]]) -> QPainterPath:
+    """A Catmull-Rom curve from the second of `points` to the last but one: the
+    two at the ends only bend it."""
     path = QPainterPath()
-    path.moveTo(QPointF(*points[0]))
-    for i in range(n):
-        p0 = points[(i - 1) % n]
-        p1 = points[i]
-        p2 = points[(i + 1) % n]
-        p3 = points[(i + 2) % n]
-        c1x = p1[0] + (p2[0] - p0[0]) / 6.0
-        c1y = p1[1] + (p2[1] - p0[1]) / 6.0
-        c2x = p2[0] - (p3[0] - p1[0]) / 6.0
-        c2y = p2[1] - (p3[1] - p1[1]) / 6.0
-        path.cubicTo(QPointF(c1x, c1y), QPointF(c2x, c2y), QPointF(p2[0], p2[1]))
-    path.closeSubpath()
+    path.moveTo(*points[1])
+    for p0, p1, p2, p3 in zip(points, points[1:], points[2:], points[3:]):
+        # Plain numbers: a QPointF each would take four times as long.
+        path.cubicTo(p1[0] + (p2[0] - p0[0]) / 6.0, p1[1] + (p2[1] - p0[1]) / 6.0,
+                     p2[0] - (p3[0] - p1[0]) / 6.0, p2[1] - (p3[1] - p1[1]) / 6.0, *p2)
     return path
 
 
-def _ring_colors(anim: IconAnimation) -> list[tuple[float, QColor]]:
+def ring_colors(anim: IconAnimation) -> list[tuple[float, QColor]]:
     """The gradient around the ring: one stretch per band, sharing the ring by
     their energy, with soft transitions in between."""
     t = anim.t
@@ -138,6 +132,18 @@ def _ring_colors(anim: IconAnimation) -> list[tuple[float, QColor]]:
         (wrap_start / 100.0, high),
         (1.0, low),
     ]
+
+
+def draw_microphone(painter: QPainter, unit: float, ink: QColor, least: float = 1.2) -> None:
+    """The glyph around the origin, 21 `unit` high, no line thinner than `least`."""
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(ink)
+    painter.drawRoundedRect(
+        QRectF(-4 * unit, -11 * unit, 8 * unit, 14 * unit), 4 * unit, 4 * unit
+    )
+    painter.setPen(round_pen(ink, max(least, unit * 1.6)))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawPath(mic_stand(7 * unit, -2 * unit, 0.0, 10 * unit, 10 * unit, 5 * unit))
 
 
 class StandardLook:
@@ -200,7 +206,8 @@ class StandardLook:
         max_amp = (min(cx, cy) - ring_width / 2.0 - 0.5) / scale - base_r
         amp_scale = min(amp_scale * size_scale, max(0.0, max_amp))
         points = _ring_points(cx, cy, base_r, amp_scale, t * 0.28, t, anim.jitter)
-        path = _smooth_closed_path(points)
+        path = curve_through([points[-1], *points, *points[:2]])
+        path.closeSubpath()
 
         # Subtle dark backing stroke keeps the coloured ring crisp over
         # bright white applications without looking heavy on dark ones.
@@ -209,7 +216,7 @@ class StandardLook:
         painter.drawPath(path)
 
         gradient = QConicalGradient(QPointF(cx, cy), t * 40.0)
-        for pos, color in _ring_colors(anim):
+        for pos, color in ring_colors(anim):
             gradient.setColorAt(clamp01(pos), color)
         painter.setPen(round_pen(gradient, ring_width))
         painter.setOpacity(0.95 * opacity)
@@ -281,16 +288,6 @@ class StandardLook:
             glyph_color = QColor(COLORS["recording"])
         else:
             glyph_color = QColor(242, 242, 242)
-        unit = mic_r / 12.0
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(glyph_color)
         painter.translate(cx, cy)
-        painter.drawRoundedRect(
-            QRectF(-4 * unit, -11 * unit, 8 * unit, 14 * unit), 4 * unit, 4 * unit
-        )
-        painter.setPen(round_pen(glyph_color, max(1.2, unit * 1.6)))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(
-            mic_stand(7 * unit, -2 * unit, 0.0, 10 * unit, 10 * unit, 5 * unit)
-        )
+        draw_microphone(painter, mic_r / 12.0, glyph_color)
         painter.translate(-cx, -cy)
