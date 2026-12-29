@@ -15,7 +15,7 @@ from .icon_paint import Frame, painting
 from .icon_wide_paint import Bar
 
 
-def crisp(frame: Frame, left: float, top: float, width: float, height: float) -> QRectF:
+def crisp_rect(frame: Frame, left: float, top: float, width: float, height: float) -> QRectF:
     """The rectangle with its edges on whole device pixels: a thin line half a
     pixel off is twice as thick and half as bright."""
     scale = frame.scale
