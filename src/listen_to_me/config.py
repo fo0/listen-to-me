@@ -339,6 +339,10 @@ DEFAULTS: dict = {
         # How the icon is drawn: "standard", "classic", "modern" or "fancy"
         # (icon_styles.ICON_STYLES). Anything else degrades to "standard".
         "style": "standard",
+        # Its outline: "round", or a bar with text in it, "line" with one line
+        # and "card" with two (icon_shapes.ICON_SHAPES). Anything else degrades
+        # to "round".
+        "shape": "round",
         # Paint the icon faded (overlay.IDLE_OPACITY) while the app is idle, so
         # it no longer sits as a solid spot over the window underneath; it
         # turns solid for a take, a transcription, a download and while the
@@ -363,7 +367,8 @@ DEFAULTS: dict = {
         # every string through, and an unknown value must not leave the bubble
         # unplaced (see overlay.preview_anchor).
         "preview_anchor": "icon",
-        # Saved position of the floating icon (null = bottom right). "x"/"y"
+        # Saved position of the floating icon (null = bottom right): of the
+        # round one, whatever `shape` is (icon_shapes.window_at). "x"/"y"
         # are desktop coordinates; "screen" identifies the monitor the icon was
         # left on (EDID identity, else the device name) and "rel_x"/"rel_y" are
         # the position inside that monitor. The monitor anchor is what survives

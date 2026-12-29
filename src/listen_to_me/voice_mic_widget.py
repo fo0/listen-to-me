@@ -1,8 +1,10 @@
-"""Animated microphone icon for the floating overlay (issue #10, #573).
+"""Animated microphone icon for the floating overlay (issue #10, #573, #576).
 
 The widget keeps the time and says what is going on; what that looks like is up
 to the painter of the chosen style (`icon_look_*.py`), which reads the shared
-animation state (`icon_anim.py`).
+animation state (`icon_anim.py`). In a wide shape (`icon_wide_*.py`) the icon
+also shows words (`icon_caption.py`); the round one is told them and has no
+use for them.
 
 The widget does NOT capture the microphone itself. Drive it from outside:
 
@@ -18,18 +20,24 @@ Signal(float, float, float) connection instead of calling it directly.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QTimer, Slot
+from PySide6.QtCore import QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QWidget
 
 from .icon_anim import IconAnimation, clamp01
+from .icon_caption import Caption
 from .icon_look_classic import ClassicLook
 from .icon_look_fancy import FancyLook
 from .icon_look_modern import ModernLook
 from .icon_look_standard import StandardLook
 from .icon_paint import painting
+from .icon_shapes import DEFAULT_ICON_SHAPE, ROUND, icon_shape
 from .icon_styles import DEFAULT_ICON_STYLE, icon_style
+from .icon_wide_classic import ClassicWide
+from .icon_wide_fancy import FancyWide
+from .icon_wide_modern import ModernWide
+from .icon_wide_standard import StandardWide
 
-_TICK_MS_RECORDING = 16  # ~60 fps while the icon follows the live levels
+_TICK_MS_RECORDING = 16  # ~60 fps while the icon follows the live levels or words run
 _TICK_MS_IDLE = 33  # ~30 fps is plenty for the slow idle shimmer
 
 # One painter per entry of `icon_styles.ICON_STYLES` (the self-test compares).
@@ -39,17 +47,29 @@ LOOKS = {
     "modern": ModernLook,
     "fancy": FancyLook,
 }
+WIDE_LOOKS = {
+    "standard": StandardWide,
+    "classic": ClassicWide,
+    "modern": ModernWide,
+    "fancy": FancyWide,
+}
 
 
 class VoiceMicWidget(QWidget):
     """Animated microphone/equalizer icon. See the module doc for integration."""
+
+    # The finished transcript has been shown to its end, or is gone for another
+    # reason: `shows_transcript` is False again.
+    transcript_over = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         self.anim = IconAnimation()
+        self.caption = Caption()
         self.icon_style = DEFAULT_ICON_STYLE
+        self.icon_shape = DEFAULT_ICON_SHAPE
         self._look = LOOKS[DEFAULT_ICON_STYLE]()
         # Opacity the whole icon is painted at (1.0 = solid). The floating icon
         # fades itself while idle when `overlay.fade_when_idle` is on.
@@ -70,17 +90,36 @@ class VoiceMicWidget(QWidget):
         style = icon_style(stored)
         if style != self.icon_style:
             self.icon_style = style
-            # Only the painter in use exists: the others hold no layers and
-            # compute nothing.
-            self._look = LOOKS[style]()
-            self.update()
+            self._change_look()
+
+    def set_icon_shape(self, stored) -> None:
+        """Draw the icon in the shape `stored` stands for (`overlay.shape`, see
+        `icon_shapes.icon_shape`). Whoever owns the widget gives it the size
+        that goes with it (`icon_shapes.icon_box`)."""
+        shape = icon_shape(stored)
+        if shape != self.icon_shape:
+            self.icon_shape = shape
+            if shape == ROUND:
+                self._drop_transcript()
+            self._change_look()
+
+    def _change_look(self) -> None:
+        # Only the painter in use exists: the others hold no layers and compute
+        # nothing.
+        if self.icon_shape == ROUND:
+            self._look = LOOKS[self.icon_style]()
+        else:
+            self._look = WIDE_LOOKS[self.icon_style](self.icon_shape, self.caption, self.anim)
+        self.update()
 
     def set_recording(self, active: bool) -> None:
-        """True while a take runs. The timer is faster then: the picture moves
-        with the voice."""
+        """True while a take runs. The start of one ends whatever was to be
+        read of the last."""
+        if active and not self.anim.recording:
+            self._drop_transcript()
+            self.caption.begin_take()
         self.anim.recording = active
-        if self._timer.isActive():
-            self._timer.start(_TICK_MS_RECORDING if active else _TICK_MS_IDLE)
+        self._keep_pace()
 
     def set_opacity(self, value: float) -> None:
         """Paint the whole icon at `value` (0.0-1.0). Painted, not a window
@@ -117,18 +156,67 @@ class VoiceMicWidget(QWidget):
     def set_levels_full(self, low: float, mid: float, high: float, volume: float) -> None:
         self.anim.set_levels(low, mid, high, volume)
 
+    # ------------------------------------------------- words of the wide shapes
+
+    def set_idle_words(self, hotkey: str, paused: bool = False) -> None:
+        """What an icon at rest says: the hotkey as it is to be read ("" for
+        none), or that it is paused."""
+        self.caption.hotkey, self.caption.paused = hotkey, bool(paused)
+
+    def set_live_text(self, text: str) -> None:
+        """All that was understood of the running take so far. It stays while
+        the take is transcribed; without any the icon shows the voice and the
+        clock."""
+        self.caption.set_live(text)
+
+    def set_clock(self, text: str | None) -> None:
+        """How long the take runs, or its transcription, as it is to be read."""
+        self.caption.clock = text
+
+    def set_transcript(self, text: str, seconds: float) -> None:
+        """Show the finished transcript for `seconds`, longer if it takes longer
+        to run through. The round icon has no room for it and ignores it, a
+        hidden one too."""
+        if self.icon_shape != ROUND and self._timer.isActive():
+            self.caption.set_transcript(text, seconds)
+
+    @property
+    def shows_transcript(self) -> bool:
+        return self.caption.has_transcript
+
+    def _drop_transcript(self) -> None:
+        if self.caption.has_transcript:
+            self.caption.drop_transcript()
+            self.transcript_over.emit()
+
     # ------------------------------------------------------ internal animation
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self._timer.start(_TICK_MS_RECORDING if self.anim.recording else _TICK_MS_IDLE)
+        self._timer.start(_TICK_MS_IDLE)
+        self._keep_pace()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
         self._timer.stop()
+        # Shown again in an hour, nobody waits for it any more.
+        self._drop_transcript()
+
+    def _keep_pace(self) -> None:
+        """Faster while the picture moves with the voice or words run."""
+        lively = self.anim.recording or (self.icon_shape != ROUND and self._look.moving)
+        pace = _TICK_MS_RECORDING if lively else _TICK_MS_IDLE
+        if self._timer.isActive() and self._timer.interval() != pace:
+            self._timer.start(pace)
 
     def _on_tick(self) -> None:
         self.anim.tick()
+        if self.icon_shape != ROUND:
+            had_transcript = self.caption.has_transcript
+            self._look.advance(self.anim)
+            if had_transcript and not self.caption.has_transcript:
+                self.transcript_over.emit()
+        self._keep_pace()
         self.update()
 
     def paintEvent(self, event) -> None:

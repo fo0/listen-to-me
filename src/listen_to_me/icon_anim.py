@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import random
 import time
+from collections import deque
 
 IDLE = "idle"
 RECORDING = "recording"
@@ -26,6 +27,8 @@ _FADE_SECONDS = 0.11  # time constant of the cross-fade between two modes
 _FADE_DONE = 0.004
 _PEAK_FALL = 0.35  # per second: how fast the held peak sinks after a loud word
 _SWEEP_SPEED = 2.0  # rad/s of the sweep that stands for "size unknown"
+BEAT_SECONDS = 0.06  # of the levels a take leaves behind, see `beats`
+_BEATS = 72  # more than any style shows
 
 
 def clamp01(v: float) -> float:
@@ -49,7 +52,8 @@ def progress_label(fraction: float | None) -> str:
     return "…" if fraction is None else f"{int(fraction * 100)}%"
 
 
-def _fade(weight: float, target: float, step: float) -> float:
+def fade(weight: float, target: float, step: float) -> float:
+    """`weight` one `step` (0-1) closer to `target`, and there at last."""
     weight += (target - weight) * step
     return target if abs(target - weight) < _FADE_DONE else weight
 
@@ -80,12 +84,18 @@ class IconAnimation:
         self.jitter = 0.0  # slow random drift, so that no motion repeats
         self.weights = {mode: float(mode == IDLE) for mode in MODES}
         self.take = 0.0  # like a weight: a take runs, seen or under a download
+        # How loud the take was so far, one value per beat, the newest first,
+        # and how much of the next beat is over (0-1).
+        self.beats: deque[float] = deque(maxlen=_BEATS)
+        self.beat = 0.0
 
         self._t0 = time.perf_counter()
         self._levels = (0.0, 0.0, 0.0, 0.0)
         self._levels_time = -999.0
         self._jitter_target = 0.0
         self._next_jitter_time = 0.0
+        self._beats_seen: int | None = None  # of the running take
+        self._loudest = 0.0  # since the last beat
 
     @property
     def mode(self) -> str:
@@ -136,6 +146,7 @@ class IconAnimation:
         self.peak = max(self.volume, self.peak - dt * _PEAK_FALL)
 
         self._fade_modes(dt)
+        self._note_beats(dt)
         recording, processing = self.take, self.weights[PROCESSING]
         turn = dt * (0.35 + 1.5 * recording * (0.4 + self.volume) + 3.4 * processing)
         self.spin += turn
@@ -165,5 +176,24 @@ class IconAnimation:
         shown = self.mode
         step = 1.0 - math.exp(-dt / _FADE_SECONDS)
         for mode, weight in self.weights.items():
-            self.weights[mode] = _fade(weight, float(mode == shown), step)
-        self.take = _fade(self.take, float(self.recording and not self.processing), step)
+            self.weights[mode] = fade(weight, float(mode == shown), step)
+        self.take = fade(self.take, float(self.recording and not self.processing), step)
+
+    def _note_beats(self, dt: float) -> None:
+        if not self.recording:  # what the last take left is still seen while it fades
+            self._beats_seen = None
+            return
+        if self._beats_seen is None:
+            self._beats_seen, self.beat, self._loudest = 0, 0.0, 0.0
+            self.beats.clear()
+        self._loudest = max(self._loudest, self.volume)
+        self.beat += min(dt / BEAT_SECONDS, _BEATS)
+        while self.beat >= 1.0:
+            self.beat -= 1.0
+            self._beats_seen += 1
+            # The level changes slowly from beat to beat. Scattered a little,
+            # neighbours differ like syllables; always in the same way, so that
+            # equal takes look equal.
+            scatter = self._beats_seen * 0.618034 % 1.0
+            self.beats.appendleft(clamp01(self._loudest * (0.5 + 0.85 * scatter)))
+            self._loudest = self.volume
