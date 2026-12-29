@@ -197,7 +197,7 @@ def _download_watcher(model_name: str, model_dir, progress):
     folder = hub_cache_dir(repo, model_dir) if repo else None
     drop_cut_off_downloads(folder)
     total = hub_repo_size(repo) if repo else None
-    return DownloadWatcher(folder, total, progress, label=f"Downloading {model_name}")
+    return DownloadWatcher(folder, total, progress, label=f"Downloading model {model_name}")
 
 
 def _trim_heap() -> None:

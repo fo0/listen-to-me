@@ -339,10 +339,15 @@ DEFAULTS: dict = {
         # How the icon is drawn: "standard", "classic", "modern" or "fancy"
         # (icon_styles.ICON_STYLES). Anything else degrades to "standard".
         "style": "standard",
+        # Its outline: "round", or a bar with text in it, "line" with one line
+        # and "card" with two (icon_shapes.ICON_SHAPES). Anything else degrades
+        # to "round".
+        "shape": "round",
         # Paint the icon faded (overlay.IDLE_OPACITY) while the app is idle, so
         # it no longer sits as a solid spot over the window underneath; it
-        # turns solid for a take, a transcription, a download and while the
-        # pointer is on it. Off by default — the icon every install knows.
+        # turns solid for a take, a transcription, a transcript in it, a download
+        # and while the pointer is on it. Off by default — the icon every install
+        # knows.
         "fade_when_idle": False,
         # Briefly show the transcribed text in a bubble after a recording;
         # overlay.preview_anchor below decides where that bubble appears.
@@ -363,12 +368,13 @@ DEFAULTS: dict = {
         # every string through, and an unknown value must not leave the bubble
         # unplaced (see overlay.preview_anchor).
         "preview_anchor": "icon",
-        # Saved position of the floating icon (null = bottom right). "x"/"y"
+        # Saved position of the floating icon (null = bottom right): of the
+        # round one, whatever `shape` is (icon_shapes.window_at). "x"/"y"
         # are desktop coordinates; "screen" identifies the monitor the icon was
         # left on (EDID identity, else the device name) and "rel_x"/"rel_y" are
         # the position inside that monitor. The monitor anchor is what survives
         # a reboot: desktop coordinates move whenever the arrangement, a
-        # resolution or the primary screen changes — see overlay._screen_key.
+        # resolution or the primary screen changes — see overlay_place._screen_key.
         "x": None,
         "y": None,
         "screen": None,

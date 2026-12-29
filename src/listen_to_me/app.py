@@ -1243,7 +1243,9 @@ class App:
 
         The transcribers' download watchers and the updater call this from
         worker threads, so like notify() it only queues — the floating icon
-        and the tray are updated by the main-thread drain. `label=None` means
+        and the tray are updated by the main-thread drain. `label` begins with
+        what is downloaded, "Downloading model …" or "Downloading update …": a
+        wide icon has room for these two words. `label=None` means
         the download ended and the display goes back to the plain state icon —
         which is why `label` is annotated optional: that sentinel is the whole
         end-of-download protocol, not an accident.
@@ -1652,6 +1654,9 @@ class App:
         elif kind == "preview_text":
             if self.overlay is not None and self.state == STATE_RECORDING:
                 self.overlay.show_live(str(payload))
+        elif kind == "preview_stopped":
+            if self.overlay is not None and self.state == STATE_RECORDING:
+                self.overlay.show_live(*payload)
         elif kind == "flash_text":
             if self.overlay is not None and self.cfg["overlay"]["show_preview"]:
                 self.overlay.flash(str(payload))
@@ -3146,7 +3151,7 @@ class App:
             log.debug("tray progress update failed", exc_info=True)
         if self.overlay is not None:
             try:
-                self.overlay.set_progress(fraction, text)
+                self.overlay.set_progress(fraction, text, "" if payload is None else payload[0])
             except Exception:
                 log.debug("overlay progress update failed", exc_info=True)
 
@@ -3395,6 +3400,7 @@ class App:
             self.overlay.apply_size()
             self.overlay.apply_style()
             self.overlay.apply_fade()
+            self.overlay.refresh_status()
             self.overlay.set_visible(bool(self.cfg["overlay"]["enabled"]))
         laps.lap("icons")
         log.info("settings applied in %s", laps)

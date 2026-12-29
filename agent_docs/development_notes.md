@@ -25,6 +25,10 @@ A named kernel mutex on Windows / an `flock`-ed file on POSIX (`singleinstance.p
 - Any in-app (re)launch of the exe must go through `updater._swap_env()` — a spawned copy otherwise inherits `_MEIPASS2` / `_PYI_*` and dies on startup once the parent's unpack dir is gone.
 - A new dependency with C extensions or data files usually needs a `--collect-all` in `desktop-release.yml`; verify with the built exe's `--selftest`.
 
+## The README's film and pictures
+
+`docs/images/` holds recordings of the real app on a `windows-latest` runner, not drawings: `dictation.webp` (the film), `dictation-still.webp` (shown instead to people who asked for less motion) and `icon-styles.webp`. In the film a real dictation runs, from the pressed hotkey to the text in Notepad; only the microphone is a stand-in that hears a synthetic voice, and the lit keys belong to the background of the scene. The icons of `icon-styles.webp` play the made-up take of the previews in Settings → Overlay. When the icon changes its looks, record them again: commit `92b7d63` holds the workflow, its scripts and the steps (`scripts/tmp_windows/README.md`). The film shown ends at 14.0 s, and a red job there only says that the live text of its take stopped inside a sentence: its pictures are uploaded all the same.
+
 ## Local Windows build
 
 Normally CI's job — run locally only when debugging packaging:

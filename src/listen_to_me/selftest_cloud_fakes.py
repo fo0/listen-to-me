@@ -268,8 +268,8 @@ class FakeApp:
     def _take_active(self, take: int) -> bool:
         return self.state == "recording" and take == self._recording_id
 
-    def post(self, event: str, text: str) -> None:
-        assert event == "preview_text", event
+    def post(self, event: str, text) -> None:
+        assert event in ("preview_text", "preview_stopped"), event
         self.shown.append(text)
 
     def record(self, *parts: array) -> None:

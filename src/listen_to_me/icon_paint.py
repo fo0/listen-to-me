@@ -1,9 +1,10 @@
 """Drawing helpers the styles of the floating icon share.
 
 The styles other than the standard one draw on a canvas of 64 x 64 units with
-the origin in the middle, whatever the size of the icon on the screen is.
-`Frame` provides that canvas and keeps the layers that look the same in every
-frame, so that only what really moves is drawn 30 to 60 times a second.
+the origin in the middle, whatever the size of the icon on the screen is; the
+wide shapes (`icon_wide.py`) use the same units on a longer canvas. `Frame`
+provides that canvas and keeps the layers that look the same in every frame, so
+that only what really moves is drawn 30 to 60 times a second.
 """
 
 from __future__ import annotations
@@ -197,10 +198,16 @@ class Frame:
     pixel by pixel, which is several times faster than drawing or scaling it.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, width: float = UNITS, height: float = UNITS,
+                 left: float = -UNITS / 2.0, top: float = -UNITS / 2.0) -> None:
+        """A canvas of `width` x `height` units whose top left corner is at
+        `left`/`top`. Without any: the round icon's, its origin in the middle."""
+        self._width, self._height = width, height
+        self._left, self._top = left, top
+        self.unit = 0.0  # pixels per unit as the widget counts them
         self.scale = 0.0  # device pixels per unit
-        # How far from the middle anything may be drawn, in units: the
-        # outermost pixel stays empty, or the icon would look cut off.
+        # How far from the middle the round icon may be drawn, in units: the
+        # outermost pixel stays empty, or it would look cut off.
         self.reach = 0.0
         self._image = QImage()
         self._layers: dict[str, tuple[Hashable, QImage]] = {}
@@ -209,35 +216,38 @@ class Frame:
               draw: Callable[[QPainter], None]) -> None:
         """Let `draw` paint the picture, then put it in the middle of
         `width` x `height` with `opacity`."""
-        size = min(width, height)
+        # The edge the round icon would have here, whatever the shape is.
+        size = min(width * UNITS / self._width, height * UNITS / self._height)
         # Read from the painter, not from the widget: a picture of the icon can
         # be asked for in another resolution than the screen's.
         ratio = painter.deviceTransform().m11()
-        pixels = math.ceil(size * ratio - 0.001)
-        if pixels < 1:
+        scale = size * ratio / UNITS
+        wide, high = (math.ceil(units * scale - 0.001) for units in (self._width, self._height))
+        if wide < 1 or high < 1:
             return
-        if self.scale != size * ratio / UNITS:
+        if self.scale != scale:
             # Another size, or a screen with another scaling: every kept layer
             # was made for the old one.
-            self.scale = size * ratio / UNITS
+            self.unit, self.scale = size / UNITS, scale
             self.reach = UNITS / 2.0 - 1.0 / self.scale
             self._layers.clear()
-            self._image = QImage(pixels, pixels, QImage.Format.Format_ARGB32_Premultiplied)
+            self._image = QImage(wide, high, QImage.Format.Format_ARGB32_Premultiplied)
         self._image.setDevicePixelRatio(1.0)
         self._image.fill(Qt.GlobalColor.transparent)
         self._draw_on(self._image, draw, painter.font())
         self._image.setDevicePixelRatio(ratio)
         painter.setOpacity(opacity)
         painter.drawImage(
-            QPointF((width - size) / 2.0, (height - size) / 2.0), self._image
+            QPointF((width - self._width * size / UNITS) / 2.0,
+                    (height - self._height * size / UNITS) / 2.0),
+            self._image,
         )
 
     def _draw_on(self, image: QImage, draw: Callable[[QPainter], None], font: QFont) -> None:
         with painting(image) as canvas:
             canvas.setFont(font)
             canvas.setRenderHint(QPainter.RenderHint.Antialiasing)
-            middle = self.scale * UNITS / 2.0
-            canvas.translate(middle, middle)
+            canvas.translate(-self._left * self.scale, -self._top * self.scale)
             canvas.scale(self.scale, self.scale)
             draw(canvas)
 
@@ -258,11 +268,13 @@ class Frame:
         if zoom == 1.0:
             canvas.drawImage(0, 0, kept[1])
         else:
-            size = self.scale * UNITS
-            edge = size * (1.0 - zoom) / 2.0
-            covered = self._image.width() * zoom
+            shrunk = self.scale * (1.0 - zoom) / 2.0
             canvas.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            canvas.drawImage(QRectF(edge, edge, covered, covered), kept[1])
+            canvas.drawImage(
+                QRectF(self._width * shrunk, self._height * shrunk,
+                       self._image.width() * zoom, self._image.height() * zoom),
+                kept[1],
+            )
             canvas.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         canvas.setWorldMatrixEnabled(True)
         canvas.setOpacity(before)

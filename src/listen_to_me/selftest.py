@@ -29,8 +29,13 @@ from .selftest_cloud_live_guard import LIGHT_CHECKS as _CLOUD_LIVE_GUARD_CHECKS
 from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHECKS
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
+from .selftest_icon_shapes import LIGHT_CHECKS as _ICON_SHAPE_CHECKS
+from .selftest_icon_shapes_text import LIGHT_CHECKS as _ICON_SHAPE_TEXT_CHECKS
 from .selftest_icon_style_row import LIGHT_CHECKS as _ICON_STYLE_ROW_CHECKS
 from .selftest_icon_styles import LIGHT_CHECKS as _ICON_STYLE_CHECKS
+from .selftest_icon_wide import LIGHT_CHECKS as _ICON_WIDE_CHECKS
+from .selftest_icon_words import LIGHT_CHECKS as _ICON_WORDS_CHECKS
+from .selftest_icon_words_read import LIGHT_CHECKS as _ICON_WORDS_READ_CHECKS
 from .selftest_plain_box import message_boxes_show_typed_text
 
 
@@ -2046,6 +2051,12 @@ def _history_preview_cuts_long_transcripts():
     token = "x" * (PREVIEW_CHARS * 2)  # one unbreakable token, no spaces at all
     shown, truncated = preview_text(token)
     assert truncated and shown.startswith("x" * 20), shown[:30]
+
+    # Japanese has a blank only here and there. One near the start must not cost
+    # the row everything behind it.
+    unspaced = "こんにちは " + "日本語のテキストは続きます。" * PREVIEW_CHARS
+    shown, truncated = preview_text(unspaced)
+    assert truncated and len(shown) > PREVIEW_CHARS // 2, shown
 
     # Untrusted input: history.json is hand-editable, so a non-string must not
     # raise here — the row would take the whole page with it.
@@ -16032,7 +16043,8 @@ def _parakeet_progress_counts_the_missing_files():
                     with open(folder / "bytes.incomplete", "wb") as file:
                         file.truncate(expected * mb // 2)
                     watcher._report()
-                    assert reports[0][1] == 0.5, (where, reports)
+                    said = (f"Downloading model {model.title}", 0.5)
+                    assert reports[0][:2] == said, (where, reports)
         finally:
             progress.hub_cache_dir = saved_cache_dir
             if saved_hub is None:
@@ -16069,17 +16081,26 @@ def _cut_off_download_leaves_nothing_behind():
         blobs = folder / "blobs"
 
         def whisper():
-            seen["total"] = transcriber._download_watcher("org/name", None, report)._total
+            watcher = transcriber._download_watcher("org/name", None, report)
+            seen["total"], seen["label"] = watcher._total, watcher._label
 
         def openvino():
             cfg = dict(model="tiny", openvino_precision="int8", openvino_device="CPU", model_dir="")
             transcriber_openvino.OpenVinoTranscriber(cfg).ensure_loaded(progress=report)
+            seen["OpenVINO label"] = watchers[-1]._label
 
         def parakeet():
             transcriber_parakeet._download_watcher(MODELS[DEFAULT_MODEL], "int8", tmp, report)
 
         def report(*_args):
             pass
+
+        watchers: list = []
+
+        class Watcher(progress.DownloadWatcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                watchers.append(self)
 
         hub = types.ModuleType("huggingface_hub")
         hub.snapshot_download = snapshot_download
@@ -16089,6 +16110,7 @@ def _cut_off_download_leaves_nothing_behind():
         fakes = {"huggingface_hub": hub, "openvino_genai": genai}
         saved = {name: sys.modules.get(name) for name in fakes}
         patched = [
+            (progress, "DownloadWatcher", Watcher),
             (progress, "hub_cache_dir", lambda _repo, _cache_dir=None: folder),
             (progress, "hub_repo_size", lambda *_args, **_kwargs: 8 * mb),
             (transcriber_parakeet, "model_path", lambda *_args: str(folder)),
@@ -16120,6 +16142,9 @@ def _cut_off_download_leaves_nothing_behind():
     # Gone before the download and before the percentage is worked out.
     assert old not in seen["OpenVINO"], seen
     assert seen["total"] == 5 * mb, seen
+    assert seen["label"] == "Downloading model org/name", seen
+    said = "Downloading model OpenVINO/whisper-tiny-int8-ov"
+    assert seen["OpenVINO label"] == said, seen
     progress.drop_cut_off_downloads(None)  # a model whose folder is unknown
     progress.drop_cut_off_downloads(folder)  # one that was never downloaded
 
@@ -17711,7 +17736,7 @@ def _overlay_position_is_anchored_to_its_monitor():
     from PySide6.QtCore import QPoint
     from PySide6.QtGui import QGuiApplication
 
-    from listen_to_me import overlay as overlay_module
+    from listen_to_me import overlay_place
     from listen_to_me.overlay import Overlay
 
     # The identity itself: EDID fields when the driver reports them, the device
@@ -17734,7 +17759,7 @@ def _overlay_position_is_anchored_to_its_monitor():
         def name(self):
             return self._v[3]
 
-    key = overlay_module._screen_key
+    key = overlay_place._screen_key
     assert key(_FakeScreen("DEL", "U2723QE", "ABC123", r"\\.\DISPLAY2")) == "DEL|U2723QE|ABC123"
     assert key(_FakeScreen(name=r"\\.\DISPLAY2")) == r"\\.\DISPLAY2"
     assert key(_FakeScreen()) == ""
@@ -17742,7 +17767,7 @@ def _overlay_position_is_anchored_to_its_monitor():
     screen = QGuiApplication.primaryScreen()
     geo = screen.geometry()
     home = (geo.left() + 40, geo.top() + 60)
-    overlay_module._screen_key = lambda _s: "TEST-MONITOR"
+    overlay_place._screen_key = lambda _s: "TEST-MONITOR"
     try:
         with tempfile.TemporaryDirectory() as tmp:
             stub = _StubApp(Path(tmp))
@@ -17767,7 +17792,7 @@ def _overlay_position_is_anchored_to_its_monitor():
                 # absolute position is off every screen, the anchor still finds
                 # the monitor and the icon lands where the user put it.
                 ocfg["x"], ocfg["y"] = -4000, -4000
-                assert overlay._apply_saved_position()
+                assert overlay.place._apply_saved()
                 assert (overlay.win.x(), overlay.win.y()) == home
 
                 # The monitor is not there (yet) — the logon race. The icon is
@@ -17775,31 +17800,31 @@ def _overlay_position_is_anchored_to_its_monitor():
                 # given up on: the retry picks it up as soon as that monitor
                 # answers.
                 ocfg["screen"] = "not-connected"
-                assert not overlay._apply_saved_position()
-                overlay._restore_position()
-                assert overlay._on_any_screen(), "the icon was parked off screen"
-                assert overlay._place_timer.isActive(), "the saved position was given up on"
+                assert not overlay.place._apply_saved()
+                overlay.place.restore()
+                assert overlay.place.on_any_screen(), "the icon was parked off screen"
+                assert overlay.place._timer.isActive(), "the saved position was given up on"
                 ocfg["screen"] = "TEST-MONITOR"  # …the monitor comes up
-                overlay._retry_place()
+                overlay.place._retry()
                 assert (overlay.win.x(), overlay.win.y()) == home
-                assert not overlay._place_timer.isActive()
+                assert not overlay.place._timer.isActive()
 
                 # A monitor that never returns must not leave a timer running:
                 # the retry is bounded, and later hot-plug arrives as a screen
                 # signal instead.
                 ocfg["screen"] = "not-connected"
-                overlay._restore_position()
-                for _ in range(overlay_module._PLACE_RETRY_LIMIT):
-                    overlay._retry_place()
-                assert not overlay._place_timer.isActive()
+                overlay.place.restore()
+                for _ in range(overlay_place._RETRY_LIMIT):
+                    overlay.place._retry()
+                assert not overlay.place._timer.isActive()
 
                 # Dragging settles it: what the user just chose must not be
                 # overwritten by a pending restore of the older position.
-                overlay._restore_position()
-                assert overlay._place_timer.isActive()
+                overlay.place.restore()
+                assert overlay.place._timer.isActive()
                 overlay.win.move(geo.left() + 10, geo.top() + 10)
                 overlay.save_position()
-                assert not overlay._place_timer.isActive()
+                assert not overlay.place._timer.isActive()
                 assert ocfg["screen"] == "TEST-MONITOR"
 
                 # A position saved before the anchor existed (upgrade): it is
@@ -17825,8 +17850,8 @@ def _overlay_position_is_anchored_to_its_monitor():
                 ocfg["screen"] = "not-connected"
                 overlay.win.move(*home)
                 overlay.win._drag_start = (QPoint(0, 0), QPoint(*home))
-                overlay._restore_position()
-                overlay._retry_place()
+                overlay.place.restore()
+                overlay.place._retry()
                 assert (overlay.win.x(), overlay.win.y()) == home, "the drag was overruled"
                 overlay.win._drag_start = None
 
@@ -17835,8 +17860,8 @@ def _overlay_position_is_anchored_to_its_monitor():
                 # so nothing type-checks them on load).
                 ocfg["x"], ocfg["y"] = "left", None
                 ocfg["screen"], ocfg["rel_x"], ocfg["rel_y"] = 17, float("inf"), 2**40
-                overlay._restore_position()
-                assert overlay._on_any_screen()
+                overlay.place.restore()
+                assert overlay.place.on_any_screen()
 
                 # A running download takes over the icon and the tooltip, and
                 # keeps them across a state change — the model is fetched
@@ -17856,7 +17881,7 @@ def _overlay_position_is_anchored_to_its_monitor():
             finally:
                 overlay.destroy()
     finally:
-        overlay_module._screen_key = key
+        overlay_place._screen_key = key
 
 
 def _overlay_icon_size_follows_the_setting():
@@ -17870,6 +17895,7 @@ def _overlay_icon_size_follows_the_setting():
     the size it is really drawn at.
     """
     from listen_to_me.overlay import ICON_SIZES, Overlay, icon_size
+    from listen_to_me.overlay_place import _default_corner
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
 
@@ -17922,7 +17948,8 @@ def _overlay_icon_size_follows_the_setting():
             from PySide6.QtGui import QGuiApplication
 
             geo = QGuiApplication.primaryScreen().availableGeometry()
-            assert (overlay.win.x(), overlay.win.y()) == overlay._default_corner(geo)
+            corner = _default_corner(icon_size("small"), geo)
+            assert (overlay.win.x(), overlay.win.y()) == corner
             assert ocfg["x"] is None and ocfg["y"] is None
         finally:
             overlay.destroy()
@@ -18005,6 +18032,23 @@ def _overlay_fades_while_idle():
             assert overlay.win.hovered and mic._opacity == 1.0, "solid under the pointer"
             QApplication.sendEvent(overlay.win, QEvent(QEvent.Type.Leave))
             assert not overlay.win.hovered and mic._opacity == IDLE_OPACITY
+            # A bar with the transcript in it, until that is over.
+            ocfg["shape"] = "line"
+            overlay.apply_size()
+            overlay.set_visible(True)
+            assert mic._opacity == IDLE_OPACITY
+            overlay.set_state("processing")
+            overlay.flash("Please check the offer.")
+            overlay.set_state("idle")
+            assert mic._opacity == 1.0, "a transcript to be read is never faded"
+            mic.drop_transcript()  # what the icon does once it has run through
+            assert mic._opacity == IDLE_OPACITY, "solid for good after a transcript"
+            overlay.flash("Please check the offer.")
+            assert mic._opacity == 1.0, "a transcript that arrives at rest is faded"
+            overlay.set_visible(False)
+            ocfg["shape"] = "round"
+            overlay.apply_size()
+            assert mic._opacity == IDLE_OPACITY
             ocfg["fade_when_idle"] = False
             overlay.apply_fade()
             assert mic._opacity == 1.0 and peak_alpha(mic) == solid
@@ -18412,6 +18456,13 @@ def _overlay_preview_anchor_places_the_bubble():
         got = icon_bubble_position(icon_x, icon_y, width, height, geo)
         assert got == expected, (geo, icon_x, icon_y, width, height, got, expected)
 
+    # Beside a bar, 192 px wide and 44 high: centred on it, as close to it as
+    # to the round icon, and above it at the bottom.
+    for icon_x, icon_y, expected in ((400, 300, (336, 352)), (400, 750, (336, 682)),
+                                     (0, 0, (4, 52)), (808, 300, (676, 352))):
+        got = icon_bubble_position(icon_x, icon_y, 320, 60, _GEO, 192, 44)
+        assert got == expected, (icon_x, icon_y, got, expected)
+
     # --- the cursor anchor: inside the screen, off the pointer ---------
     def _placed(px, py, width, height, geo, *, clears=True):
         x, y = cursor_bubble_position(px, py, width, height, geo)
@@ -18603,6 +18654,19 @@ def _overlay_preview_follows_the_pointer():
                 assert _bubble_at() != icon_bubble_position(
                     overlay.win.x(), overlay.win.y(), width, height, geo
                 ), show.__name__
+
+            # No pointer to be had: beside the icon, below a bar as well.
+            real_cursor_pos, overlay._cursor_pos = overlay._cursor_pos, lambda: None
+            for shape in ("line", "round"):
+                ocfg["shape"] = shape
+                overlay.apply_size()
+                overlay.show_live("the same bubble, wherever it is drawn")
+                box = overlay.win.geometry()
+                assert _bubble_at() == icon_bubble_position(
+                    box.x(), box.y(), *_bubble_size(), geo, box.width(), box.height()
+                ), shape
+            overlay._cursor_pos = real_cursor_pos
+            overlay.reposition_bubble()
 
             # --- the tick moves only what moved ---------------------------
             placements = []
@@ -19550,7 +19614,7 @@ def _transcription_is_counted():
             assert overlay.win.toolTip() == overlay.win.accessibleDescription()
 
             shown: list[str] = []
-            overlay.show_live = shown.append
+            overlay._say_in_bubble = shown.append
             overlay._bubble_visible = lambda: True
             overlay.set_elapsed(73)
             assert shown == ["Transcribing for 1:13…"], shown
@@ -28073,6 +28137,7 @@ def _gui_construction():
         window._on_update_progress(50 * 1024 * 1024, 200 * 1024 * 1024)
         assert window.update_progress.value() == 25
         assert "50.0 MB of 200.0 MB" in window.update_status.text()
+        assert stub.progress_reports[-1][:2] == ("Downloading update v2026.07.30.1", 0.25)
         window._on_update_progress(1024 * 1024, 0)  # unknown total → indeterminate
         assert window.update_progress.maximum() == 0
         assert "1.0 MB so far" in window.update_status.text()
@@ -28182,7 +28247,7 @@ def _gui_construction():
         # fires no screenAdded/Removed signal) is brought back by the tick.
         overlay.win.move(-4000, -4000)
         overlay._watchdog_tick()
-        assert overlay._on_any_screen(), "the tick did not rescue a stranded icon"
+        assert overlay.place.on_any_screen(), "the tick did not rescue a stranded icon"
         _healthy_tick()  # healthy again → the episode ends
 
         # A drag in progress is proof the icon is on screen — and a repair
@@ -28324,8 +28389,10 @@ def _gui_construction():
         # "never moved" cannot drift apart.
         from PySide6.QtGui import QGuiApplication as _QGuiApp
 
-        assert (overlay.win.x(), overlay.win.y()) == overlay._default_corner(
-            _QGuiApp.primaryScreen().availableGeometry()
+        from listen_to_me.overlay_place import _default_corner
+
+        assert (overlay.win.x(), overlay.win.y()) == _default_corner(
+            overlay.win.width(), _QGuiApp.primaryScreen().availableGeometry()
         )
 
         dialog = HotkeyCaptureDialog(None)
@@ -28391,7 +28458,7 @@ def _gui_construction():
         gen = window._diag_gen
         window._on_model_progress(gen, 50 * 1024 * 1024, 200 * 1024 * 1024)
         assert window.diag_progress.value() == 25
-        assert stub.progress_reports[-1][1] == 0.25
+        assert stub.progress_reports[-1][:2] == ("Downloading model small", 0.25)
         # An unknown total means an indeterminate bar and no percentage.
         window._on_model_progress(gen, 50 * 1024 * 1024, 0)
         assert window.diag_progress.maximum() == 0
@@ -33542,6 +33609,11 @@ _LIGHT_CHECKS = [
     ("card title stands above its card", _card_title_stands_above_its_card),
     ("voice mic widget", _voice_mic_widget),
     *_ICON_STYLE_CHECKS,
+    *_ICON_SHAPE_CHECKS,
+    *_ICON_SHAPE_TEXT_CHECKS,
+    *_ICON_WORDS_CHECKS,
+    *_ICON_WORDS_READ_CHECKS,
+    *_ICON_WIDE_CHECKS,
     ("overlay position is anchored to its monitor", _overlay_position_is_anchored_to_its_monitor),
     ("overlay icon size follows the setting", _overlay_icon_size_follows_the_setting),
     ("overlay fades while idle", _overlay_fades_while_idle),

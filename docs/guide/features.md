@@ -124,18 +124,15 @@ Everything Listen To Me does, in detail. The short version is in the
   as F9 on any platform, and so does the keybind of an app muted by
   **push-to-mute**).
 - **Floating status icon** — a small animated always-on-top icon you can drag
-  anywhere, in one of four styles and three sizes (Settings → Overlay → _Icon
-  style_, _Icon size_) and, if you like, faded while idle (_Fade the icon while
-  idle_ — solid again while recording, transcribing or under the pointer).
-  **Standard** is a wavy equalizer ring that shimmers gently while idle, pulses
-  with your live microphone levels while recording, and shows an orange mic glyph
-  while transcribing. **Classic** is a studio microphone in a ring of LEDs that
-  shows the level, **Modern** a flat tile whose colour shows the state and whose
-  microphone becomes a waveform while you speak, **Fancy** a glass ball that
-  glows and swirls with your voice. Click it to start/stop, right-click for a menu — whose
-  entries follow the state like the tray menu's do, so the first one says
-  whether it starts or stops the take and **Cancel recording** only appears
-  while there is one to cancel. **Record system audio** is in that menu too,
+  anywhere, in [four styles and three shapes](#the-floating-icon-styles-and-shapes),
+  two of them with the text in the icon itself, and in three sizes (Settings →
+  Overlay → _Icon size_). If you like, it is faded while idle (_Fade the icon
+  while idle_ — solid again while recording, transcribing, showing a transcript
+  or under the pointer).
+  Click it to start/stop, right-click for a menu — whose entries follow the
+  state like the tray menu's do, so the first one says whether it starts or
+  stops the take and **Cancel recording** only appears while there is one to
+  cancel. **Record system audio** is in that menu too,
   so the second source can be used once without giving up a global hotkey for
   it. **Hide floating icon** in that menu says where the icon comes back from
   (Settings → Overlay, or **Show floating icon** in the tray menu), and a click
@@ -178,16 +175,18 @@ Everything Listen To Me does, in detail. The short version is in the
   including the copy a Settings test loaded; the next recording loads it back
   automatically, normally from the local cache — it downloads again only if the
   cache was deleted or the model folder changed. While something is
-  downloading — the Whisper model on first use, or an app update — the icon shows **how far it is, with
-  the percentage in the middle**, so a multi-minute first download is
-  visible at a glance instead of behind a notification that has long since
-  disappeared. When the total size cannot be determined it shows a rotating
-  sweep instead of a made-up number. A recording that runs meanwhile can still be
-  seen: the icon moves with your voice, and in every style but Standard it
-  is red around the number. The tray tooltip carries the same line,
-  for when the floating icon is switched off — and with the transcript anchored
-  to the mouse pointer the previews keep working with the icon off as well, so
-  switching it off costs you neither the download progress nor the text.
+  downloading — the Whisper model on first use, or an app update — the icon
+  shows **how far it is, as a percentage** — in the middle of the round icon, on
+  the wide shapes with "Downloading model" or "Downloading update" where there is
+  room for it — so a multi-minute first download is visible at a glance instead
+  of behind a notification that has long since disappeared. When the total size
+  cannot be determined it shows a rotating sweep instead of a made-up number. A
+  recording that runs meanwhile can still be seen: the icon moves with your
+  voice, and in every style but the round Standard it is red around the number.
+  The tray tooltip says it too, with the name and the size, for when the floating
+  icon is switched off — and with the transcript anchored to the mouse pointer
+  the previews keep working with the icon off as well, so switching it off costs
+  you neither the download progress nor the text.
 - **System tray app** — runs quietly in the background; icon shows
   idle / recording / transcribing state and names your configured hotkey
   ("Idle — press Ctrl+Alt+Space to record"), so a forgotten combination is a
@@ -425,6 +424,38 @@ Everything Listen To Me does, in detail. The short version is in the
   looking fine until the next reboot.
 - **Cross-platform code base** — Windows first; Linux and macOS are prepared
   (see [platform notes](#platform-notes)).
+
+## The floating icon: styles and shapes
+
+<p align="center">
+  <img src="../images/icon-styles.webp" width="720" alt="The floating icon while it records, in its four styles Standard, Classic, Modern and Fancy, each of them round, with one line and with two lines of text.">
+</p>
+
+Settings → Overlay → **Icon style** changes how the icon looks:
+
+- **Standard** — a wavy equalizer ring that shimmers gently while idle, pulses
+  with your live microphone levels while recording, and shows an orange mic glyph
+  while transcribing.
+- **Classic** — a studio microphone in a ring of LEDs that shows the level.
+- **Modern** — a flat tile whose colour shows the state and whose microphone
+  becomes a waveform while you speak.
+- **Fancy** — a glass ball that glows and swirls with your voice.
+
+**Icon shape** offers **One line** and **Two lines** beside the round icon, in
+every style. A wide icon is three times as wide as the round one of the same
+size, never more, and grows from its place towards the middle of the screen. It
+shows:
+
+| State                            | What you see                                                                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Idle                             | The microphone and your hotkey, or that it is paused                                                                                                          |
+| Recording                        | Your voice and the clock; with **Live transcript preview while recording** on, the newest words as soon as some are understood                                |
+| Transcribing                     | The words so far, or "Transcribing…"                                                                                                                          |
+| After the recording              | The finished text for the display time, if **Show the transcribed text after each recording** is on. A long one runs through; of a very long one, the opening |
+| Downloading a model or an update | How far it is and, if there is room for it, which of the two                                                                                                  |
+
+No bubble opens beside a wide icon. With **Show the transcript at** set to **The
+mouse pointer** the bubble there stays as well.
 
 ## Automatic updates
 

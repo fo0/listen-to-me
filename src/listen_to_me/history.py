@@ -225,10 +225,11 @@ def preview_text(
     cut = "\n".join(lines[:max_lines]) if len(lines) > max_lines else text
     if len(cut) > max_chars:
         cut = cut[:max_chars].rstrip()
-        # Drop the word the cut landed inside — but only when there is another
-        # word left, or a single 400-character token would collapse to "…".
-        head, space, _tail = cut.rpartition(" ")
-        if space and head:
+        # Drop the word the cut landed inside — unless that is more than a word:
+        # a 400-character token would collapse to "…", and a Japanese transcript
+        # with a single blank near its start to what stands in front of it.
+        head, _space, last = cut.rpartition(" ")
+        if head and len(last) <= max_chars // 4:
             cut = head
     if cut.rstrip() == text.rstrip():
         return text, False

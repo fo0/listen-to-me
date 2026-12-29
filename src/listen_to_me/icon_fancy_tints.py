@@ -26,9 +26,10 @@ class Tints:
     lasts, which is nearly always."""
 
     def __init__(self, anim: IconAnimation) -> None:
-        lights = [by_mode(anim.weights, table) for table in _LIGHTS]
-        around = [by_mode(anim.outside, table) for table in _LIGHTS]
-        self.base = color(by_mode(anim.weights, _BASE))
+        lights = self.lights = [by_mode(anim.weights, table) for table in _LIGHTS]
+        around = self.around = [by_mode(anim.outside, table) for table in _LIGHTS]
+        self.ground = by_mode(anim.weights, _BASE)
+        self.base = color(self.ground)
         self.aura = [_spot(c, ((0, 1), (0.64, 0.8), (1, 0))) for c in around[:3]]
         self.blobs = [_spot(c, ((0, 1), (0.45, 0.5), (1, 0))) for c in lights]
         fade = ((0.0, 0.0), (0.24, 1.0), (0.76, 1.0), (1.0, 0.0))

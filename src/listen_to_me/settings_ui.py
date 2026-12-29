@@ -144,6 +144,7 @@ from .home_page import HomePage
 from .history import entry_timestamp, friendly_time, next_midnight
 from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
+from .icon_shape_row import IconShapeRow
 from .icon_style_row import IconStyleRow
 from .integrations import modifier_hold_target, own_hotkey_fired
 from .keymap import readable_keys
@@ -2760,8 +2761,9 @@ class SettingsWindow(QDialog):
 
         form = add_card("Floating icon")
         icon_tip = (
-            "A small round icon that shows the recording state. Click it to start or stop, "
-            "drag it to move it (the position is saved), right-click it for a menu."
+            "A small icon that shows the recording state, and in a wide shape the text as "
+            "well. Click it to start or stop, drag it to move it (the position is saved), "
+            "right-click it for a menu."
         )
         self.chk_o_enabled = self._checkbox(
             "Show floating microphone icon", ocfg["enabled"], icon_tip
@@ -2784,7 +2786,7 @@ class SettingsWindow(QDialog):
             ocfg.get("fade_when_idle", False),
             "Draws the icon see-through while nothing is happening, so it no longer covers "
             "what is underneath. It turns solid while you record, while a transcript is "
-            "being made and whenever the pointer is on it.",
+            "being made or shown in it and whenever the pointer is on it.",
         )
         form.addRow(self.chk_o_fade)
         size_row = QWidget()
@@ -2823,7 +2825,11 @@ class SettingsWindow(QDialog):
                 parent=size_row,
             )
         )
-        self.icon_style_row = IconStyleRow(ocfg.get("style"), self.icon_size_combo)
+        self.icon_shape_row = IconShapeRow(ocfg.get("shape"))
+        self.icon_shape_row.add_to_form(form)
+        self.icon_style_row = IconStyleRow(
+            ocfg.get("style"), self.icon_size_combo, self.icon_shape_row
+        )
         self.icon_style_row.add_to_form(form)
         size_label = QLabel("Icon size:")
         size_label.setBuddy(self.icon_size_combo)
@@ -2838,20 +2844,24 @@ class SettingsWindow(QDialog):
             "Show the transcribed text after each recording",
             ocfg["show_preview"],
             "After a recording, the text pops up in a small bubble for the display time — "
-            "“Show the transcript at” below decides where.",
+            "“Show the transcript at” below decides where. With “The floating icon” there, "
+            "a wide icon shows the text itself and no bubble opens.",
         )
         form.addRow(self.chk_o_preview)
         self.preview_seconds_spin = QSpinBox()
         self.preview_seconds_spin.setRange(2, 60)
         self.preview_seconds_spin.setSuffix(" s")
         self.preview_seconds_spin.setValue(self._to_int(ocfg["preview_seconds"], 6))
-        self.preview_seconds_spin.setToolTip("How long the finished transcript bubble stays visible.")
+        self.preview_seconds_spin.setToolTip(
+            "How long the finished transcript stays visible. In a wide icon, a long one "
+            "stays until it has run through."
+        )
         form.addRow("Display time:", self.preview_seconds_spin)
         live_preview_tip = (
-            "The recognized text while you speak, in the same bubble: its most recent "
-            "sentences. An engine on this PC transcribes in parallel for it, which works "
-            "best on a fast machine or with a smaller model. A cloud engine is sent the "
-            "recording while you speak, also one you cancel."
+            "The recognized text while you speak, in the same bubble or in a wide icon: its "
+            "most recent sentences. An engine on this PC transcribes in parallel for it, "
+            "which works best on a fast machine or with a smaller model. A cloud engine is "
+            "sent the recording while you speak, also one you cancel."
         )
         self.chk_o_live = self._checkbox(
             "Live transcript preview while recording",
@@ -2873,9 +2883,9 @@ class SettingsWindow(QDialog):
         self._update_live_preview_hint()
         anchor_tip = (
             "Where both transcript previews above are drawn. “The floating icon” keeps "
-            "them beside the icon. “The mouse pointer” follows your pointer across "
-            "monitors, works even with the floating icon switched off, lets clicks pass "
-            "straight through, and obeys “Keep the icon above all other windows”."
+            "them beside the icon, or inside a wide one. “The mouse pointer” follows your "
+            "pointer across monitors, works even with the floating icon switched off, lets "
+            "clicks pass straight through, and obeys “Keep the icon above all other windows”."
         )
         self.preview_anchor_combo = QComboBox()
         for value, label in PREVIEW_ANCHORS:
@@ -2891,6 +2901,9 @@ class SettingsWindow(QDialog):
                 "Show the transcript at:", anchor_tip, buddy=self.preview_anchor_combo
             ),
             self.preview_anchor_combo,
+        )
+        self.icon_style_row.show_as_set(
+            self.hotkey_edit, self.chk_o_live, self.chk_o_preview, self.preview_seconds_spin
         )
 
         layout.addStretch(1)
@@ -5336,7 +5349,7 @@ class SettingsWindow(QDialog):
         # The label is the one captured when the download started, not a fresh
         # snapshot: this fires several times a second, and the combo may have
         # been changed meanwhile — the bytes still belong to the old model.
-        self._report_progress(f"Downloading {self._model_download_label}", done, total)
+        self._report_progress(f"Downloading model {self._model_download_label}", done, total)
 
     def _on_model_done(self, gen: int, message: str) -> None:
         if gen != self._diag_gen:
@@ -6876,7 +6889,7 @@ class SettingsWindow(QDialog):
         # visible after the settings window has been minimized (#110). Already
         # on the main thread (this is a signal slot), but App.progress only
         # queues, which is exactly what the other progress sources do.
-        self._report_progress(f"Downloading {self._update_download_label}", done, total)
+        self._report_progress(f"Downloading update {self._update_download_label}", done, total)
 
     def _report_progress(self, label: str, done: int, total: int) -> None:
         """Forward a download's byte count to App's icon/tray display. `label`
@@ -8815,6 +8828,7 @@ class SettingsWindow(QDialog):
                 "enabled": self.chk_o_enabled.isChecked(),
                 "always_on_top": self.chk_o_on_top.isChecked(),
                 "style": self.icon_style_row.value(),
+                "shape": self.icon_shape_row.value(),
                 "size": self.icon_size_combo.currentData() or "normal",
                 "fade_when_idle": self.chk_o_fade.isChecked(),
                 "show_preview": self.chk_o_preview.isChecked(),

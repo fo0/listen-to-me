@@ -2,7 +2,8 @@
 
 A small frameless, translucent, draggable window that mirrors the app state
 through the animated VoiceMicWidget (idle, recording with the live microphone
-band levels, transcribing, a download; how each looks is up to `overlay.style`):
+band levels, transcribing, a download; how each looks is up to `overlay.style`,
+and whether it is round or a bar with text in it to `overlay.shape`):
 - left click (without dragging): start a dictation — or stop the running
   take, whichever of the two sources it records from
 - drag: move the icon; the position is saved, anchored to the monitor it was
@@ -12,7 +13,8 @@ band levels, transcribing, a download; how each looks is up to `overlay.style`):
 A "bubble" window can show text: a rolling live preview while recording (if
 enabled) and/or the finished transcript for a few seconds. Where it appears is
 `overlay.preview_anchor` — beside the icon (the default) or at the mouse
-pointer, which it then follows through App's 100 ms poll (#196).
+pointer, which it then follows through App's 100 ms poll (#196). A bar shows
+the text itself, so nothing appears beside it.
 
 Both windows are created with WindowDoesNotAcceptFocus +
 WA_ShowWithoutActivating so clicking or showing them never steals keyboard
@@ -28,7 +30,7 @@ import logging
 import sys
 import time
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QLabel, QMenu, QVBoxLayout, QWidget
 
@@ -37,8 +39,10 @@ from .audio import SAMPLE_RATE, band_levels
 from .choices import SOURCE_MIC, SOURCE_SYSTEM, source_label
 from .engine_fallback_config import live_preview
 from .history import preview_text
+from .icon_shapes import ROUND, icon_shape
 from .keymap import hotkey_label
 from .menu_keys import menu_text
+from .overlay_place import IconPlace
 
 # From the tray on purpose, private constants included: the take clock, the
 # "Recent transcripts" submenu and the second source's two menu labels exist
@@ -77,6 +81,7 @@ ICON_SIZES = [
 # How solid the icon is painted while it fades itself (`overlay.fade_when_idle`):
 # still findable at a glance, no longer a solid spot over whatever is under it.
 IDLE_OPACITY = 0.4
+_NO_LIMIT = 16777215  # Qt's QWIDGETSIZE_MAX
 _DRAG_THRESHOLD = 8  # px of net movement that turns a click into a drag
 _TOGGLE_DEBOUNCE_S = 0.4  # ignore a second click this soon after one (see mouseReleaseEvent)
 _BUBBLE_BG = "#202124"
@@ -105,8 +110,6 @@ _REPAIR_RETRY_TICKS = 6  # a drop that survives a repair retries only every ~30 
 _TOPMOST_LOST = "no longer above other windows"
 # Reported only once it has persisted for a second tick — see _dropped_reason.
 _UNEXPOSED = "no longer exposed"
-_PLACE_RETRY_MS = 2_000  # look again while the saved monitor is still missing
-_PLACE_RETRY_LIMIT = 15  # …for ~30 s after start; later hot-plug arrives as a signal
 
 # Where the transcript bubble is drawn (`overlay.preview_anchor`, #196).
 # "icon" is what it has always done — beside the floating icon, wherever that
@@ -195,40 +198,24 @@ def _recording_label(
     return f"{what}{clock}… {stop_hint}"
 
 
+def _hotkey_name(cfg) -> str:
+    """The configured combination as it is to be read, "" when there is none
+    or it does not render."""
+    try:
+        return hotkey_label(cfg["hotkey"])
+    except Exception:
+        log.debug("could not render the hotkey for the floating icon", exc_info=True)
+        return ""
+
+
 def _idle_label(cfg, paused: bool = False) -> str:
     """The idle tooltip, naming the configured combination when it renders —
     the floating icon is as likely a place to look up a forgotten hotkey as
     the tray is. `paused` replaces it while the global hotkey is suspended."""
     if paused:
         return _PAUSED_LABEL
-    try:
-        combo = hotkey_label(cfg["hotkey"])
-    except Exception:
-        log.debug("could not render the hotkey for the overlay tooltip", exc_info=True)
-        return _STATE_LABELS["idle"]
+    combo = _hotkey_name(cfg)
     return f"Idle — click or press {combo} to record" if combo else _STATE_LABELS["idle"]
-
-
-def _screen_key(screen) -> str:
-    """A stable identity for one physical monitor.
-
-    Desktop coordinates are not one: a monitor's geometry moves whenever the
-    arrangement, a resolution or the primary screen changes, and Windows hands
-    out the device names (``\\\\.\\DISPLAY1``, …) in whatever order it
-    enumerates the adapters, which is not guaranteed to survive a reboot. The
-    EDID identity does survive all of that, so the saved position is anchored
-    to it. Falls back to the device name for screens that report no EDID at all
-    (virtual displays, the offscreen platform), and to nothing when even that is
-    empty — a key every screen shares would "match" the wrong monitor, so an
-    empty one has to disable the anchor and leave the coordinates in charge.
-    """
-    parts = [
-        (screen.manufacturer() or "").strip(),
-        (screen.model() or "").strip(),
-        (screen.serialNumber() or "").strip(),
-    ]
-    key = "|".join(parts)
-    return key if key.strip("|") else (screen.name() or "").strip()
 
 
 def preview_anchor(value) -> str:
@@ -274,9 +261,11 @@ def icon_size(value) -> int:
 
 
 def icon_bubble_position(
-    icon_x: int, icon_y: int, width: int, height: int, geo, size: int = _ICON_SIZE
+    icon_x: int, icon_y: int, width: int, height: int, geo, size: int = _ICON_SIZE,
+    icon_height: int | None = None,
 ) -> tuple[int, int]:
-    """Where a `width`×`height` bubble goes for an icon at `icon_x`/`icon_y`.
+    """Where a `width`×`height` bubble goes for an icon at `icon_x`/`icon_y`,
+    `size` px wide and, unless `icon_height` says otherwise, as high.
 
     Centred under the icon, flipped above it when there is no room below, and
     clamped into `geo` (asymmetric margins included). Lifted out of
@@ -286,7 +275,7 @@ def icon_bubble_position(
     """
     x = icon_x + size // 2 - width // 2
     x = max(geo.left() + 4, min(x, geo.right() - width - 3))
-    y = icon_y + size + 8
+    y = icon_y + (size if icon_height is None else icon_height) + 8
     if y + height > geo.bottom() - 4:
         y = icon_y - height - 8
     y = max(geo.top() + 4, y)
@@ -388,7 +377,7 @@ _BUBBLE_FLAGS = _WIN_FLAGS | Qt.WindowType.WindowTransparentForInput
 
 
 class _FloatingIcon(QWidget):
-    """The round icon window. Hosts the animated mic widget and forwards
+    """The icon's window. Hosts the animated mic widget and forwards
     clicks/drag/menu to the Overlay."""
 
     def __init__(self, overlay: "Overlay"):
@@ -412,10 +401,27 @@ class _FloatingIcon(QWidget):
         # Monotonic seconds of the last click that was turned into a toggle.
         self._last_toggle = 0.0
 
-    def set_icon_size(self, size: int) -> None:
-        """Resize the window and the animation inside it to `size` px."""
-        self.setFixedSize(size, size)
-        self.mic.setGeometry(0, 0, size, size)
+    def take_place(self, shape: str, box: QRect) -> None:
+        """Become the icon in `shape` at `box`. Position and size change in one
+        go: one after the other, a bar that grows to the left would be seen
+        hanging over the edge first. In between the window shows nothing, or
+        the old picture would stand cut off in the new place for a moment."""
+        self.mic.set_icon_shape(shape)
+        if box.size() == self.size():
+            self.move(box.topLeft())
+            return
+        self.mic.setGeometry(QRect(QPoint(0, 0), box.size()))
+        if self.isVisible():
+            self.mic.grab()  # the first picture takes longest, so it is made before
+        self.setWindowOpacity(0.0)
+        try:
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(_NO_LIMIT, _NO_LIMIT)
+            self.setGeometry(box)
+            self.setFixedSize(box.size())
+            self.repaint()
+        finally:  # nothing else would bring back an icon that stays invisible
+            self.setWindowOpacity(1.0)
 
     def enterEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().enterEvent(event)
@@ -460,12 +466,15 @@ class _FloatingIcon(QWidget):
         # jitter never latches (toggles) and a real move always does (saves).
         if self._dragged:
             self._overlay.save_position()
+        # A new size or shape has waited for the pointer to let go.
+        self._overlay.place.catch_up()
+        if self._dragged:
             return
         # Debounced like the Home page's record button: a double-click delivers
         # two releases well before App's 100 ms event poll runs, so both land in
         # the queue and start + stop the same take — which then dies as
-        # "Recording too short — nothing inserted". The icon is round, small and
-        # the most click-like thing on the screen, so it is double-clicked.
+        # "Recording too short — nothing inserted". The icon is the most
+        # click-like thing on the screen, so it is double-clicked.
         now = time.monotonic()
         if now - self._last_toggle < _TOGGLE_DEBOUNCE_S:
             return
@@ -547,12 +556,16 @@ class Overlay:
         self._flash_timer = QTimer(self.win)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._hide_bubble)
-        # Retries the saved position while the monitor it names is still coming
-        # up — see _restore_position.
+        ocfg = app.cfg["overlay"]
+        self.place = IconPlace(
+            app,
+            self.win,
+            icon_size(ocfg.get("size")),
+            icon_shape(ocfg.get("shape")),
+            self._bubble_follows,
+        )
+        self.win.mic.transcript_over.connect(self.apply_fade)
         self._alive = True
-        self._place_retries = 0
-        self._place_timer = QTimer(self.win)
-        self._place_timer.timeout.connect(self._retry_place)
 
         # Watchdog: Windows drops the icon in ways Qt never notices (see
         # _reassert), so as long as the icon should be visible it is probed
@@ -690,12 +703,9 @@ class Overlay:
         self._sync_menu_state()
 
         self.apply_always_on_top()
-        # Before the position is restored: the clamps there keep the whole
-        # icon on its monitor, which depends on how big it is.
-        self.win.set_icon_size(icon_size(app.cfg["overlay"].get("size")))
         self.apply_style()
         self.apply_fade()
-        self._restore_position()
+        self.place.restore()
 
     # ---------------------------------------------------------- placement
 
@@ -716,34 +726,12 @@ class Overlay:
             screen = self.win.screen() or QGuiApplication.primaryScreen()
         return screen.availableGeometry()
 
-    def _default_corner(self, geo) -> tuple[int, int]:
-        """The icon's home position for `geo`: bottom right, clear of the
-        taskbar. Shared by the first-run placement and "Reset position", so the
-        two can never drift apart."""
-        size = self.win.width()
-        return geo.right() - size - 24, geo.bottom() - size - 120
-
     def reset_position(self) -> None:
-        """Put the icon back in the default corner of the primary screen and
-        persist that.
-
-        Dragging is deliberately unconstrained — the always-on-top icon is
-        allowed to park over a taskbar — and a saved position is kept as long
-        as the icon's *centre* lands on any screen. Together that leaves the
-        icon strandable: dragged until only a sliver is on screen it becomes
-        hard to grab again, and a position on a monitor that is later
-        rearranged can put it somewhere awkward on every launch. Until now the
-        only ways out were dragging it back (if you can hit it) or hand-editing
-        overlay.x/y in config.json.
-        """
-        geo = QGuiApplication.primaryScreen().availableGeometry()
-        x, y = self._default_corner(geo)
-        self.win.move(int(x), int(y))
-        self.reposition_bubble()
-        self.save_position()
+        """Put the icon back in the default corner of the primary screen."""
+        self.place.reset()
 
     def reapply_position(self) -> None:
-        """Place the icon by the *current* config again.
+        """Place the icon by the *current* config again (`IconPlace.restore`).
 
         For the factory reset, where the settings were replaced wholesale: the
         saved position is gone with them, so the icon has to land where a fresh
@@ -751,147 +739,23 @@ class Overlay:
         no coordinates in the config the first-run corner stays unsaved, which
         is exactly what a first launch leaves behind.
         """
-        self._restore_position()
+        self.place.restore()
 
-    def _saved_int(self, key: str) -> int | None:
-        """One saved coordinate, or None when it is missing or unusable.
+    def save_position(self) -> None:
+        """Remember where the icon was dropped."""
+        self.place.dropped()
 
-        The overlay coordinates all default to None, so `_coerce` passes
-        hand-edited values through unvalidated (Infinity raises OverflowError
-        in int()), and Qt geometry is C-int — an out-of-range value would raise
-        from move()/contains() far from here. A broken value must cost the
-        saved position, never the whole floating icon.
-        """
-        value = self.app.cfg["overlay"].get(key)
-        if value is None:
-            return None
-        try:
-            coord = int(value)
-            if abs(coord) >= 2**31:
-                raise ValueError("coordinate out of C-int range")
-        except (TypeError, ValueError, OverflowError):
-            log.warning("ignoring an unusable saved overlay %s %r", key, value)
-            return None
-        return coord
-
-    def _saved_screen(self, x: int | None, y: int | None):
-        """The monitor the icon was last left on, matched by identity — or None
-        when none was saved or that monitor is not connected right now."""
-        key = self.app.cfg["overlay"].get("screen")
-        if not isinstance(key, str) or not key.strip():
-            return None
-        matches = [s for s in QGuiApplication.screens() if _screen_key(s) == key]
-        if len(matches) > 1 and x is not None and y is not None:
-            # Two monitors of the same model without an EDID serial share an
-            # identity; the saved desktop coordinates break the tie.
-            half = self.win.width() // 2
-            center = QPoint(x + half, y + half)
-            for screen in matches:
-                if screen.geometry().contains(center):
-                    return screen
-        return matches[0] if matches else None
-
-    def _apply_saved_position(self) -> bool:
-        """Move the icon where the user last left it. Returns whether that
-        position could be honoured — False means the monitor it names is not
-        there (yet) and the icon had to be parked somewhere else meanwhile.
-
-        The saved monitor identity wins over the saved desktop coordinates: the
-        coordinates of a screen move whenever the arrangement, a resolution or
-        the primary screen changes, while the monitor someone dragged the icon
-        onto is what they actually chose.
-        """
-        x, y = self._saved_int("x"), self._saved_int("y")
-        rel_x, rel_y = self._saved_int("rel_x"), self._saved_int("rel_y")
-        screen = self._saved_screen(x, y)
-        size = self.win.width()
-        if screen is not None and rel_x is not None and rel_y is not None:
-            geo = screen.geometry()
-            # Clamped to that monitor: a resolution smaller than at save time
-            # would otherwise put the icon outside the screen it belongs on.
-            self.win.move(
-                max(geo.left(), min(geo.left() + rel_x, geo.right() - size)),
-                max(geo.top(), min(geo.top() + rel_y, geo.bottom() - size)),
-            )
-            return True
-        if x is None or y is None:
-            geo = QGuiApplication.primaryScreen().availableGeometry()
-            self.win.move(*self._default_corner(geo))  # never saved: first-run corner
-            return True
-        if self._on_any_screen(x, y):
-            # No usable identity (a position saved by an older build) but the
-            # coordinates still land on a screen: keep them verbatim. Clamping
-            # against the primary would drag an icon parked on a secondary
-            # monitor back onto the primary's edge on every launch. Full
-            # geometry(), same criterion as the watchdog — the drag path lets
-            # the always-on-top icon park over a taskbar on purpose.
-            self.win.move(x, y)
-            return True
-        # The saved spot is on no screen at the moment: a monitor unplugged,
-        # asleep, or simply not up yet. Park it on the primary for now and
-        # report the position as unhonoured so the caller looks again.
-        geo = QGuiApplication.primaryScreen().availableGeometry()
-        self.win.move(
-            max(geo.left(), min(x, geo.right() - size)),
-            max(geo.top(), min(y, geo.bottom() - size)),
-        )
-        return False
-
-    def _restore_position(self) -> None:
-        """Put the icon where the user left it, and keep looking for a while if
-        the monitor it belongs on is not up yet.
-
-        At logon the app is running before Windows has finished bringing up the
-        secondary displays, so a position on one of them lands on no screen and
-        falls back to the primary. Without the retry that fallback is permanent
-        — which is why the icon used to be back on the main screen after every
-        reboot even though the position had been saved correctly.
-        """
-        if self.win.dragging:
-            # Whatever the drag ends on is saved on release; moving the window
-            # now would only fight the pointer.
-            return
-        if self._apply_saved_position():
-            self._place_timer.stop()
-            self._anchor_a_legacy_position()
-        else:
-            self._place_retries = 0
-            self._place_timer.start(_PLACE_RETRY_MS)
+    def _bubble_follows(self) -> None:
+        """After every move of the icon that was not the user's."""
         # Only while it is up: the bubble is positioned right before it is
         # shown anyway, and moving that never-shown translucent window during
         # startup upsets Qt (it segfaults the offscreen platform outright).
-        if self.bubble.isVisible():
-            self.reposition_bubble()
-
-    def _retry_place(self) -> None:
-        if self.win.dragging:
-            return  # try again on the next tick, once the pointer is free
-        self._place_retries += 1
-        placed = self._apply_saved_position()
-        if placed and self.bubble.isVisible():
-            self.reposition_bubble()
-        if placed or self._place_retries >= _PLACE_RETRY_LIMIT:
-            # Give up quietly: a monitor that returns later still arrives as a
-            # screenAdded / primaryScreenChanged signal, which restores the
-            # position from scratch.
-            self._place_timer.stop()
-
-    def _anchor_a_legacy_position(self) -> None:
-        """Record which monitor a position saved before this anchor existed
-        belongs to — once, on the first launch that can place it correctly.
-
-        Without it an upgraded config keeps relying on desktop coordinates
-        alone, and the icon would still be misplaced the first time the
-        monitors are rearranged. Only for a position the user actually chose:
-        with nothing saved the first-run corner stays unsaved, exactly as
-        before. Runs after a *successful* placement, so the icon is provably
-        where the saved position wanted it and this cannot overwrite it with a
-        fallback spot.
-        """
-        ocfg = self.app.cfg["overlay"]
-        if ocfg.get("screen") is not None or ocfg.get("x") is None or ocfg.get("y") is None:
+        if not self.bubble.isVisible():
             return
-        self.save_position()
+        if self._has_bubble():
+            self.reposition_bubble()
+        else:  # the icon has become a bar
+            self._hide_bubble()
 
     # --------------------------------------------------------- visibility
 
@@ -924,50 +788,26 @@ class Overlay:
     def apply_fade(self) -> None:
         """Put `overlay.fade_when_idle` into effect, now: the icon is painted
         at `IDLE_OPACITY` while nothing is happening and solid whenever it has
-        something to say — a take, a transcription, a download — or the
-        pointer is on it. Painted by the animation, never a window opacity:
-        the icon's native window is what the watchdog probes and repairs, and
-        a fade must not give it anything new to misread."""
+        something to say — a take, a transcription, a download, a transcript
+        to be read on it — or the pointer is on it. Painted by the animation,
+        never a window opacity, which only `take_place` uses for a moment: the
+        icon's native window is what the watchdog probes and repairs, and a
+        fade must not give it anything new to misread."""
         faded = (
             bool(self.app.cfg["overlay"].get("fade_when_idle", False))
             and self.state == "idle"
             and self._progress_text is None
+            and not self.win.mic.shows_transcript
             and not self.win.hovered
         )
         self.win.mic.set_opacity(IDLE_OPACITY if faded else 1.0)
 
     def apply_size(self) -> None:
-        """Put the `overlay.size` setting into effect, now.
-
-        The icon grows or shrinks around its own centre, so it stays where the
-        user parked it rather than spreading towards the bottom right, and is
-        then pulled back onto its monitor if the bigger size would hang over
-        an edge. A position the user chose is saved again (the top-left corner
-        moved with the resize); the never-saved first-run corner is recomputed
-        for the new size and stays unsaved, like a first launch leaves it.
-        """
-        size = icon_size(self.app.cfg["overlay"].get("size"))
-        old = self.win.width()
-        if size == old:
-            return
+        """Put `overlay.size` and `overlay.shape` into effect, now and
+        together: the icon moves once, however much of it changes."""
         ocfg = self.app.cfg["overlay"]
-        saved = ocfg.get("x") is not None and ocfg.get("y") is not None
-        x, y = self.win.x() + (old - size) // 2, self.win.y() + (old - size) // 2
-        self.win.set_icon_size(size)
-        if not saved:
-            geo = QGuiApplication.primaryScreen().availableGeometry()
-            self.win.move(*self._default_corner(geo))
-            self.reposition_bubble()
-            return
-        half = size // 2
-        screen = QGuiApplication.screenAt(QPoint(x + half, y + half)) or self.win.screen()
-        if screen is not None:
-            geo = screen.geometry()
-            x = max(geo.left(), min(x, geo.right() - size))
-            y = max(geo.top(), min(y, geo.bottom() - size))
-        self.win.move(x, y)
-        self.reposition_bubble()
-        self.save_position()
+        self.place.change(icon_size(ocfg.get("size")), icon_shape(ocfg.get("shape")))
+        self._bubble_follows()  # it may have another anchor, too
 
     def apply_style(self) -> None:
         """Put the `overlay.style` setting into effect, now. Only the drawing
@@ -992,6 +832,7 @@ class Overlay:
                 # the next state change still bound how long it stays.
                 self._hide_bubble()
             self.win.hide()
+            self.win.mic.drop_transcript()
 
     def _watchdog_tick(self) -> None:
         now = time.monotonic()
@@ -1048,7 +889,7 @@ class Overlay:
         """
         if not self.win.isVisible():
             return "hidden at the Qt level"
-        if not self._on_any_screen():
+        if not self.place.on_any_screen():
             # A resolution or arrangement change stranded the position outside
             # every screen (and fired no screenAdded/Removed to repair it).
             return "outside every screen"
@@ -1119,7 +960,7 @@ class Overlay:
         # while one is still pending: Windows moves windows off a monitor that
         # goes away — a DisplayPort monitor dropping out on standby is enough —
         # and never moves them back when it returns.
-        self._restore_position()
+        self.place.restore()
         self._reassert(hard=True)
 
     def _reassert(self, hard: bool = False) -> None:
@@ -1137,8 +978,8 @@ class Overlay:
             return
         try:
             if hard:
-                if not self._on_any_screen():
-                    self._restore_position()
+                if not self.place.on_any_screen():
+                    self.place.restore()
                 self.win.hide()
                 self.win.show()
             elif not self.win.isVisible():
@@ -1207,34 +1048,26 @@ class Overlay:
             log.exception("recreating the floating icon window failed")
         self._reassert(hard=True)
 
-    def _on_any_screen(self, x: int | None = None, y: int | None = None) -> bool:
-        """Whether the icon's centre lands on a screen — for the position at
-        `x`/`y` when given, for where the icon is now otherwise."""
-        if x is None or y is None:
-            center = self.win.frameGeometry().center()
-        else:
-            half = self.win.width() // 2
-            center = QPoint(x + half, y + half)
-        return any(s.geometry().contains(center) for s in QGuiApplication.screens())
-
     # -------------------------------------------------------------- state
 
-    def set_progress(self, fraction: float | None, text: str | None) -> None:
+    def set_progress(self, fraction: float | None, text: str | None, label: str = "") -> None:
         """Show a running download on the icon: how far it is plus the
         percentage in place of the mic glyph, or an indeterminate sweep when
         the total size is unknown (#110). `text` (None ends the display) also
-        becomes the tooltip, so the icon says *what* is downloading.
+        becomes the tooltip, so the icon says *what* is downloading; a wide one
+        says it by itself, by the `label` of `App.progress`.
 
         Main thread only — workers report through App.progress().
         """
         self._progress_text = text
-        self.win.mic.set_progress(fraction, active=text is not None)
+        self.win.mic.set_progress(fraction, active=text is not None, label=label)
         self.apply_fade()
         # Back to whatever the state line says once the download is over.
         self._apply_status(text or self._state_tooltip())
 
     def _apply_status(self, label: str) -> None:
-        """Put `label` on the icon as tooltip *and* accessible description.
+        """Put `label` on the icon as tooltip *and* accessible description,
+        and the hotkey on a bar that says at rest how a take is started.
 
         One place, so the two can never say different things: the tooltip is
         what a mouse user sees, the description is what assistive tech reads —
@@ -1244,6 +1077,7 @@ class Overlay:
         text = f"{label}\n{APP_NAME} • drag to move • right-click for menu"
         self.win.setToolTip(text)
         self.win.setAccessibleDescription(text)
+        self.win.mic.set_idle_words(_hotkey_name(self.app.cfg), self._paused())
 
     def _state_tooltip(self) -> str:
         state = self.state
@@ -1266,11 +1100,11 @@ class Overlay:
     def refresh_status(self) -> None:
         """Re-render the tooltip and the menu entries outside a state change.
 
-        For the hotkey pause, which changes what both say without being a
-        state of its own — `set_state` is only fed on transitions, so without
-        this the icon went on promising "press Ctrl+Alt+Space" for as long as
-        the pause lasted. A running download keeps the tooltip it owns, the
-        same rule `set_state` follows.
+        For the hotkey pause and another hotkey, which change what both say
+        without being a state of their own — `set_state` is only fed on
+        transitions, so without this the icon went on promising "press
+        Ctrl+Alt+Space" for as long as the pause lasted. A running download
+        keeps the tooltip it owns, the same rule `set_state` follows.
         """
         self._apply_status(self._progress_text or self._state_tooltip())
         self._sync_menu_state()
@@ -1315,8 +1149,9 @@ class Overlay:
 
     def set_elapsed(self, seconds) -> None:
         """Put the running take's clock on the icon (tooltip + accessible
-        description), the tray's counterpart for the floating icon — and,
-        while the take is transcribed, how long that has taken so far.
+        description, and the bar's own), the tray's counterpart for the
+        floating icon — and, while the take is transcribed, how long that has
+        taken so far.
 
         Ignored unless a take is running or being transcribed: the clock
         arrives from App's 100 ms poll and a tick that lands just after a take
@@ -1332,13 +1167,14 @@ class Overlay:
         if self.state not in ("recording", "processing"):
             return
         self._elapsed = seconds
+        self.win.mic.set_clock(format_duration(seconds))
         self._apply_status(self._progress_text or self._state_tooltip())
         if (
             self.state == "processing"
             and self._bubble_visible()
             and not self._flash_timer.isActive()
         ):
-            self.show_live(transcribing_label(seconds))
+            self._say_in_bubble(transcribing_label(seconds))
 
     def _sync_menu_state(self, state: str | None = None) -> None:
         """Bring the entries in step with the app: the ones shared with the
@@ -1372,6 +1208,11 @@ class Overlay:
         # counter, and entering it starts from the wording without one until
         # the first tick arrives.
         self._elapsed = None
+        self.win.mic.set_clock(None)
+        if state == "idle":
+            # A recording from the History is transcribed without a take before
+            # it: the words of the last one must not appear then.
+            self.win.mic.set_live_text("")
         # A download outlives a state change (the model is fetched during
         # "processing"), so it keeps the tooltip until it reports itself done.
         self._apply_status(self._progress_text or self._state_tooltip())
@@ -1394,7 +1235,7 @@ class Overlay:
                 # preview runs for both sources, and "● Listening…" over a
                 # recorded meeting reads as an open microphone.
                 source = self._source()
-                self.show_live(
+                self._say_in_bubble(
                     "● Listening…"
                     if source == SOURCE_MIC
                     else f"● Recording {source_label(source)}…"
@@ -1406,7 +1247,7 @@ class Overlay:
         self._level_timer.stop()
         if state == "processing":
             if self._bubble_visible():
-                self.show_live("Transcribing…")
+                self._say_in_bubble("Transcribing…")
         elif not self._flash_timer.isActive():
             self._hide_bubble()
 
@@ -1431,8 +1272,23 @@ class Overlay:
 
     # ------------------------------------------------------------- bubble
 
-    def show_live(self, text: str) -> None:
-        """Show/update the bubble with live text (stays until state changes)."""
+    def show_live(self, text: str, note: str = "") -> None:
+        """Show what was understood so far, on the icon and in the bubble. It
+        stays until the state changes. `note` says why nothing more comes while
+        the recording runs. It comes at the end, which is what both show of a
+        long text; the icon has room for its own few words about it only."""
+        self.win.mic.set_live_text(text, stopped=bool(note))
+        self._say_in_bubble(f"{text}\n{note}".strip() if note else text)
+
+    def _has_bubble(self) -> bool:
+        """Whether text appears in a bubble: beside the round icon, and at the
+        mouse pointer whatever the icon looks like. A bar that shows the text
+        itself has none beside it."""
+        return self.win.mic.icon_shape == ROUND or self._anchor() == ANCHOR_CURSOR
+
+    def _say_in_bubble(self, text: str) -> None:
+        """Show/update the bubble, and only that: for "Listening…" and the like
+        the icon has words of its own."""
         self._flash_timer.stop()
         truncated = False
         lines = text.splitlines()
@@ -1447,7 +1303,8 @@ class Overlay:
         self._show_bubble(text)
 
     def flash(self, text: str) -> None:
-        """Show the opening of the final transcript briefly, then hide the bubble.
+        """Show the opening of the final transcript briefly, on the icon and
+        in the bubble, then hide the bubble.
 
         Bounded like the live preview above, and for the same reason it is:
         this window has no scrollbar and no maximum height, so whatever it is
@@ -1464,15 +1321,20 @@ class Overlay:
         two different previews of the same dictation.
         """
         self._flash_timer.stop()
-        shown, _truncated = preview_text(text, _FLASH_MAX_CHARS, _FLASH_MAX_LINES)
-        self._show_bubble(shown)
         try:
             seconds = int(self.app.cfg["overlay"].get("preview_seconds", 6))
         except (TypeError, ValueError):
             seconds = 6  # untrusted config: a non-numeric value costs the option
         # Upper bound too: a hand-edited huge number would overflow
         # QTimer.start's C int and the bubble would never auto-hide.
-        self._flash_timer.start(min(max(2, seconds), 600) * 1000)
+        seconds = min(max(2, seconds), 600)
+        self.win.mic.set_transcript(text, seconds)
+        self.apply_fade()
+        if not self._has_bubble():
+            return
+        shown, _truncated = preview_text(text, _FLASH_MAX_CHARS, _FLASH_MAX_LINES)
+        self._show_bubble(shown)
+        self._flash_timer.start(seconds * 1000)
 
     def _bubble_visible(self) -> bool:
         return self.bubble.isVisible()
@@ -1500,7 +1362,7 @@ class Overlay:
             return None
 
     def _show_bubble(self, text: str) -> None:
-        if not text:
+        if not text or not self._has_bubble():
             return
         if self._anchor() == ANCHOR_ICON and not self.win.isVisible():
             # Anchored to an icon that is not on screen: a bubble at its last
@@ -1539,7 +1401,10 @@ class Overlay:
             # leave it wherever it happened to be.
         geo = self._screen_geometry()
         self.bubble.move(
-            *icon_bubble_position(self.win.x(), self.win.y(), width, height, geo, self.win.width())
+            *icon_bubble_position(
+                self.win.x(), self.win.y(), width, height, geo,
+                self.win.width(), self.win.height(),
+            )
         )
 
     def tick_cursor_preview(self) -> None:
@@ -1605,32 +1470,6 @@ class Overlay:
         self._sync_menu_state()
         self._menu.popup(global_pos)
 
-    def save_position(self) -> None:
-        """Persist where the icon is — as desktop coordinates *and* as the
-        monitor it sits on plus the offset inside it, so the next start finds
-        that monitor again even when its desktop coordinates have changed."""
-        ocfg = self.app.cfg["overlay"]
-        x, y = self.win.x(), self.win.y()
-        ocfg["x"], ocfg["y"] = x, y
-        half = self.win.width() // 2
-        center = QPoint(x + half, y + half)
-        screen = QGuiApplication.screenAt(center) or self.win.screen()
-        key = _screen_key(screen) if screen is not None else ""
-        if key:
-            geo = screen.geometry()
-            ocfg["screen"] = key
-            ocfg["rel_x"], ocfg["rel_y"] = x - geo.left(), y - geo.top()
-        else:
-            # Nothing to anchor to (no screen there, or one that reports no
-            # identity at all): drop a stale anchor rather than keep one that
-            # now points somewhere else.
-            ocfg["screen"] = ocfg["rel_x"] = ocfg["rel_y"] = None
-        # Wherever the icon is now is what the user chose: a pending restore of
-        # the older position must not move it away again.
-        self._place_timer.stop()
-        if not self.app.cfg.save():  # logs its own reason
-            log.warning("the overlay position was not persisted")
-
     # ------------------------------------------------------------ cleanup
 
     def destroy(self) -> None:
@@ -1638,7 +1477,7 @@ class Overlay:
         self._level_timer.stop()
         self._flash_timer.stop()
         self._watchdog.stop()
-        self._place_timer.stop()
+        self.place.stop()
         self._settle_timer.stop()
         self._visible_wanted = False
         gui_app = QGuiApplication.instance()

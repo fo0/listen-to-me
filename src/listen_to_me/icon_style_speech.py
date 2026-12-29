@@ -1,9 +1,20 @@
-"""The made-up speech that the previews of Settings → Overlay → "Icon style"
-record: plain numbers, no Qt."""
+"""The made-up take that the previews of Settings → Overlay → "Icon style" play:
+how the voice sounds and what is understood of it, as plain functions of the
+time. No Qt."""
 
 from __future__ import annotations
 
 import math
+
+from .icon_anim import IDLE, PROCESSING, RECORDING
+
+# More than the two lines of the widest icon hold, so that it runs through both.
+SENTENCE = "Please send me the final offer by Friday and book a room for the meeting on Monday."
+_WORDS = SENTENCE.split()
+_FIRST_WORD = 1.2  # s: nothing is understood before, the voice has the icon
+_PER_WORD = 0.32  # s
+_SPOKEN = _FIRST_WORD + _PER_WORD * len(_WORDS) + 0.4  # s the recording runs
+_TRANSCRIBED = _SPOKEN + 1.4  # s until the finished text is there
 
 _SYLLABLES = 4.0  # per second
 _START = 14.7  # where a phrase begins: a preview must not open on a pause
@@ -35,3 +46,12 @@ def speech(seconds: float) -> tuple[float, float, float]:
         loud * (0.4 + 0.6 * _noise(t * 4.7 + 40)),
         loud * (0.2 + 0.8 * _noise(t * 6.1 + 60)),
     )
+
+
+def take(seconds: float) -> tuple[str, str]:
+    """What a take that began `seconds` ago does (a mode of `icon_anim`: idle
+    before it and after it), and the words understood of it so far."""
+    if not 0 <= seconds < _TRANSCRIBED:
+        return IDLE, ""
+    count = max(0, math.floor((seconds - _FIRST_WORD) / _PER_WORD) + 1)
+    return RECORDING if seconds < _SPOKEN else PROCESSING, " ".join(_WORDS[:count])

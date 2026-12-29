@@ -5,6 +5,15 @@ Hotkey drücken, sprechen, nochmal drücken: Der Text wird von einem lokalen
 **Whisper-Modell** transkribiert und an der **Cursorposition** des gerade
 fokussierten Feldes eingefügt.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dictation-still.webp">
+    <img src="docs/images/dictation.webp" width="720" alt="Ein Diktat unter Windows: Der Hotkey wird gedrückt, das schwebende Icon hört zu und zeigt die Wörter, während sie gesprochen werden, der Hotkey wird noch einmal gedrückt, und der fertige Text steht an der Cursorposition im Editor.">
+  </picture>
+  <br>
+  <sub>So eingestellt unter Settings → Overlay: Fancy, Two lines, Large, Live-Text an, Text nach der Aufnahme aus.</sub>
+</p>
+
 > Dies ist eine deutschsprachige Kurzanleitung. Die vollständige Dokumentation
 > (Funktionen, Einstellungen, Fehlerbehebung, Build) steht auf Englisch unter
 > [docs/guide/](docs/guide/features.md), der Einstieg im [README.md](README.md).

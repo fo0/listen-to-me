@@ -209,13 +209,13 @@ def cloud_stream_survives_a_broken_connection() -> None:
         app, before = FakeApp(backend, server), len(server.calls)
         app.record(sound(1.0))
         until(lambda: any(call.over for call in server.calls[before:]), "the connection to break")
-        until(lambda: app.shown[-1:] and app.shown[-1].endswith("still recording)"), "the note")
+        until(lambda: app.shown[-1:] and "still recording)" in app.shown[-1][-1], "the note")
         return app
 
     with provider(breaks, listens) as server:
         app = take(server)
         note = "(live text stopped: OpenAI closed the connection — still recording)"
-        assert app.shown[-1].endswith(note), app.shown
+        assert app.shown[-1][-1] == note, app.shown
         app.record(sound(1.0))
         assert app.end() == "Heard 2.0 s." and len(server.calls) == 2
     with provider(breaks) as server:
@@ -244,7 +244,7 @@ def cloud_stream_ends_with_its_take() -> None:
     def is_gone(app, call) -> None:
         until(lambda: call.over and not workers(), "the connection to be closed")
         assert app.transcriber._live is None and not cloud_stream._open
-        assert "stopped" not in app.shown[-1], app.shown
+        assert isinstance(app.shown[-1], str), (app.shown, "a note about a take that is over")
         assert call.audio == 0.5 and call.received[-1]["type"].endswith("append"), call.audio
 
     with provider(listens) as server:
