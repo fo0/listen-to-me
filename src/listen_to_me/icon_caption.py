@@ -59,6 +59,8 @@ class Caption:
     """What one icon was told. `begin_take` forgets the last take."""
 
     def __init__(self) -> None:
+        self.tells = True  # whether the icon shows what was said, else only that it was
+        self.speed = 1.0  # of text that runs, against the usual pace
         self.hotkey = ""  # as it is to be read, "" = none
         self.paused = False
         self.loads = _DOWNLOADING  # what is downloaded, in two words
@@ -79,10 +81,13 @@ class Caption:
         self.loads = " ".join(label.split()[:2]) or _DOWNLOADING
 
     def set_live(self, text: str, stopped: bool = False) -> None:
-        self.live, self.stopped = _tail(_one_line(text)), stopped
+        if self.tells:
+            self.live, self.stopped = _tail(_one_line(text)), stopped
+        else:
+            self.live, self.stopped = "", False
 
     def set_transcript(self, text: str, seconds: float) -> None:
-        text = _one_line(text)
+        text = _one_line(text) if self.tells else ""
         self._opening = tuple(
             preview_text(text, chars, 1)[0] for chars in (_LINE_CHARS, _CARD_CHARS)
         )

@@ -375,6 +375,30 @@ def caption_knows_what_is_to_be_read() -> None:
     assert says()[0][0] == LOAD and widget.shows_transcript
     _wait(widget, 4)
     assert not widget.shows_transcript
+    widget.set_progress(None, active=False)
+
+    # An icon that keeps what was said to itself has the voice, the clock and
+    # its own words. Switched off in between, it is quiet at once.
+    over = []
+    widget.transcript_over.connect(lambda: over.append(True))
+    widget.set_transcript("Yes, gladly!", 1)
+    widget.set_tells_text(False)
+    assert over and says()[0][0] == HINT
+    widget.set_recording(True)
+    widget.set_live_text("Yes, gladly", stopped=True)
+    assert says() == (None, "0:00")
+    widget.set_recording(False)
+    widget.set_processing(True)
+    assert says() == ((WORK, "", "Transcribing…"), None)
+    widget.set_transcript("Yes, gladly!", 1)
+    widget.set_processing(False)
+    assert says()[0][0] == HINT and not widget.shows_transcript
+    widget.set_tells_text(True)
+    widget.set_recording(True)
+    widget.set_live_text("Yes, gladly")
+    assert says() == ((LIVE, "", "Yes, gladly"), None)
+    widget.set_tells_text(False)
+    assert says() == (None, "0:00")
 
 
 def no_text_harms_the_icon() -> None:
