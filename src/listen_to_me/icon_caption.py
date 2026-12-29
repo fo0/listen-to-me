@@ -26,10 +26,11 @@ _NO_TIME = "0:00"  # until the first second of a take is over
 _STOPPED = "(live text stopped)"  # short enough to be read at rest
 
 # How much of a finished transcript runs through the icon, per line or card, for
-# about half a minute at most. It says that something was understood; the whole
-# text went to the cursor.
+# about half a minute at most: long words, as in German, leave the lines of a
+# card half empty. It says that something was understood; the whole text went to
+# the cursor.
 _LINE_CHARS = 160
-_CARD_CHARS = 240
+_CARD_CHARS = 180
 _LIVE_CHARS = 240  # more than any icon shows: the rest is long out of sight
 
 

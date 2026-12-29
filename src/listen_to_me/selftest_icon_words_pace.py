@@ -24,6 +24,12 @@ from .selftest_icon_words import (
 _PACE = 40.0  # units per second at the usual speed
 _SPEEDS = 0.5, 1.0, 3.0  # the slowest one that can be set, the usual and the fastest
 _LONG = " ".join([_OFFER] * 8)  # more than runs through any icon
+_LONG_WORDS = (
+    "Die Datenschutzgrundverordnung verpflichtet Verantwortliche außerdem, "
+    "Verarbeitungstätigkeiten nachvollziehbar aufzuzeichnen, technische Schutzmaßnahmen "
+    "regelmäßig weiterzuentwickeln und Aufsichtsbehörden unverzüglich über "
+    "Sicherheitsverletzungen zu informieren, sobald es sie gibt."
+)
 _SPOKEN = (
     "Good morning everybody I would like to go through the plan for the next two weeks On Monday "
     "we finish the new icons and show them to the team After that we collect the comments and by "
@@ -107,13 +113,13 @@ def finished_text_runs_at_one_even_pace() -> None:
 
 def finished_text_ends_within_half_a_minute() -> None:
     """At a slow speed less of it runs through, at a fast one not more. The signs
-    of Japanese are twice as wide as letters."""
+    of Japanese are twice as wide as letters, and the long words of German leave
+    much of a card empty."""
     japanese = "日本語のテキストは空白なしで続きますので改行はどこでもできます。" * 9
     for shape in ("line", "card"):
-        for text in (_LONG, japanese):
+        for text in (_LONG, _LONG_WORDS, japanese):
             took = [list(_until_over(_quick(shape, speed), text, 0.1))[-1] for speed in _SPEEDS]
-            # Some more than that in a font with wide letters.
-            assert max(took) < 38.0, (shape, text[:9], "takes", took)
+            assert max(took) < 35.0, (shape, text[:9], "takes", took)
             if text is _LONG:
                 assert min(took[:2]) > 15.0 and took[2] > 6.0, (shape, "is cut too short", took)
                 assert took[2] < 0.6 * took[1], (shape, "more runs through", took)
