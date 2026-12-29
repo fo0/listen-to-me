@@ -183,6 +183,9 @@ class HotkeyCaptureDialog(QDialog):
     confirmed with the OK button, or with Enter once the modifiers are released.
     Returns a pynput combo string or None."""
 
+    # How a key that types or edits is refused when it is pressed alone.
+    _needs_modifier = _NEEDS_MODIFIER
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.result_combo: str | None = None
@@ -212,16 +215,16 @@ class HotkeyCaptureDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        cancel = QPushButton("Cancel")
-        cancel.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        cancel.setToolTip(_CANCEL_TOOLTIP)
-        cancel.clicked.connect(self.reject)
+        self._cancel_button = QPushButton("Cancel")
+        self._cancel_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._cancel_button.setToolTip(_CANCEL_TOOLTIP)
+        self._cancel_button.clicked.connect(self.reject)
         self._ok_button = QPushButton("OK")
         self._ok_button.setProperty("accent", True)
         self._ok_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._ok_button.clicked.connect(self._confirm)
         self._sync_ok_button(False)
-        buttons.addWidget(cancel)
+        buttons.addWidget(self._cancel_button)
         buttons.addWidget(self._ok_button)
         layout.addLayout(buttons)
         self._reserve_space()
@@ -301,9 +304,11 @@ class HotkeyCaptureDialog(QDialog):
         mods = [m for m in MOD_ORDER if m in self._held]
         if not mods and not allowed_standalone(token):
             # A modifier-less printable/editing key would fire on ordinary typing.
-            self._refuse(_NEEDS_MODIFIER)
+            self._refuse(self._needs_modifier)
             return
-        combo = "+".join(mods + [token])
+        self._take("+".join(mods + [token]))
+
+    def _take(self, combo: str) -> None:
         if not Hotkeys.validate(combo):
             self._refuse(_not_valid(combo))
             return

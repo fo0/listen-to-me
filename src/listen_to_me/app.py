@@ -52,10 +52,10 @@ from .audio import (
 )
 from .autoupdate import EVENT as AUTO_UPDATE_EVENT
 from .autoupdate import AutoUpdater, checks_enabled, tick_auto_update
+from .cancel_key import CancelKey, report_problem
 from .engine_fallback import EVENT as ENGINE_FALLBACK_EVENT
 from .engine_fallback import EngineFallback
 from .engine_fallback_config import live_preview
-from .esc_cancel import EscCancel
 from .choices import (
     LANGUAGES,
     SOURCE_FILE,
@@ -511,27 +511,25 @@ def _stop_hotkeys(app) -> None:
     listener = getattr(app, "system_hotkeys", None)
     if listener is not None:
         listener.stop()
-    escape = getattr(app, "esc_cancel", None)
-    if escape is not None:
-        escape.disarm()
+    cancel_key = getattr(app, "cancel_key", None)
+    if cancel_key is not None:
+        cancel_key.disarm()
 
 
-def _sync_esc_cancel(app, state: str) -> None:
-    """Listen for the Esc that discards a take while a microphone take runs,
-    and only then (the `esc_cancels` setting). Not while the hotkey is paused:
+def _sync_cancel_key(app, state: str) -> None:
+    """Listen for the key that discards a take while a microphone take runs,
+    and only then (the `cancel_hotkey` setting). Not while the hotkey is paused:
     another app wants the keyboard. getattr: stubs borrow `_set_state`."""
-    escape = getattr(app, "esc_cancel", None)
-    if escape is None:
+    cancel_key = getattr(app, "cancel_key", None)
+    if cancel_key is None:
         return
-    escape.disarm()
-    if state != STATE_RECORDING or _take_source(app) != SOURCE_MIC:
-        return
-    if not app.cfg["esc_cancels"] or app.hotkey_paused:
+    cancel_key.disarm()
+    if state != STATE_RECORDING or _take_source(app) != SOURCE_MIC or app.hotkey_paused:
         return
     try:
-        escape.arm(app._recording_id, app.cfg["hotkey"], app.cfg["hotkey_mode"] == "hold")
+        cancel_key.arm(app._recording_id, app.cfg)
     except Exception:
-        log.exception("could not listen for Esc — it does not cancel this recording")
+        log.exception("could not listen for the cancel key — it does not cancel this recording")
 
 
 def _hotkey_held(app) -> bool:
@@ -552,12 +550,13 @@ def _hotkeys_borrowed(app) -> bool:
         return False
 
 
-def _guarded_hotkeys(app) -> tuple[str, str, str]:
+def _guarded_hotkeys(app) -> tuple[str, str, str, str]:
     """The combinations that must not operate the app's own windows: both saved
-    hotkeys, paused or not, and the one "Test hotkey" in the settings window
-    listens for, which may not be saved yet."""
+    hotkeys, paused or not, the one "Test hotkey" in the settings window listens
+    for, which may not be saved yet, and the cancel key while it is armed."""
     tested = getattr(app._settings_window, "tested_hotkey", "")
-    return app.cfg["hotkey"], app.cfg["system_audio"]["hotkey"], tested
+    cancel = getattr(getattr(app, "cancel_key", None), "combo", "")
+    return app.cfg["hotkey"], app.cfg["system_audio"]["hotkey"], tested, cancel
 
 
 def _register_system_hotkey(app, mic_combo: str) -> None:
@@ -1107,7 +1106,9 @@ class App:
             self.integrations.holds,
             on_shortcut=lambda: self.post("hotkey_shortcut", SOURCE_SYSTEM),
         )
-        self.esc_cancel = EscCancel(lambda take: self.post("escape", take), self.integrations.holds)
+        self.cancel_key = CancelKey(
+            lambda take: self.post("cancel_key", take), self.integrations.holds, self.hotkeys.held
+        )
         # Imported here (not at module top) so `--version`/`--selftest` don't
         # pull in Qt just to import app.py.
         from .tray import Tray
@@ -1373,9 +1374,9 @@ class App:
             and not _hotkey_held(self)
         ):
             self._register_hotkey()
-        escape = getattr(self, "esc_cancel", None)
-        if escape is not None:
-            escape.tick()
+        cancel_key = getattr(self, "cancel_key", None)
+        if cancel_key is not None:
+            cancel_key.tick()
         self._check_length_warning()
         self._check_silent_microphone()
         self._check_silence_auto_stop()
@@ -1682,9 +1683,9 @@ class App:
                 self._withhold_transcript()
             else:
                 self._cancel_recording()
-        elif kind == "escape":
+        elif kind == "cancel_key":
             # The setting again: it may have been switched off during the take.
-            if self._owns_take(payload) and self.cfg["esc_cancels"]:
+            if self._owns_take(payload) and self.cfg["cancel_hotkey"]:
                 self._cancel_recording()
         elif kind == "copy_last":
             self._copy_last_transcript()
@@ -3201,7 +3202,7 @@ class App:
                 self.integrations.on_recording_stop()
         except Exception:
             log.exception("mute integration failed during state change")
-        _sync_esc_cancel(self, state)
+        _sync_cancel_key(self, state)
         self.tray.set_state(state)
         if self.overlay is not None:
             try:
@@ -3291,6 +3292,7 @@ class App:
         # unconfigured, unparseable, clashing — must never be what keeps the
         # dictation hotkey above from being registered.
         _register_system_hotkey(self, combo)
+        report_problem(self)
 
     def _toggle_hotkey_pause(self) -> None:
         """Suspend or resume the global hotkeys without touching the settings.
@@ -3361,6 +3363,7 @@ class App:
         laps = Laps()
         netutil.apply_insecure_ssl(bool(self.cfg["insecure_ssl"]))
         self._register_hotkey()
+        _sync_cancel_key(self, self.state)  # a key changed during a take counts at once
         laps.lap("hotkeys")
         # A backend switch needs a fresh transcriber, and the VRAM fallback
         # (#524) its second engine and its check thread: all of it is the
