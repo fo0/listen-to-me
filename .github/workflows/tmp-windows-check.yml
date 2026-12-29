@@ -1,0 +1,85 @@
+name: Temporary Windows check
+
+# TEMPORARY (#573): the styles of the floating icon on a real Windows desktop.
+# Removed again before the pull request is opened.
+
+on:
+  push:
+    branches: [claude/fervent-wright-s8n4p5]
+    paths:
+      - .github/workflows/tmp-windows-check.yml
+      - "scripts/tmp_windows/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmp-windows-check
+  cancel-in-progress: true
+
+jobs:
+  styles:
+    name: Icon styles at scale ${{ matrix.scale }}
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: ["1", "1.5"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet -r requirements.txt
+      - name: Photograph the icon in the real app
+        timeout-minutes: 5
+        env:
+          PYTHONUTF8: "1"
+          PYTHONUNBUFFERED: "1"
+        run: python scripts/tmp_windows/icon_styles.py ${{ matrix.scale }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tmp-styles-${{ matrix.scale }}
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 2
+
+  selftest:
+    name: Self-test, part ${{ matrix.part }} of 3
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet -r requirements.txt
+      - name: Run a third of the self-test on the real desktop
+        env:
+          PYTHONUTF8: "1"
+          PYTHONPATH: src
+        run: python scripts/tmp_windows/smoke_part.py ${{ matrix.part }} 3
