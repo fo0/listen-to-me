@@ -82,7 +82,7 @@ def _heat(share: float) -> Rgb:
 @lru_cache(maxsize=48)
 def _picture(cut: _Cut, scale: float, tint: Rgb | None, lit: bool) -> QImage:
     """All lights of a chain, off or on in `tint` (None = by their level). Up to
-    fifteen per icon, and Settings may show one beside that on the desktop."""
+    eighteen per icon, and Settings may show one beside that on the desktop."""
     image = QImage(cut.count * cut.step, cut.height + 2 * cut.halo,
                    QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
@@ -167,12 +167,16 @@ def _copy(canvas: QPainter, cut: _Cut, picture: QImage, lights: Lights, share: f
 
 
 def draw_chain(canvas: QPainter, scale: float, chain: Chain, anim: IconAnimation,
-               share: float, volume: float, peak: float) -> None:
+               share: float, volume: float, peak: float, end: float = math.inf) -> None:
     """Draw `chain` as visible as `share` says: the level of a take, a light
-    that runs while the words are worked out, or how far a download is."""
+    that runs while the words are worked out, or how far a download is. Lights
+    beyond `end` are left out, the others stay where they are."""
     if share < 0.02:
         return
     cut, weights = _cut(chain, scale), anim.weights
+    if end < chain.right:
+        room = math.floor(end * scale) - cut.left
+        cut = cut._replace(count=max(1, min(cut.count, (room + cut.step - cut.body) // cut.step)))
     count, looks = cut.count, cut._replace(left=0, top=0)  # rows alike share their pictures
     canvas.save()
     canvas.setWorldMatrixEnabled(False)

@@ -78,6 +78,13 @@ class WideLook:
         right -= self._words.clock_width + BEFORE_CLOCK
         return (left, right, 32.0) if self.card else (left - 1.0, right, middle)
 
+    @property
+    def making_way(self) -> float:
+        """From 0 to 1 like `fill` but ahead of it: how far the voice of a card,
+        which goes up from the strip below the words to their `room`, has left
+        the place of the clock. That comes after it."""
+        return 1.0 - (1.0 - self.fill) ** 3
+
     # ------------------------------------------------------------ for the icon
 
     @property

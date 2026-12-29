@@ -25,8 +25,8 @@ from .icon_wide_fancy_light import (
     OVER, PLUS, Aura, WideTints, draw_level, draw_ribbons, paint_clouds, paint_edge, paint_ring,
     paint_shine, paint_veil,
 )
-from .icon_wide_paint import Bar, Track, around
-from .icon_wide_sheet import Sheet, room_around
+from .icon_wide_paint import Bar, Track, around, room_around
+from .icon_wide_sheet import Sheet
 
 _BODY = {
     LINE: Bar(21.6, 170.4, 22.0, 22.0, 17.4),
@@ -184,7 +184,7 @@ class FancyWide(WideLook):
                  + 0.5 * weights[IDLE] * (1.0 - self.ready)) * (1.0 - weights[PROGRESS])
         if shown > 0.02:
             draw_ribbons(inside, self.frame.scale, self._tints, anim, (
-                left, lerp(right, self.room[1] + 1.5, self.fill),
+                left, lerp(right, self.room[1] + 1.5, self.making_way),
                 lerp(middle, self.room[2], self.fill),
             ), lerp(height, 21.0, self.fill), lerp(0.72, 1.0, self.fill), 40.0, shown)
 

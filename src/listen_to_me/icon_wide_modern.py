@@ -23,8 +23,8 @@ from .icon_look_modern import (
 from .icon_paint import WHITE, Rgb, by_mode, color, disc, linear, mix, per_mode, pill, radial, rgb
 from .icon_shapes import CARD, LINE
 from .icon_wide import WIDTH, Ink, Places, WideLook
-from .icon_wide_paint import Bar
-from .icon_wide_sheet import Sheet, crisp_rect, room_around
+from .icon_wide_paint import Bar, crisp_rect, room_around
+from .icon_wide_sheet import Sheet
 
 _BODY = {
     LINE: Bar(17.0, 175.0, 17.0, 27.0, 13.0),
@@ -218,7 +218,7 @@ class ModernWide(WideLook):
             canvas.setOpacity(weights[RECORDING] * 0.92)
             _, room_right, room_middle = self.room
             _draw_history(canvas, anim, (
-                left + 1.0, lerp(room_right, right - 1.0, voiceless),
+                left + 1.0, lerp(right - 1.0, room_right, self.making_way),
                 lerp(room_middle, middle, voiceless), lerp(34.0, height, voiceless),
             ), lerp(2.5, 1.9, voiceless), lerp(4.3, 3.5, voiceless))
         if weights[PROCESSING] > 0.02:

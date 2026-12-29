@@ -1,5 +1,6 @@
 """Drawing helpers for the wide shapes of the floating icon: the outline of a
-rounded bar, colours that run along it, and a soft edge all round."""
+rounded bar, colours that run along it, a soft edge all round, and what sits on
+the grid of the screen."""
 
 from __future__ import annotations
 
@@ -172,3 +173,22 @@ def crisp(frame: Frame, bar: Bar, width: float = 0.0) -> Bar:
     if bar.top == bar.bottom:  # a pill stays one
         radius = (bottom - top) / 2
     return Bar(left + radius, right - radius, top + radius, bottom - radius, radius)
+
+
+def crisp_rect(frame: Frame, left: float, top: float, width: float, height: float) -> QRectF:
+    """The rectangle with its edges on whole device pixels: a thin line half a
+    pixel off is twice as thick and half as bright."""
+    scale = frame.scale
+    x0, y0 = round(left * scale), round(top * scale)
+    x1, y1 = round((left + width) * scale), round((top + height) * scale)
+    return QRectF(x0 / scale, y0 / scale, max(1, x1 - x0) / scale, max(1, y1 - y0) / scale)
+
+
+def room_around(frame: Frame, bar: Bar, width: float, height: float) -> float:
+    """Units from the outline of `bar` to the outermost pixel, which stays
+    empty. A window has whole pixels: scaled to 125 % it can be a part of one
+    smaller than what is drawn in it."""
+    scale = frame.scale
+    right, bottom = (min(units, round(units * scale) / scale) for units in (width, height))
+    return (min(bar.left, bar.top, right - bar.right, bottom - bar.bottom)
+            - bar.radius - 1.0 / scale)

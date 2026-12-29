@@ -18,7 +18,7 @@ from .icon_paint import WHITE, Frame, Rgb, by_mode, color, disc, linear, mix, ra
 from .icon_shapes import CARD, LINE
 from .icon_wide import WIDTH, Ink, Places, WideLook
 from .icon_wide_leds import Chain, draw_chain
-from .icon_wide_paint import Bar, crisp, soft_bar, whole
+from .icon_wide_paint import Bar, crisp, room_around, soft_bar, whole
 
 _FRAME = {  # the metal
     LINE: Bar(8.0, 184.0, 8.0, 36.0, 6.0),
@@ -122,10 +122,11 @@ class ClassicWide(WideLook):
         scale = self.frame.scale
         # Not a product: from rest into a take the two would let it flash.
         words = max(0.0, 1.0 - self.ready - self.fill)
-        left, right, middle = self.room
+        left, end, middle = self.room
+        right = self.places.words[1]
         level = anim.volume, anim.peak
         if self.card:
-            below, room = Chain(*self.places.strip, 30), Chain(left, right, middle, 19.0, 20)
+            below, room = Chain(*self.places.strip, 30), Chain(left, right, middle, 19.0, 28)
         else:
             one, other = _ROWS
             beside = words * (1.0 - loading)
@@ -133,9 +134,10 @@ class ClassicWide(WideLook):
             draw_chain(canvas, scale, other, anim, beside,
                        0.82 * anim.volume + 0.12 * anim.high, 0.9 * anim.peak)
             below, words = _LOADED, words * loading
-            room = Chain(one.left, right, middle, 11.5, 22)
+            room = Chain(one.left, right, middle, 11.5, 29)
         draw_chain(canvas, scale, below, anim, words, *level)
-        draw_chain(canvas, scale, room, anim, self.fill, *level)
+        # Laid out as if there were no clock: a wider one only takes lights away.
+        draw_chain(canvas, scale, room, anim, self.fill, *level, end)
 
     # ------------------------------------------------- what looks always the same
 
@@ -154,10 +156,10 @@ class ClassicWide(WideLook):
         return crisp(self.frame, _DISPLAY[CARD if self.card else LINE])
 
     def _draw_metal(self, layer: QPainter) -> None:
-        frame, bar, dot = self.frame, self._metal, 1.0 / self.frame.scale
-        rect = bar.rect
-        around = whole(frame, 1.0)
-        shadow = rect.adjusted(-around, 0.0, around, min(whole(frame, 1.5), rect.top() - dot))
+        frame, bar = self.frame, self._metal
+        rect, most = bar.rect, room_around(frame, bar, WIDTH, self.height)
+        around, below = (min(most, whole(frame, units)) for units in (1.0, 1.5))
+        shadow = rect.adjusted(-around, 0.0, around, below)
         layer.setPen(Qt.PenStyle.NoPen)
         layer.setBrush(color(_BLACK, 0.34))
         layer.drawRoundedRect(shadow, bar.radius + 1.0, bar.radius + 1.0)

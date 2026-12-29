@@ -142,6 +142,9 @@ class StandardWide(WideLook):
 
     def _track(self, take: float) -> tuple[Bar, float]:
         """Where a download's line runs, and its width."""
+        if 0.0 < take < 1.0:  # softly from one to the other, both sit on whole pixels
+            (still, wide), (moved, narrow) = self._track(0.0), self._track(1.0)
+            return Bar(*(lerp(a, b, take) for a, b in zip(still, moved))), lerp(wide, narrow, take)
         frame, bar = self.frame, self._bar
         # Narrower during a take: the waves need the room.
         width = whole(frame, max(3.0 / frame.unit, 3.2) * lerp(1.0, 0.75, take))
