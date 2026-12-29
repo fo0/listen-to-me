@@ -185,13 +185,15 @@ class Setting:
             first, last = max(span.start, start), min(span.end, end)
             if first >= last:
                 continue
-            sides = (row.cursorToX(first)[0],
-                     row.cursorToX(self._layout.previousCursorPosition(last),
-                                   QTextLine.Edge.Trailing)[0])
+            # Where the direction of writing changes, `cursorToX` answers for the
+            # word beside it.
+            boxes = [run.boundingRect() for run in row.glyphRuns(first, last - first)]
+            left = min((box.left() for box in boxes), default=row.cursorToX(first)[0])
+            right = max((box.right() for box in boxes), default=left)
             goes_on = first > span.start
             part = self.words[-1].part + 1 if goes_on and self.words else 0
             text = span.text if last - first == span.end - span.start else (span.text, part)
-            words.append(Word(text, i, part, len(self.lines), min(sides), max(sides)))
+            words.append(Word(text, i, part, len(self.lines), left, right))
         if not words:
             return
         if self.lines and not words[0].part:
