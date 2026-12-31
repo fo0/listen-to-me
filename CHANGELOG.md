@@ -754,6 +754,11 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **Ignore SSL certificate errors reaches every model download.** Behind a proxy
+  with its own certificate the download could still fail with the option on,
+  because Hugging Face's fast download client checks certificates whatever the
+  app says. With the option on, models now come over a plain HTTPS download.
+  (#331)
 - **Close, Apply and Save stay above the taskbar on a low screen.** The settings
   window forgot its title bar when it made itself fit, so the bottom row was cut
   off, for example with 1920×1080 at 150 %. (#574)

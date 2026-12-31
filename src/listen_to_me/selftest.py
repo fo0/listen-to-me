@@ -13299,6 +13299,10 @@ def _insecure_ssl_hub_httpx():
             built.clear()
             hub = types.ModuleType("huggingface_hub")
             hub.set_client_factory = calls.append
+            # hf-xet verifies whatever the switch says, so it is passed over while
+            # that is on (#331); the user's own choice comes back afterwards.
+            own_choice = bound == ("httpx",)
+            hub.constants = types.SimpleNamespace(HF_HUB_DISABLE_XET=own_choice)
             hub_utils = types.ModuleType("huggingface_hub.utils")
             hub_http = types.ModuleType("huggingface_hub.utils._http")
             hub_http.default_client_factory = default_client_factory
@@ -13309,7 +13313,11 @@ def _insecure_ssl_hub_httpx():
             sys.modules.update({names[0]: hub, names[1]: hub_utils, names[2]: hub_http})
             assert netutil._hub_http_module() is getattr(hub_http, expected), bound
             netutil.apply_insecure_ssl(True)
+            assert hub.constants.HF_HUB_DISABLE_XET is True, bound
+            netutil._configure_huggingface(True)  # a retry must not take True for the user's
+            calls.pop(), built.pop()
             netutil.apply_insecure_ssl(False)
+            assert hub.constants.HF_HUB_DISABLE_XET is own_choice, bound
             assert calls == [netutil._insecure_hub_client, netutil._default_hub_client], bound
             assert built == [(expected, False), (expected, True)], (bound, built)
             # With the switch off from the start, the first download installs it.
@@ -33779,8 +33787,18 @@ def _insecure_hub_client_builds():
     if int(version.split(".")[0]) < 1:
         return f"SKIPPED: huggingface_hub {version} is requests-based"
     from huggingface_hub.utils._http import default_client_factory
+    from huggingface_hub.utils._runtime import is_xet_available
 
     from listen_to_me import netutil
+
+    # The hub's own answer, asked the way its downloads ask (#331).
+    with_xet = is_xet_available()
+    netutil.apply_insecure_ssl(True)
+    try:
+        assert not is_xet_available(), "hf-xet still downloads while SSL errors are ignored"
+    finally:
+        netutil.apply_insecure_ssl(False)
+    assert is_xet_available() is with_xet, "hf-xet did not come back"
 
     reference = default_client_factory()
     limit = netutil._hub_timeout

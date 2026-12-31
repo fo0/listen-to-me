@@ -39,6 +39,8 @@ import threading
 import traceback
 from urllib.parse import quote, unquote
 
+from . import hub_xet
+
 log = logging.getLogger(__name__)
 
 # Seconds a Hugging Face server (or the proxy in front of it) may stay silent
@@ -387,6 +389,7 @@ def _configure_huggingface(enabled: bool) -> None:
         from huggingface_hub import set_client_factory  # >= 1.0 (httpx/httpx2)
     except ImportError:
         _configure_huggingface_legacy(enabled)
+        hub_xet.follow_insecure_ssl(enabled)
         _redact_hub_console()
         _hub_bounded = True
         return
@@ -402,6 +405,7 @@ def _configure_huggingface(enabled: bool) -> None:
     except ImportError as exc:
         raise RuntimeError(f"no HTTP client package for huggingface_hub: {exc}") from exc
     set_client_factory(factory)
+    hub_xet.follow_insecure_ssl(enabled)
     _hub_bounded = True
 
 
