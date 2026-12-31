@@ -29,6 +29,7 @@ from .selftest_cloud_live_guard import LIGHT_CHECKS as _CLOUD_LIVE_GUARD_CHECKS
 from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHECKS
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
+from .selftest_elided_combo import closed_dropdown_says_when_text_is_cut
 from .selftest_icon_shapes import LIGHT_CHECKS as _ICON_SHAPE_CHECKS
 from .selftest_icon_shapes_text import LIGHT_CHECKS as _ICON_SHAPE_TEXT_CHECKS
 from .selftest_icon_style_row import LIGHT_CHECKS as _ICON_STYLE_ROW_CHECKS
@@ -33697,6 +33698,7 @@ _LIGHT_CHECKS = [
     ("section header follows the color scheme", _section_header_follows_the_color_scheme),
     ("settings search reaches into folded sections", _search_reaches_into_folded_sections),
     ("settings boxes show what the user typed", message_boxes_show_typed_text),
+    ("closed dropdown says when its text is cut", closed_dropdown_says_when_text_is_cut),
     ("settings pages step with Ctrl+Tab", _settings_pages_step_with_ctrl_tab),
     ("settings search takes Ctrl+F", _settings_search_takes_ctrl_f),
     ("page keys work from the sidebar", _page_keys_work_from_the_sidebar),
