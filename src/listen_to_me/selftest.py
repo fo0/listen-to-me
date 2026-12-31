@@ -31265,6 +31265,21 @@ def _hotkey_dialog_guides_without_resizing():
         # A refused key replaces the modifiers on screen, so nothing is left to confirm.
         assert key(press, Qt.Key.Key_A, "a") == (widgets._NEEDS_MODIFIER, "error", start)
         assert not dialog._ok_button.isEnabled()
+        # AltGr is no Alt to pynput, so nothing pressed with it is taken. Windows
+        # sends a Ctrl ahead, and Qt may name the key a plain Alt there.
+        refused = (widgets.ALT_GR, "error", start)
+        real, widgets.held_keys = widgets.held_keys, lambda vks: set(vks)
+        try:
+            for code in (Qt.Key.Key_AltGr, Qt.Key.Key_Alt):
+                key(press, Qt.Key.Key_Control)
+                assert key(press, code) == refused, code
+                assert key(press, Qt.Key.Key_F8) == refused, code
+                assert key(release, Qt.Key.Key_F8) == refused, code
+                key(release, Qt.Key.Key_Control)
+                assert key(release, code) == refused, code
+                assert dialog.result_combo is None and not dialog._ok_button.isEnabled()
+        finally:
+            widgets.held_keys = real
         assert len(sizes) == 1, sizes
         with _fake_pynput():
             key(press, Qt.Key.Key_Control)

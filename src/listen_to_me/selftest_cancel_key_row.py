@@ -126,6 +126,7 @@ def cancel_key_row() -> None:
             assert "Ctrl" in alone and "Shift" not in alone
             assert picked("C", still_open=alone) is None
             assert picked("Control", "Alt", still_open="Ctrl + Alt + …") is None
+            assert picked("AltGr", "Escape", still_open=widgets.ALT_GR) is None
             let_go = "Control", "Alt", "-Alt", "-Control"
             assert picked(*let_go, still_open=widgets._WAITING) is None
             assert picked(*let_go, "Return", still_open=alone) is None

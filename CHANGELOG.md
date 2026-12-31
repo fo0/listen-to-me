@@ -767,6 +767,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   (Windows). The app looked which window is in front a moment too early; it now
   looks again right before `Ctrl+V` and otherwise leaves the text on the
   clipboard, with a message.
+- **The key picker refuses AltGr.** It took AltGr+F8 for `Ctrl + Alt + F8`, a
+  hotkey that pressing AltGr+F8 then never set off. It now says so and points to
+  the left Alt key.
 - **Close, Apply and Save stay above the taskbar on a low screen.** The settings
   window forgot its title bar when it made itself fit, so the bottom row was cut
   off, for example with 1920×1080 at 150 %. (#574)
