@@ -8,6 +8,7 @@ import time
 from typing import TYPE_CHECKING
 
 from .choices import clipboard_copy_mode
+from .foreground import NoTextFrontError, require_text_front
 
 if TYPE_CHECKING:
     from .config import Config
@@ -206,6 +207,7 @@ class Injector:
         past the settle timeout on either path: the chord or keystrokes were
         not sent, and typing is no fallback for that (it would run into the
         same held key). The caller reports where the text can be recovered.
+        ``NoTextFrontError`` likewise, for a paste with the taskbar in front.
         """
         if not text:
             return False
@@ -224,7 +226,7 @@ class Injector:
         else:
             try:
                 on_clipboard = self._paste(shown + suffix, keep=keep)
-            except ModifierHeldError:
+            except (ModifierHeldError, NoTextFrontError):
                 raise
             except Exception:
                 log.exception("clipboard paste failed — falling back to typing")
@@ -418,6 +420,11 @@ class Injector:
         if keyboard_refused():
             give_up()
             raise RuntimeError(_REFUSED)
+        try:
+            require_text_front()
+        except NoTextFrontError:
+            give_up()
+            raise
 
         keyboard = Controller()
         modifier = Key.cmd if sys.platform == "darwin" else Key.ctrl

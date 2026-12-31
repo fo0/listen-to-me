@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from . import glyphs, theme
 from .hotkeys import Hotkeys
+from .injector import held_keys
 from .keymap import MOD_ORDER, MODIFIER_KEY_TOKENS, allowed_standalone, key_token, pretty_keys
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,17 @@ _WAITING = "Press the keys…"
 _UNSUPPORTED = "Unsupported key — try another"
 _NEEDS_MODIFIER = "Add a modifier — Ctrl / Alt / Shift / Win — or use an F-key"
 _NEEDS_TWO = "Hold at least two modifiers — e.g. Ctrl + Alt"
+ALT_GR = "AltGr, the right Alt key, sets off no hotkey — use the left Alt"
+_VK_RMENU = 0xA5  # winuser.h: the right Alt key, whatever the layout calls it
+
+
+def _alt_gr_down(key: int) -> bool:
+    """Whether `key`, a modifier just pressed, is AltGr. pynput has a name of its
+    own for it, so a hotkey picked with it as Alt never fired. Windows sends a
+    Ctrl along, and Qt may call it a plain Alt there: the keyboard is asked."""
+    if key == int(Qt.Key.Key_AltGr):
+        return True
+    return key == int(Qt.Key.Key_Alt) and bool(held_keys({_VK_RMENU}))
 
 
 class InfoButton(QToolButton):
@@ -194,6 +206,8 @@ class HotkeyCaptureDialog(QDialog):
         # Snapshot of the held modifiers, kept even after release so a
         # modifier-only combo can be confirmed with OK.
         self._captured: list[str] = []
+        # AltGr is down: whatever is pressed with it is refused, too.
+        self._alt_gr = False
 
         self.setWindowTitle("Set hotkey")
         self.setModal(True)
@@ -248,7 +262,8 @@ class HotkeyCaptureDialog(QDialog):
             *map(metrics.horizontalAdvance, (_HOW_TO_START, _HOW_TO_GO_ON, _HOW_TO_CONFIRM)),
         )
         heights = []
-        for text in (_UNSUPPORTED, _NEEDS_MODIFIER, _NEEDS_TWO, _not_valid("+".join(MOD_ORDER))):
+        longest = _not_valid("+".join(MOD_ORDER))
+        for text in (_UNSUPPORTED, _NEEDS_MODIFIER, _NEEDS_TWO, ALT_GR, longest):
             self._show_text(text, "error")
             self._display.ensurePolished()
             heights.append(self._display.heightForWidth(width))
@@ -277,6 +292,11 @@ class HotkeyCaptureDialog(QDialog):
         key = int(e.key())
         if key == int(Qt.Key.Key_Escape):
             self.reject()
+            return
+        if self._alt_gr or _alt_gr_down(key):
+            self._alt_gr = True
+            self._held.clear()
+            self._refuse(ALT_GR)
             return
         if key in MODIFIER_KEY_TOKENS:
             token = MODIFIER_KEY_TOKENS[key]
@@ -319,6 +339,8 @@ class HotkeyCaptureDialog(QDialog):
         if e.isAutoRepeat():
             return
         token = MODIFIER_KEY_TOKENS.get(int(e.key()))
+        if token == "<alt>":
+            self._alt_gr = False
         if token and token in self._held:
             self._held.remove(token)
             if not self._held and len(self._captured) < 2:

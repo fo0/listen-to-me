@@ -227,7 +227,7 @@ are worth knowing:
 
 - **Pick a modifier chord** (e.g. `Ctrl+Alt+Space`). The key picker enforces at
   least one modifier for printable keys (bare function keys like `F9` are also
-  allowed). It also accepts **modifier-only chords** (e.g. `Ctrl+Alt`) — hold the
+  allowed). **AltGr**, the right Alt key, is refused: no hotkey hears it as Alt. It also accepts **modifier-only chords** (e.g. `Ctrl+Alt`) — hold the
   modifiers and click **OK** (or release them and press **Enter**) to confirm,
   since there is no final key to auto-apply them. While the combo is held it is
   _not_ suppressed from the focused application on Linux/macOS, so a plain

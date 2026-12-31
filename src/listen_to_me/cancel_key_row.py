@@ -16,7 +16,7 @@ from . import cancel_key
 from .hotkey_edit import HotkeyEdit
 from .keymap import MOD_ORDER
 from .qtutil import elastic_label
-from .widgets import HotkeyCaptureDialog, make_label_with_info
+from .widgets import ALT_GR, HotkeyCaptureDialog, make_label_with_info
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +52,8 @@ class CancelKeyCaptureDialog(HotkeyCaptureDialog):
     def _on_press(self, e: QKeyEvent) -> None:
         if int(e.key()) != int(Qt.Key.Key_Escape):
             super()._on_press(e)
+        elif self._alt_gr:
+            self._refuse(ALT_GR)
         elif not e.isAutoRepeat():
             self._take("+".join([m for m in MOD_ORDER if m in self._held] + ["<esc>"]))
 

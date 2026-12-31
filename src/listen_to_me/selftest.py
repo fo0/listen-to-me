@@ -29,6 +29,7 @@ from .selftest_cloud_live_guard import LIGHT_CHECKS as _CLOUD_LIVE_GUARD_CHECKS
 from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHECKS
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
+from .selftest_elided_combo import closed_dropdown_says_when_text_is_cut
 from .selftest_icon_shapes import LIGHT_CHECKS as _ICON_SHAPE_CHECKS
 from .selftest_icon_shapes_text import LIGHT_CHECKS as _ICON_SHAPE_TEXT_CHECKS
 from .selftest_icon_style_row import LIGHT_CHECKS as _ICON_STYLE_ROW_CHECKS
@@ -13299,6 +13300,10 @@ def _insecure_ssl_hub_httpx():
             built.clear()
             hub = types.ModuleType("huggingface_hub")
             hub.set_client_factory = calls.append
+            # hf-xet verifies whatever the switch says, so it is passed over while
+            # that is on (#331); the user's own choice comes back afterwards.
+            own_choice = bound == ("httpx",)
+            hub.constants = types.SimpleNamespace(HF_HUB_DISABLE_XET=own_choice)
             hub_utils = types.ModuleType("huggingface_hub.utils")
             hub_http = types.ModuleType("huggingface_hub.utils._http")
             hub_http.default_client_factory = default_client_factory
@@ -13309,7 +13314,11 @@ def _insecure_ssl_hub_httpx():
             sys.modules.update({names[0]: hub, names[1]: hub_utils, names[2]: hub_http})
             assert netutil._hub_http_module() is getattr(hub_http, expected), bound
             netutil.apply_insecure_ssl(True)
+            assert hub.constants.HF_HUB_DISABLE_XET is True, bound
+            netutil._configure_huggingface(True)  # a retry must not take True for the user's
+            calls.pop(), built.pop()
             netutil.apply_insecure_ssl(False)
+            assert hub.constants.HF_HUB_DISABLE_XET is own_choice, bound
             assert calls == [netutil._insecure_hub_client, netutil._default_hub_client], bound
             assert built == [(expected, False), (expected, True)], (bound, built)
             # With the switch off from the start, the first download installs it.
@@ -15054,7 +15063,7 @@ def _injector_waits_for_quiet_modifiers():
     import time
     import types
 
-    from listen_to_me import injector
+    from listen_to_me import foreground, injector
     from listen_to_me.injector import Injector, ModifierHeldError, wait_for_quiet_modifiers
 
     events: list = []
@@ -15099,6 +15108,7 @@ def _injector_waits_for_quiet_modifiers():
     original_down = injector.modifiers_down
     original_timeout = injector._INSERT_SETTLE_TIMEOUT_S
     original_window = injector._PASTE_READ_WINDOW_S
+    original_front = foreground._shell_in_front, foreground.PASSING_S
     cfg = {
         "injection_mode": "paste",
         "restore_clipboard": True,
@@ -15145,7 +15155,28 @@ def _injector_waits_for_quiet_modifiers():
         started = time.monotonic()
         assert wait_for_quiet_modifiers(5.0) is True
         assert time.monotonic() - started < 0.05
+
+        # A click on the taskbar after the caller looked, while the clipboard
+        # settled: a front that comes back gets the paste, one that stays with
+        # the taskbar neither a chord nor typing, and the caller hears of it.
+        fronts = ["The taskbar", None, ""]
+        foreground._shell_in_front = lambda: fronts.pop(0) if fronts else ""
+        events.clear()
+        Injector(cfg).insert("hello")
+        assert events[:2] == [("press", modifier), ("press", "v")], events
+        foreground._shell_in_front, foreground.PASSING_S = lambda: "The taskbar", 0.0
+        for policy, left in (("on_failure", "hello"), ("off", "before")):
+            events.clear()
+            clip.stored = "before"
+            try:
+                Injector({**cfg, "clipboard_copy": policy}).insert("hello")
+            except foreground.NoTextFrontError as exc:
+                assert str(exc) == "the taskbar has the focus", exc
+            else:
+                raise AssertionError("a paste into the taskbar passed for inserted")
+            assert (events, clip.stored) == ([], left), (policy, events, clip.stored)
     finally:
+        foreground._shell_in_front, foreground.PASSING_S = original_front
         injector.modifiers_down = original_down
         injector._INSERT_SETTLE_TIMEOUT_S = original_timeout
         injector._PASTE_READ_WINDOW_S = original_window
@@ -31235,6 +31266,21 @@ def _hotkey_dialog_guides_without_resizing():
         # A refused key replaces the modifiers on screen, so nothing is left to confirm.
         assert key(press, Qt.Key.Key_A, "a") == (widgets._NEEDS_MODIFIER, "error", start)
         assert not dialog._ok_button.isEnabled()
+        # AltGr is no Alt to pynput, so nothing pressed with it is taken. Windows
+        # sends a Ctrl ahead, and Qt may name the key a plain Alt there.
+        refused = (widgets.ALT_GR, "error", start)
+        real, widgets.held_keys = widgets.held_keys, lambda vks: set(vks)
+        try:
+            for code in (Qt.Key.Key_AltGr, Qt.Key.Key_Alt):
+                key(press, Qt.Key.Key_Control)
+                assert key(press, code) == refused, code
+                assert key(press, Qt.Key.Key_F8) == refused, code
+                assert key(release, Qt.Key.Key_F8) == refused, code
+                key(release, Qt.Key.Key_Control)
+                assert key(release, code) == refused, code
+                assert dialog.result_combo is None and not dialog._ok_button.isEnabled()
+        finally:
+            widgets.held_keys = real
         assert len(sizes) == 1, sizes
         with _fake_pynput():
             key(press, Qt.Key.Key_Control)
@@ -33652,6 +33698,7 @@ _LIGHT_CHECKS = [
     ("section header follows the color scheme", _section_header_follows_the_color_scheme),
     ("settings search reaches into folded sections", _search_reaches_into_folded_sections),
     ("settings boxes show what the user typed", message_boxes_show_typed_text),
+    ("closed dropdown says when its text is cut", closed_dropdown_says_when_text_is_cut),
     ("settings pages step with Ctrl+Tab", _settings_pages_step_with_ctrl_tab),
     ("settings search takes Ctrl+F", _settings_search_takes_ctrl_f),
     ("page keys work from the sidebar", _page_keys_work_from_the_sidebar),
@@ -33779,8 +33826,18 @@ def _insecure_hub_client_builds():
     if int(version.split(".")[0]) < 1:
         return f"SKIPPED: huggingface_hub {version} is requests-based"
     from huggingface_hub.utils._http import default_client_factory
+    from huggingface_hub.utils._runtime import is_xet_available
 
     from listen_to_me import netutil
+
+    # The hub's own answer, asked the way its downloads ask (#331).
+    with_xet = is_xet_available()
+    netutil.apply_insecure_ssl(True)
+    try:
+        assert not is_xet_available(), "hf-xet still downloads while SSL errors are ignored"
+    finally:
+        netutil.apply_insecure_ssl(False)
+    assert is_xet_available() is with_xet, "hf-xet did not come back"
 
     reference = default_client_factory()
     limit = netutil._hub_timeout

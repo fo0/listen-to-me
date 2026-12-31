@@ -124,6 +124,7 @@ from .injector import Injector, ModifierHeldError, sanitize_typed_text
 from .integrations import MuteIntegrations, modifier_hold_target
 from .livetype import LiveTyper
 from .playback import EVENT as PLAYBACK_DONE, Player
+from .progress_display import DownloadOnDisplay
 from .replacements import _apply_rules, parse_replacements, replacements_left_nothing
 from .system_audio import resolve_loopback_device, system_audio_help, unlisted_default_output
 from .timing import Laps
@@ -1210,6 +1211,7 @@ class App:
         self._resetting = False
         # True while a download is showing on the icon/tray (see _set_progress).
         self._progress_active = False
+        self._download_shown = DownloadOnDisplay()
         # Latest update check result — populated on the main thread via
         # record_update_check() so the tray, Home alert bar and Updates page
         # stay in sync without re-querying GitHub on every open.
@@ -3140,6 +3142,9 @@ class App:
         """
         from .progress import progress_text
 
+        shown = getattr(self, "_download_shown", None)  # stubs
+        if shown is not None and not shown.takes(None if payload is None else payload[0]):
+            return  # of a second download, while the first is on display
         # "or None": a report that renders to nothing is no report — a blank
         # tooltip next to a spinning ring says less than the state line does.
         text = None if payload is None else (progress_text(*payload) or None)

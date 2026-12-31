@@ -754,6 +754,24 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **Ignore SSL certificate errors reaches every model download.** Behind a proxy
+  with its own certificate the download could still fail with the option on,
+  because Hugging Face's fast download client checks certificates whatever the
+  app says. With the option on, models now come over a plain HTTPS download.
+  (#331)
+- **Two downloads at once no longer take turns on the floating icon.** With an
+  update loading while a recording waited for its model, the percentage jumped
+  between the two. The icon and the tray now stay with the one they show until
+  it is over.
+- **A click on the taskbar right before a paste no longer costs the text**
+  (Windows). The app looked which window is in front a moment too early; it now
+  looks again right before `Ctrl+V` and otherwise leaves the text on the
+  clipboard, with a message.
+- **The key picker refuses AltGr.** It took AltGr+F8 for `Ctrl + Alt + F8`, a
+  hotkey that pressing AltGr+F8 then never set off. It now says so and points to
+  the left Alt key.
+- **A dropdown too narrow for its entry ends in “…”.** The closed one cut the
+  text off in the middle of a letter, for example a long microphone name.
 - **Close, Apply and Save stay above the taskbar on a low screen.** The settings
   window forgot its title bar when it made itself fit, so the bottom row was cut
   off, for example with 1920×1080 at 150 %. (#574)

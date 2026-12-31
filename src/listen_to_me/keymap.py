@@ -16,7 +16,8 @@ from PySide6.QtCore import Qt
 MOD_ORDER = ["<ctrl>", "<alt>", "<shift>", "<cmd>"]
 
 # The physical modifier keys, mapped to their pynput token. The Windows/Super
-# key arrives as Qt.Key_Meta and is pynput's <cmd>; AltGr counts as <alt>.
+# key arrives as Qt.Key_Meta and is pynput's <cmd>; AltGr counts as <alt>, but
+# no hotkey hears it as one: the key picker refuses it (`widgets._alt_gr_down`).
 MODIFIER_KEY_TOKENS = {
     int(Qt.Key.Key_Control): "<ctrl>",
     int(Qt.Key.Key_Alt): "<alt>",

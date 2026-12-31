@@ -146,11 +146,13 @@ def elastic_combo(*combos, min_chars: int = 24) -> None:
     Hugging Face model id, an audio device name) silently forces the whole
     page wider than the viewport, and with the horizontal scroll bar off the
     right edge of every card is clipped. After this, the combo only asks for
-    `min_chars` characters and takes whatever width the layout offers; long
-    entries are elided in the closed combo but stay fully readable in the
-    tooltip and while editing.
+    `min_chars` characters and takes whatever width the layout offers; an
+    entry too long for that ends in "…" in the closed combo (`elided_combo`)
+    and stays fully readable in the open list and while editing.
     """
     from PySide6.QtWidgets import QComboBox, QSizePolicy
+
+    from .elided_combo import elide_closed
 
     for combo in combos:
         combo.setSizeAdjustPolicy(
@@ -160,6 +162,7 @@ def elastic_combo(*combos, min_chars: int = 24) -> None:
         policy = combo.sizePolicy()
         policy.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
         combo.setSizePolicy(policy)
+        elide_closed(combo)
         # An editable combo keeps its cursor at the end, scrolling the start of
         # a long value out of view — show the value from its beginning instead.
         if combo.isEditable() and combo.lineEdit() is not None:
