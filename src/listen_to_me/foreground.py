@@ -97,6 +97,11 @@ class _GuiThreadInfo(ctypes.Structure):
     ]
 
 
+class NoTextFrontError(RuntimeError):
+    """Raised right before a paste that would go nowhere: the taskbar, the
+    desktop or an open menu has the front. Typing instead would go there too."""
+
+
 @functools.lru_cache(maxsize=1)
 def _user32():
     user32 = ctypes.WinDLL("user32")
@@ -246,3 +251,13 @@ def textless_front(app, patience: float = 0.0) -> str:
         if front == "" or time.monotonic() >= deadline:
             return front or ""
         time.sleep(_PASSING_POLL_S)
+
+
+def require_text_front() -> None:
+    """The second look, right before the Ctrl+V (`Injector._paste`): the front
+    can go to the taskbar while the clipboard settles, and the paste was lost
+    without a word. Raises NoTextFrontError when it does not come back within
+    PASSING_S. Off Qt's thread only."""
+    front = textless_front(None, PASSING_S)
+    if front:
+        raise NoTextFrontError(f"{front[0].lower()}{front[1:]} has the focus")

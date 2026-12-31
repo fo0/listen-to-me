@@ -15062,7 +15062,7 @@ def _injector_waits_for_quiet_modifiers():
     import time
     import types
 
-    from listen_to_me import injector
+    from listen_to_me import foreground, injector
     from listen_to_me.injector import Injector, ModifierHeldError, wait_for_quiet_modifiers
 
     events: list = []
@@ -15107,6 +15107,7 @@ def _injector_waits_for_quiet_modifiers():
     original_down = injector.modifiers_down
     original_timeout = injector._INSERT_SETTLE_TIMEOUT_S
     original_window = injector._PASTE_READ_WINDOW_S
+    original_front = foreground._shell_in_front, foreground.PASSING_S
     cfg = {
         "injection_mode": "paste",
         "restore_clipboard": True,
@@ -15153,7 +15154,28 @@ def _injector_waits_for_quiet_modifiers():
         started = time.monotonic()
         assert wait_for_quiet_modifiers(5.0) is True
         assert time.monotonic() - started < 0.05
+
+        # A click on the taskbar after the caller looked, while the clipboard
+        # settled: a front that comes back gets the paste, one that stays with
+        # the taskbar neither a chord nor typing, and the caller hears of it.
+        fronts = ["The taskbar", None, ""]
+        foreground._shell_in_front = lambda: fronts.pop(0) if fronts else ""
+        events.clear()
+        Injector(cfg).insert("hello")
+        assert events[:2] == [("press", modifier), ("press", "v")], events
+        foreground._shell_in_front, foreground.PASSING_S = lambda: "The taskbar", 0.0
+        for policy, left in (("on_failure", "hello"), ("off", "before")):
+            events.clear()
+            clip.stored = "before"
+            try:
+                Injector({**cfg, "clipboard_copy": policy}).insert("hello")
+            except foreground.NoTextFrontError as exc:
+                assert str(exc) == "the taskbar has the focus", exc
+            else:
+                raise AssertionError("a paste into the taskbar passed for inserted")
+            assert (events, clip.stored) == ([], left), (policy, events, clip.stored)
     finally:
+        foreground._shell_in_front, foreground.PASSING_S = original_front
         injector.modifiers_down = original_down
         injector._INSERT_SETTLE_TIMEOUT_S = original_timeout
         injector._PASTE_READ_WINDOW_S = original_window
