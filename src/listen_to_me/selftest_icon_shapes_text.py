@@ -87,7 +87,9 @@ def texts_reach_the_icon_or_the_bubble() -> None:
 
 def icon_says_what_is_downloaded() -> None:
     """What the app reports of a download arrives on the icon: how far it is and
-    whether it is a model or an update. The tooltip has the name and the sizes."""
+    whether it is a model or an update. The tooltip has the name and the sizes.
+    Of two at once it stays with the one it shows, unless that one falls silent."""
+    from . import progress_display
     from .app import App
 
     with _overlay(shape="card") as (overlay, _stub, _saved):
@@ -106,6 +108,23 @@ def icon_says_what_is_downloaded() -> None:
             assert told[-1] == said and tip.startswith(f"{said}\n"), (tip, told)
         App._handle(app, "progress", None)
         assert mic.caption.wanted(mic.anim, True) == at_rest, "the download is over"
+
+        app._download_shown = progress_display.DownloadOnDisplay()
+        model, update = "Downloading model large-v3", "Downloading update v2026.12.29.38"
+
+        def after(*reports) -> str:
+            for report in reports:
+                App._handle(app, "progress", report and (*report, 0, 0))
+            return mic.caption.wanted(mic.anim, True).title
+
+        assert after((update, 0.1), (model, 0.5), (update, 0.2), (model, 0.6)) == "20%"
+        assert after(None, (model, 0.7), (update, 0.3)) == "70%", "the first one is over"
+        silent, progress_display._SILENT_S = progress_display._SILENT_S, 0.0
+        try:
+            assert after((update, 0.4)) == "40%", "a silent download keeps the display"
+        finally:
+            progress_display._SILENT_S = silent
+        assert after(None) == at_rest.title
 
 
 def transcript_stays_on_the_icon_for_its_time() -> None:
