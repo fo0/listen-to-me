@@ -2395,7 +2395,7 @@ def _recording_length_warning():
     """The heads-up before the maximum recording length: exactly once, only in
     the closing seconds, never for a cap that is short on purpose, and never an
     exception out of the 100 ms poll for a hand-edited config value."""
-    from listen_to_me.app import _LENGTH_WARNING_SECONDS, length_warning_message
+    from listen_to_me.app_messages import _LENGTH_WARNING_SECONDS, length_warning_message
 
     warn = _LENGTH_WARNING_SECONDS
     assert length_warning_message(0.0, 300) is None  # just started
@@ -20211,9 +20211,9 @@ def _tray_notification_click_is_forwarded():
     Qt's messageClicked carries no text, so the tray keeps the message it last
     showed; a notification the user switched off was never shown and must not
     become the one a click refers to. Every page a notification may name is a
-    real page of the main window — the list in app.py cannot drift from it."""
+    real page of the main window — the list in app_messages.py cannot drift from it."""
     from listen_to_me import tray as tray_module
-    from listen_to_me.app import NOTIFICATION_PAGES
+    from listen_to_me.app_messages import NOTIFICATION_PAGES
     from listen_to_me.settings_ui import SettingsWindow
     from listen_to_me.theme import apply_theme
 

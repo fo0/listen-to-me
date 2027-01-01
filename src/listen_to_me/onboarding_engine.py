@@ -60,12 +60,11 @@ from .choices import (
     choice_labels,
     choice_value,
     model_from_label,
-    model_label,
-    models_for_backend,
     openvino_alternative,
     openvino_supports_model,
 )
 from .cloud_providers import is_cloud
+from .local_model_combo import list_models
 from .qtutil import elastic_combo, elastic_label
 from .widgets import InfoButton
 
@@ -571,18 +570,7 @@ class EnginePage(QWizardPage):
         backend has no conversion for a few of them, and a combination that the
         wizard accepts and the first transcription then refuses is worse than
         no choice at all (#112)."""
-        presets = [preset for preset, _ in models_for_backend(backend)]
-        labels = [model_label(preset) for preset in presets]
-        if model not in presets:
-            labels.append(model)  # unlisted id from the config, verbatim
-        blocked = self.model_combo.blockSignals(True)
-        try:
-            self.model_combo.clear()
-            self.model_combo.addItems(labels)
-        finally:
-            self.model_combo.blockSignals(blocked)
-        row = self.model_combo.findText(model_label(model) if model in presets else model)
-        self.model_combo.setCurrentIndex(max(0, row))
+        list_models(self.model_combo, backend, model)
 
     def _on_backend_changed(self) -> None:
         """Show only the rows that apply to the selected backend, re-list the

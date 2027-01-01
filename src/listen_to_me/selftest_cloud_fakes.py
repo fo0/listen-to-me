@@ -165,12 +165,18 @@ def provider(*behaviour, early: bool = False):
     last one again and again: the status line of a refusal, a function, or None
     for one that never answers the handshake. `early`: a refusal is sent before
     the request was read."""
-    from . import cloud_providers, cloud_stream, resample, speech_pauses
+    from . import (
+        cloud_live,
+        cloud_live_take,
+        cloud_providers,
+        cloud_stream,
+        resample,
+        speech_pauses,
+    )
     from .selftest import _ensure_qapp
 
     _ensure_qapp()
     listener = socket.create_server(("127.0.0.1", 0))
-    listener.settimeout(0.05)
     server = types.SimpleNamespace(
         url=f"http://127.0.0.1:{listener.getsockname()[1]}", calls=[]
     )
@@ -198,17 +204,21 @@ def provider(*behaviour, early: bool = False):
                 sock.shutdown(socket.SHUT_RDWR)
 
     def listen() -> None:
-        while not stop.is_set():
-            with contextlib.suppress(TimeoutError):
-                sock, _address = listener.accept()
-                meet = behaviour[min(len(threads), len(behaviour) - 1)]
-                threads.append(threading.Thread(target=serve, args=(sock, meet), daemon=True))
-                threads[-1].start()
+        while True:
+            sock, _address = listener.accept()
+            if stop.is_set():
+                sock.close()
+                return
+            meet = behaviour[min(len(threads), len(behaviour) - 1)]
+            threads.append(threading.Thread(target=serve, args=(sock, meet), daemon=True))
+            threads[-1].start()
 
     accepting = threading.Thread(target=listen, daemon=True)
     accepting.start()
     urls = dict(cloud_providers._BASE_URLS)
     saved = (speech_pauses.measure, resample.Resampler)
+    tick = cloud_live_take._TICK_S
+    cloud_live._TICK_S = cloud_live_take._TICK_S = 0.005  # nobody speaks here
     cloud_providers._BASE_URLS.update(dict.fromkeys(urls, server.url))
     if importlib.util.find_spec("numpy") is None:
         speech_pauses.measure, resample.Resampler = _measure, _Resampler
@@ -221,7 +231,9 @@ def provider(*behaviour, early: bool = False):
         cloud_stream._closing.clear()
         cloud_providers._BASE_URLS.update(urls)
         speech_pauses.measure, resample.Resampler = saved
+        cloud_live._TICK_S = cloud_live_take._TICK_S = tick
         stop.set()
+        socket.create_connection(listener.getsockname(), 10).close()  # ends the wait for one
         accepting.join(10)
         listener.close()
 

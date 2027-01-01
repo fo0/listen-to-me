@@ -469,11 +469,19 @@ def clear_prompt(count: int | None, filtered: bool = False, recordings: int = 0)
 def _later(stored, wanted: float) -> bool:
     """Whether a stored timestamp is later than `wanted`. A value that is no
     number (untrusted input, see `_same_time`) is not later — the walk in
-    `add` stops at it rather than carrying a retried take past it."""
+    `_place` stops at it rather than carrying a retried take past it."""
     try:
         return float(stored) > wanted
     except (TypeError, ValueError, OverflowError):  # a 400-digit int overflows float()
         return False
+
+
+def _place(entries: list[dict], when: float) -> int:
+    """The index at which an entry of the time `when` belongs in `entries`."""
+    index = len(entries)
+    while index and _later(entries[index - 1].get("time"), when):
+        index -= 1
+    return index
 
 
 def _same_time(stored, wanted) -> bool:
@@ -597,28 +605,28 @@ class TranscriptHistory:
         entry = {"time": time.time() if timestamp is None else float(timestamp), "text": text}
         with self._lock:
             entries = self._load()
-            index = len(entries)
-            if timestamp is not None:
-                while index and _later(entries[index - 1].get("time"), entry["time"]):
-                    index -= 1
+            index = len(entries) if timestamp is None else _place(entries, entry["time"])
             if index and timestamp is not None and entries[index - 1].get("text") == text:
                 if _same_time(entries[index - 1].get("time"), timestamp):
                     return False
-            entries.insert(index, entry)
-            cutoff = self._cutoff()
-            if cutoff is not None:
-                # The new entry is never the one this drops, for the reason
-                # the cap below spares it: a retried take is stored at the
-                # time it was recorded, which may already be past the limit.
-                entries = [e for e in entries if e is entry or not _expired(e, cutoff)]
-                index = next(i for i, e in enumerate(entries) if e is entry)
-            excess = len(entries) - self.max_entries
-            if excess > 0:
-                # The default path always appends, so for it this is the
-                # plain "drop the oldest" it has always been.
-                entries = [entry] + entries[excess + 1 :] if index < excess else entries[excess:]
-            self._save(entries, strict=True)
+            self._save(self._with(entries, index, entry), strict=True)
         return True
+
+    def _with(self, entries: list[dict], index: int, entry: dict) -> list[dict]:
+        """`entries` with the new `entry` at `index`, within the age limit and
+        the cap. Neither drops `entry` itself: a retried take is stored at the
+        time it was recorded, which may already be past the limit."""
+        entries.insert(index, entry)
+        cutoff = self._cutoff()
+        if cutoff is not None:
+            entries = [e for e in entries if e is entry or not _expired(e, cutoff)]
+            index = next(i for i, e in enumerate(entries) if e is entry)
+        excess = len(entries) - self.max_entries
+        if excess > 0:
+            # An appended entry makes this the plain "drop the oldest" it has
+            # always been.
+            entries = [entry] + entries[excess + 1 :] if index < excess else entries[excess:]
+        return entries
 
     def replace(self, text: str, timestamp: float, *, strict: bool = False) -> list[dict] | None:
         """Store `text` as *the* transcript of the take recorded at
@@ -645,19 +653,8 @@ class TranscriptHistory:
             entries = self._load()
             replaced = [e for e in entries if _same_time(e.get("time"), entry["time"])]
             entries = [e for e in entries if not _same_time(e.get("time"), entry["time"])]
-            index = len(entries)
-            while index and _later(entries[index - 1].get("time"), entry["time"]):
-                index -= 1
-            entries.insert(index, entry)
-            # Neither limit drops this entry, for the reasons `add` gives.
-            cutoff = self._cutoff()
-            if cutoff is not None:
-                entries = [e for e in entries if e is entry or not _expired(e, cutoff)]
-                index = next(i for i, e in enumerate(entries) if e is entry)
-            excess = len(entries) - self.max_entries
-            if excess > 0:
-                entries = [entry] + entries[excess + 1 :] if index < excess else entries[excess:]
-            self._save(entries, strict=strict)
+            index = _place(entries, entry["time"])
+            self._save(self._with(entries, index, entry), strict=strict)
         return replaced
 
     def entries(self) -> list[dict]:
@@ -682,7 +679,7 @@ class TranscriptHistory:
         a view, so there is nothing here to render the difference into — and
         an exception out of a menu handler is the failure mode this has always
         promised not to have. The menu click still tells the two apart: only
-        when this returns "" does `app.nothing_to_copy_message` read the store
+        when this returns "" does `app_messages.nothing_to_copy_message` read the store
         a second time to say why.
         """
         with self._lock:

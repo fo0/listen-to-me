@@ -8,6 +8,7 @@ import math
 from PySide6.QtCore import QPointF, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QKeyEvent, QPainter, QPen
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QSizePolicy,
     QStyle,
     QStyleOptionToolButton,
@@ -59,6 +60,18 @@ def paint_chevron(
     )
     painter.drawPolyline([QPointF(*point) for point in points])
     painter.restore()
+
+
+def click_on_enter(button: QAbstractButton, event: QKeyEvent) -> bool:
+    """Press `button` with Enter, which a button ignores and which would then
+    press the dialog's default one — Save, in the settings window. False for any
+    other key."""
+    if event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        return False
+    event.accept()
+    if not event.isAutoRepeat():
+        button.click()
+    return True
 
 
 class Expandable:
@@ -148,14 +161,8 @@ class _Header(QToolButton):
         self._sync_tooltip()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt naming)
-        # A tool button ignores Enter, which would then press the dialog's
-        # default button — Save, in the settings window.
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            event.accept()
-            if not event.isAutoRepeat():
-                self.click()
-            return
-        super().keyPressEvent(event)
+        if not click_on_enter(self, event):
+            super().keyPressEvent(event)
 
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt naming)
         painter = QStylePainter(self)

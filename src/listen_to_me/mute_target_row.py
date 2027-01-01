@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .choices import mute_preset_note
-from .collapsible import Expandable, paint_chevron
+from .collapsible import Expandable, click_on_enter, paint_chevron
 from .hotkey_edit import HotkeyEdit
 from .hotkeys import Hotkeys
 from .keymap import readable_keys
@@ -182,13 +182,8 @@ class _EditButton(QPushButton):
         return QSize(hint.width() + spare + self._CHEVRON_ROOM, hint.height())
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt naming)
-        # Enter would otherwise press the dialog's default button, Save.
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            event.accept()
-            if not event.isAutoRepeat():
-                self.click()
-            return
-        super().keyPressEvent(event)
+        if not click_on_enter(self, event):
+            super().keyPressEvent(event)
 
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt naming)
         painter = QStylePainter(self)

@@ -36,7 +36,7 @@ STATUS_FAILED = "failed"  # the transcription raised
 STATUSES = (STATUS_PENDING, STATUS_OK, STATUS_EMPTY, STATUS_FAILED)
 
 # Every note names the page the take is on — which is where
-# `app.notification_target` sends a click on the notification. None of them
+# `app_messages.notification_target` sends a click on the notification. None of them
 # names a number of days: the retention is a setting, and a note sent an hour
 # before it was changed would then be wrong.
 KEPT_NOTE = "The recording is kept — retry it in Settings → History."
