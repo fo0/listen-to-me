@@ -754,6 +754,11 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **"Test connection" of a cloud engine keeps the keyboard where it was.** The
+  button is greyed out while it asks the provider, and the focus then stayed on
+  the button behind it. It comes back now, and a screen reader hears the answer
+  on it, or on the field that is still empty. With a cloud engine on both cards
+  of Settings → Engine, **Show** and **Test connection** say whose they are.
 - **Ignore SSL certificate errors reaches every model download.** Behind a proxy
   with its own certificate the download could still fail with the option on,
   because Hugging Face's fast download client checks certificates whatever the

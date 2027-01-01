@@ -29,6 +29,7 @@ from .selftest_cloud_live_guard import LIGHT_CHECKS as _CLOUD_LIVE_GUARD_CHECKS
 from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHECKS
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
+from .selftest_cloud_ui_voiced import LIGHT_CHECKS as _CLOUD_UI_VOICED_CHECKS
 from .selftest_elided_combo import closed_dropdown_says_when_text_is_cut
 from .selftest_icon_shapes import LIGHT_CHECKS as _ICON_SHAPE_CHECKS
 from .selftest_icon_shapes_text import LIGHT_CHECKS as _ICON_SHAPE_TEXT_CHECKS
@@ -33829,6 +33830,7 @@ _LIGHT_CHECKS = [
     *_CLOUD_LIVE_PHRASES_CHECKS,
     *_CLOUD_UI_CHECKS,
     *_CLOUD_UI_LIVE_CHECKS,
+    *_CLOUD_UI_VOICED_CHECKS,
     *_ICON_STYLE_ROW_CHECKS,
     *_ICON_TEXT_CHECKS,
 ]
