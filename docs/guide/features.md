@@ -55,6 +55,17 @@ Everything Listen To Me does, in detail. The short version is in the
   end, such as "usw.", loses its period too), and again the history and the
   clipboard keep the transcript as it was recognised. With live typing, a
   period that already went out during the recording stays.
+- **Insert the last transcript again** — a **re-insert hotkey** (Settings →
+  General, empty = off; `F8` or `Ctrl+Alt+I`, say) puts the newest transcript of
+  the history at the cursor once more, from any app: after a paste that went to
+  the wrong window, or for the same text in a second place. It inserts like a
+  fresh dictation, when you let go of the key, but not while you record or while
+  the hotkey is paused. It needs the transcript history, which is on by default.
+  The app in front gets the key too, so pick one it does not use.
+- **Dictate line breaks** — a text replacement such as
+  `new paragraph => <newline><newline>` turns the spoken words into a line
+  break, so an e-mail or a list needs neither the keyboard nor the assistant
+  ([rules](settings.md#text-replacements)). Needs the paste mode.
 - **Clipboard safety net** — when the text cannot be inserted into the focused
   window, it is put on the clipboard so one Ctrl+V recovers it. Optionally
   **always** (every transcript stays on the clipboard) or **never**

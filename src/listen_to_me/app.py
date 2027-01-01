@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from typing import TYPE_CHECKING, NoReturn
 from urllib.parse import urlsplit
 
@@ -121,6 +122,7 @@ from .hallucination import implausible_reason
 from .history import TranscriptHistory, start_prune
 from .hotkeys import Hotkeys
 from .injector import Injector, ModifierHeldError, sanitize_typed_text
+from .insert_last import InsertLast
 from .integrations import MuteIntegrations, modifier_hold_target
 from .livetype import LiveTyper
 from .playback import EVENT as PLAYBACK_DONE, Player
@@ -515,6 +517,9 @@ def _stop_hotkeys(app) -> None:
     cancel_key = getattr(app, "cancel_key", None)
     if cancel_key is not None:
         cancel_key.disarm()
+    insert_last = getattr(app, "insert_last", None)
+    if insert_last is not None:
+        insert_last.stop()
 
 
 def _sync_cancel_key(app, state: str) -> None:
@@ -551,13 +556,15 @@ def _hotkeys_borrowed(app) -> bool:
         return False
 
 
-def _guarded_hotkeys(app) -> tuple[str, str, str, str]:
+def _guarded_hotkeys(app) -> tuple[str, str, str, str, str]:
     """The combinations that must not operate the app's own windows: both saved
     hotkeys, paused or not, the one "Test hotkey" in the settings window listens
-    for, which may not be saved yet, and the cancel key while it is armed."""
+    for, which may not be saved yet, and the cancel key and the re-insert hotkey
+    while they are listened for."""
     tested = getattr(app._settings_window, "tested_hotkey", "")
     cancel = getattr(getattr(app, "cancel_key", None), "combo", "")
-    return app.cfg["hotkey"], app.cfg["system_audio"]["hotkey"], tested, cancel
+    again = getattr(getattr(app, "insert_last", None), "combo", "")
+    return app.cfg["hotkey"], app.cfg["system_audio"]["hotkey"], tested, cancel, again
 
 
 def _register_system_hotkey(app, mic_combo: str) -> None:
@@ -663,13 +670,13 @@ def nothing_to_copy_message(history, history_enabled) -> str:
 # send someone whose history is on and whose disk refused the write. Each names
 # a place a click on the notification opens (Settings → History, the log file).
 LAST_TRANSCRIPT_UNSTORED_MESSAGE = (
-    "The last transcript was not stored, so it cannot be copied — see "
+    "The last transcript was not stored, so it is not available — see "
     "“Keep a history of transcribed text” in Settings → History. Older "
     "transcripts are under “Recent transcripts”."
 )
 LAST_TRANSCRIPT_UNWRITTEN_MESSAGE = (
-    "The last transcript could not be written to the history, so it cannot be "
-    "copied — see the log file. Older transcripts are under “Recent transcripts”."
+    "The last transcript could not be written to the history, so it is not "
+    "available — see the log file. Older transcripts are under “Recent transcripts”."
 )
 
 
@@ -1110,6 +1117,7 @@ class App:
         self.cancel_key = CancelKey(
             lambda take: self.post("cancel_key", take), self.integrations.holds, self.hotkeys.held
         )
+        self.insert_last = InsertLast(self)
         # Imported here (not at module top) so `--version`/`--selftest` don't
         # pull in Qt just to import app.py.
         from .tray import Tray
@@ -1696,6 +1704,11 @@ class App:
                 self._cancel_recording()
         elif kind == "copy_last":
             self._copy_last_transcript()
+        elif kind == "insert_last":
+            if self.state == STATE_IDLE:
+                self._copy_last_transcript(self.insert_last.insert)
+            else:
+                self.notify("Finish the current recording first, then insert the last transcript.")
         elif kind == "copy_original":
             self._copy_original_transcript()
         elif kind == "copy_text":
@@ -2542,8 +2555,9 @@ class App:
                 # Same replacement rules as the rewrite, so the two differ
                 # only by what the assistant did.
                 original = _apply_rules(original, rules)
+            stored = full_text.strip()  # as the history keeps it, for the comparison later
             self.assistant_original = (
-                (full_text, original) if kept and original and original != full_text else None
+                (stored, original) if kept and original and original.strip() != stored else None
             )
             note_stored(self, take, kept)
             held = False
@@ -2967,8 +2981,9 @@ class App:
         except Exception:
             log.exception("could not update the open settings window's assistant switch")
 
-    def _copy_last_transcript(self) -> None:
-        """Put the most recent transcript back on the clipboard.
+    def _copy_last_transcript(self, hand_over: Callable[[str], None] | None = None) -> None:
+        """Put the most recent transcript back on the clipboard, or `hand_over`
+        to the re-insert hotkey.
 
         Recovery in one click for the case the app already tells users about:
         an insertion that failed, a paste that landed in the wrong window, a
@@ -3009,7 +3024,7 @@ class App:
                 force=True,
             )
             return
-        self._copy_transcript(text)
+        (hand_over or self._copy_transcript)(text)
 
     def _copy_original_transcript(self) -> None:
         """Tray / floating icon → "Copy last transcript without the assistant".
@@ -3303,6 +3318,9 @@ class App:
         # dictation hotkey above from being registered.
         _register_system_hotkey(self, combo)
         report_problem(self)
+        insert_last = getattr(self, "insert_last", None)  # stubs borrow this
+        if insert_last is not None:
+            insert_last.register()
 
     def _toggle_hotkey_pause(self) -> None:
         """Suspend or resume the global hotkeys without touching the settings.

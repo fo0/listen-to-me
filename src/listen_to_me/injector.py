@@ -172,13 +172,15 @@ class Injector:
         """The configured clipboard policy: "off", "on_failure" or "always"."""
         return clipboard_copy_mode(self.cfg["clipboard_copy"])
 
-    def trailing_space(self) -> str:
+    def trailing_space(self, pasted: str = "") -> str:
         """" " when `append_space` is on, else "" — what goes in after a
         transcript so the next dictation into the same field does not stick to
-        it. `is True`, not truthiness: the key's default is a bool, so the
-        config's type guard already repairs a hand-edited value, and anything
-        that still is not exactly True must not add text nobody asked for."""
-        return " " if self.cfg["append_space"] is True else ""
+        it. None after a `pasted` text that ends in a line break: the next line
+        would start with it. `is True`, not truthiness: the key's default is a
+        bool, so the config's type guard already repairs a hand-edited value, and
+        anything that still is not exactly True must not add text nobody asked
+        for."""
+        return " " if self.cfg["append_space"] is True and not pasted.endswith("\n") else ""
 
     def cursor_text(self, text: str) -> str:
         """`text` as it goes to the cursor: without its final period when
@@ -225,7 +227,7 @@ class Injector:
             self._type(shown, suffix)
         else:
             try:
-                on_clipboard = self._paste(shown + suffix, keep=keep)
+                on_clipboard = self._paste(shown + self.trailing_space(shown), keep=keep)
             except (ModifierHeldError, NoTextFrontError):
                 raise
             except Exception:
@@ -282,7 +284,8 @@ class Injector:
         except Exception:
             log.debug("could not read the clipboard", exc_info=True)
             return False
-        pasted = self.cursor_text(text) + self.trailing_space()
+        pasted = self.cursor_text(text)
+        pasted += self.trailing_space(pasted)
         return _clip_text_equal(stored, text) or _clip_text_equal(stored, pasted)
 
     def _type(self, text: str, suffix: str = "") -> None:

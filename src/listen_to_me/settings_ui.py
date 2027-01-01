@@ -74,7 +74,7 @@ from .autoconfig_text import (
 )
 from . import cloud_providers, grouped_combo
 from .cancel_key import mute_keybind_problem
-from .cancel_key_row import CancelKeyRow
+from .cancel_key_row import CancelKeyRow, InsertLastRow
 from .choices import (
     AUTOCONFIG_FOCUSES,
     AUTOCONFIG_TARGETS,
@@ -1549,6 +1549,10 @@ class SettingsWindow(QDialog):
         self.cancel_row.add_to_form(form)
         self.cancel_row.watch("microphone", self.hotkey_edit)
         self.cancel_hotkey_edit = self.cancel_row.edit
+        self.insert_last_row = InsertLastRow(self.cfg["insert_last_hotkey"], self._capture_hotkey)
+        self.insert_last_row.add_to_form(form)
+        self.insert_last_row.watch("microphone", self.hotkey_edit)
+        self.insert_last_row.watch("cancel", self.cancel_hotkey_edit)
 
         insert = QWidget()
         iv = QVBoxLayout(insert)
@@ -2186,10 +2190,13 @@ class SettingsWindow(QDialog):
             "One rule per line: what was heard, “=>”, what should be written "
             "(e.g. “cuber netes => Kubernetes”). Upper/lower case is ignored "
             "and whole words are matched; the replacement is inserted exactly "
-            "as written. Lines starting with # are comments."
+            "as written, with a new line for each <newline>. Lines starting with # are "
+            "comments."
         )
         self.replacements_edit.setAccessibleName("Text replacements")
-        self.replacements_edit.setPlaceholderText("cuber netes => Kubernetes\nposgres => PostgreSQL")
+        self.replacements_edit.setPlaceholderText(
+            "cuber netes => Kubernetes\nposgres => PostgreSQL\nnew paragraph => <newline><newline>"
+        )
         self.replacements_edit.setFixedHeight(text_rows_height(self.replacements_edit, 4))
         rv.addWidget(self.replacements_edit)
         # A mistyped rule (“->” instead of “=>”, an empty left-hand side) was
@@ -2234,7 +2241,9 @@ class SettingsWindow(QDialog):
             self._with_info(
                 self._hint("Applied in order after Assistant; skipped during live typing."),
                 "One rule per line: heard => written. Case-insensitive on whole words; "
-                "an empty right-hand side deletes the word. Lines starting with # are comments.",
+                "an empty right-hand side deletes the word. “<newline>” starts a new line, so "
+                "“new paragraph => <newline><newline>” lets you dictate one; with “Simulate "
+                "typing” it stays a space. Lines starting with # are comments.",
                 accessible_name="About text replacements",
             )
         )
@@ -2635,6 +2644,7 @@ class SettingsWindow(QDialog):
         # editing either side can clear or cause it.
         self.hotkey_edit.textChanged.connect(self._refresh_system_hotkey_error)
         self.cancel_row.watch("system audio", self.sys_hotkey_edit)
+        self.insert_last_row.watch("system audio", self.sys_hotkey_edit)
         self._refresh_system_hotkey_error()
 
         sys_modes = QWidget()
@@ -4307,9 +4317,10 @@ class SettingsWindow(QDialog):
         self-test drives this window against an App stub that predates it.
         """
         self.app.hotkeys.stop()
-        listener = getattr(self.app, "system_hotkeys", None)
-        if listener is not None:
-            listener.stop()
+        for name in ("system_hotkeys", "insert_last"):
+            listener = getattr(self.app, name, None)
+            if listener is not None:
+                listener.stop()
 
     @property
     def hotkeys_borrowed(self) -> bool:
@@ -8773,6 +8784,7 @@ class SettingsWindow(QDialog):
             "hotkey": self.hotkey_edit.combo().strip(),
             "hotkey_mode": "hold" if self.rb_hold.isChecked() else "toggle",
             "cancel_hotkey": self.cancel_hotkey_edit.combo().strip(),
+            "insert_last_hotkey": self.insert_last_row.edit.combo().strip(),
             "language": self._selected_language(),
             "model": self._selected_model(),
             "model_dir": self._model_folder(),
@@ -8954,16 +8966,17 @@ class SettingsWindow(QDialog):
             self.sys_hotkey_edit.setFocus()
             return False
 
-        reason = self.cancel_row.problem()
-        if reason:
-            self._show_page("General")
-            QMessageBox.critical(
-                self,
-                APP_NAME,
-                f"Invalid cancel hotkey: {self.cancel_hotkey_edit.text().strip()}\n\n{reason}",
-            )
-            self.cancel_hotkey_edit.setFocus()
-            return False
+        for row in (self.cancel_row, self.insert_last_row):
+            reason = row.problem()
+            if reason:
+                self._show_page("General")
+                QMessageBox.critical(
+                    self,
+                    APP_NAME,
+                    f"Invalid {row.NAME.lower()}: {row.edit.text().strip()}\n\n{reason}",
+                )
+                row.edit.setFocus()
+                return False
 
         # An enabled assistant profile with no usable endpoint is the one
         # setting that cannot report itself: it runs after a recording, on a
@@ -9065,7 +9078,11 @@ class SettingsWindow(QDialog):
             # starts that take instead of muting the app — the same failure the
             # check has always been about. An empty system-audio hotkey means
             # the second source is off and cannot clash with anything.
-            for combo, source_name in ((hotkey, "microphone"), (sys_hotkey, "system audio")):
+            for combo, source_name in (
+                (hotkey, "microphone"),
+                (sys_hotkey, "system audio"),
+                (values["insert_last_hotkey"], "re-insert"),
+            ):
                 if not combo or not Hotkeys.equal(target["hotkey"], combo):
                     continue
                 self._go_to_setting("Integrations", row.hotkey_edit)
@@ -9074,7 +9091,7 @@ class SettingsWindow(QDialog):
                     APP_NAME,
                     f"“{target['name']}” uses the same keybind as the {source_name} "
                     f"hotkey ({readable_keys(combo)}).\n\nGive the app a different combination — "
-                    "otherwise muting it would also start/stop your recording.",
+                    "otherwise muting it would also trigger that hotkey.",
                 )
                 row.hotkey_edit.setFocus()
                 return False

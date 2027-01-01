@@ -1,6 +1,6 @@
-"""Settings → General → "Cancel hotkey": the field with its key picker and the
-reason under it why a key cannot be the one. What the key does, and which keys
-can, is in `cancel_key.py`.
+"""Settings → General → "Cancel hotkey" and "Re-insert hotkey": the field with
+its key picker and the reason under it why a key cannot be the one. What the keys
+do, and which keys can, is in `cancel_key.py` and `insert_last.py`.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QLabel, QPushButton, QWidget
 
-from . import cancel_key
+from . import cancel_key, insert_last
 from .hotkey_edit import HotkeyEdit
 from .keymap import MOD_ORDER
 from .qtutil import elastic_label
@@ -67,6 +67,11 @@ class CancelKeyCaptureDialog(HotkeyCaptureDialog):
 class CancelKeyRow(QWidget):
     """The row; `edit` holds the combination, `add_to_form` puts it in place."""
 
+    NAME, INFO, TOOLTIP = "Cancel hotkey", _INFO, _TOOLTIP
+    EMPTY = "Empty — no key cancels a recording"
+    PICKER: type[HotkeyCaptureDialog] = CancelKeyCaptureDialog
+    _check = staticmethod(cancel_key.problem)
+
     def __init__(self, combo: str, capture: Callable[[type[HotkeyCaptureDialog]], str | None]):
         """`capture` opens a key picker with the hotkeys paused."""
         super().__init__()
@@ -74,13 +79,13 @@ class CancelKeyRow(QWidget):
         self._hotkeys: dict[str, HotkeyEdit] = {}
         self._form: QFormLayout | None = None
         self.edit = HotkeyEdit(combo)
-        self.edit.setToolTip(_TOOLTIP)
-        self.edit.setAccessibleName("Cancel hotkey")
-        self.edit.setPlaceholderText("Empty — no key cancels a recording")
+        self.edit.setToolTip(self.TOOLTIP)
+        self.edit.setAccessibleName(self.NAME)
+        self.edit.setPlaceholderText(self.EMPTY)
         self.edit.setClearButtonEnabled(True)
         self.button = QPushButton("Change…")
         self.button.setAutoDefault(False)
-        self.button.setAccessibleName("Change cancel hotkey")
+        self.button.setAccessibleName(f"Change {self.NAME.lower()}")
         self.button.setToolTip("Records the next key you press — no typing needed.")
         self.button.clicked.connect(self._pick)
         row = QHBoxLayout(self)
@@ -94,13 +99,13 @@ class CancelKeyRow(QWidget):
         self.edit.textChanged.connect(self.refresh)
 
     def add_to_form(self, form: QFormLayout) -> None:
-        form.addRow(make_label_with_info("Cancel hotkey:", _INFO, buddy=self.edit), self)
+        form.addRow(make_label_with_info(f"{self.NAME}:", self.INFO, buddy=self.edit), self)
         form.addRow("", self.error)
         self._form = form
         self.refresh()
 
     def watch(self, source: str, edit: HotkeyEdit) -> None:
-        """Compare with the recording hotkey in `edit` from now on."""
+        """Compare with the hotkey in `edit` from now on."""
         self._hotkeys[source] = edit
         edit.textChanged.connect(self.refresh)
         self.refresh()
@@ -109,11 +114,11 @@ class CancelKeyRow(QWidget):
         """Why the key in the field cannot work, "" when it can or is empty."""
         hotkeys = {source: edit.combo().strip() for source, edit in self._hotkeys.items()}
         try:
-            return cancel_key.problem(self.edit.combo(), hotkeys)
+            return self._check(self.edit.combo(), hotkeys)
         except Exception:
             # Parsing needs pynput, which a headless run cannot import: staying
             # quiet beats calling a key broken because we could not look.
-            log.debug("could not check the cancel hotkey", exc_info=True)
+            log.debug("could not check the %s", self.NAME.lower(), exc_info=True)
             return ""
 
     def refresh(self) -> None:
@@ -125,6 +130,25 @@ class CancelKeyRow(QWidget):
             self._form.setRowVisible(self.error, bool(reason))
 
     def _pick(self) -> None:
-        combo = self._capture(CancelKeyCaptureDialog)
+        combo = self._capture(self.PICKER)
         if combo:
             self.edit.set_combo(combo)
+
+
+class InsertLastRow(CancelKeyRow):
+    """The same row for the key that inserts the last transcript again."""
+
+    NAME = "Re-insert hotkey"
+    INFO = (
+        "Inserts the newest transcript of the history at the cursor once more, from any "
+        "application: after a paste that went to the wrong window, or to have the same text "
+        "in a second place. The application in front gets the key as well, so pick one it "
+        "does not use."
+    )
+    TOOLTIP = (
+        "The key that inserts the last transcript again. Leave it EMPTY to switch it off. "
+        "Type it like “F8” or “Ctrl + Alt + I”, or click “Change…” and press the keys."
+    )
+    EMPTY = "Empty — no key inserts the last transcript again"
+    PICKER = HotkeyCaptureDialog
+    _check = staticmethod(insert_last.problem)

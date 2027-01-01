@@ -204,6 +204,9 @@ def preview_replacements(sample: str, spec: str) -> str:
     return f"Result: {result}"
 
 
+# What a rule writes to start a new line. Not a backslash code: a backslash is
+# literal text in a replacement ("project folder => C:\new").
+LINE_BREAK = "<newline>"
 # The longest selection the History page offers to turn into a text
 # replacement. A rule is for a word or a short term Whisper keeps getting
 # wrong; a selected sentence is a copy, not a misheard word.
@@ -323,9 +326,29 @@ def _apply_rules(text: str, rules: list[tuple[str, str]]) -> str:
                     flags=re.IGNORECASE,
                 )
                 continue
+            if LINE_BREAK in replace.lower():
+                text = _write_line_breaks(text, pattern, replace)
+                continue
             # A backslash or \1 in the replacement is literal text here, not a
             # group reference — the user wrote a word, not a regex.
             text = re.sub(pattern, replace.replace("\\", r"\\"), text, flags=re.IGNORECASE)
         except Exception:
             log.exception("replacement rule %r could not be applied", find)
     return text
+
+
+def _write_line_breaks(text: str, pattern: str, replace: str) -> str:
+    """`text` with each match of `pattern` replaced by `replace`, whose
+    LINE_BREAKs become real ones.
+
+    Whisper writes a spoken "new line" like any other words, with punctuation
+    of its own: "Milk. New line. Bread." The mark behind it belongs to the
+    command and goes with it, and so do the blanks on the side where the line
+    breaks. The mark before it ends the sentence and stays.
+    """
+    import re
+
+    written = re.sub(re.escape(LINE_BREAK), "\n", replace, flags=re.IGNORECASE)
+    before = r"[ \t]*" if written.startswith("\n") else ""
+    after = r"[.,;:!?…]*" + (r"[ \t]*" if written.endswith("\n") else "")
+    return re.sub(before + pattern + after, lambda _match: written, text, flags=re.IGNORECASE)

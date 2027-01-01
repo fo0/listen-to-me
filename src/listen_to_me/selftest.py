@@ -39,6 +39,7 @@ from .selftest_icon_wide import LIGHT_CHECKS as _ICON_WIDE_CHECKS
 from .selftest_icon_words import LIGHT_CHECKS as _ICON_WORDS_CHECKS
 from .selftest_icon_words_pace import LIGHT_CHECKS as _ICON_WORDS_PACE_CHECKS
 from .selftest_icon_words_read import LIGHT_CHECKS as _ICON_WORDS_READ_CHECKS
+from .selftest_insert_last import insert_last_key, insert_last_row
 from .selftest_plain_box import message_boxes_show_typed_text
 
 
@@ -2822,6 +2823,21 @@ def _text_replacements():
     assert apply_replacements("z.b. hier", "z.b. => zum Beispiel") == "zum Beispiel hier"
     # A backslash in the replacement is literal text, not a regex group escape.
     assert apply_replacements("path", "path => C:\\tmp") == "C:\\tmp"
+    assert apply_replacements("path", "path => C:\\new") == "C:\\new"  # no line break
+
+    # "<newline>" is one. The punctuation Whisper puts behind the spoken command
+    # goes with it, as does the blank on the side where the line breaks.
+    for says, rules, out in (
+        ("Milk. New line. Bread.", "new line => <newline>", "Milk.\nBread."),
+        ("Milk, new line, bread.", "new line => <NewLine>", "Milk,\nbread."),
+        ("One new line new line two", "new line => <newline>", "One\n\ntwo"),
+        ("Hi. New paragraph! Bye", "new paragraph => <newline><newline>", "Hi.\n\nBye"),
+        ("Milk. Next item, bread", "next item => <newline>-", "Milk.\n- bread"),
+        ("Bye. Signature.", "signature => Regards,<newline>C:\\1", "Bye. Regards,\nC:\\1"),
+        ("Bye. New line.", "new line => <newline>", "Bye.\n"),
+        ("Renew lines", "new line => <newline>", "Renew lines"),
+    ):
+        assert apply_replacements(says, rules) == out, (says, apply_replacements(says, rules))
 
     # Nothing configured, empty text, and untrusted junk all leave the
     # transcript exactly as it was rather than raising into _process.
@@ -2866,6 +2882,8 @@ def _rules_that_delete_everything_say_so():
         ("Thank you.", "thank => thanks\nthanks you =>", True),  # by way of a word
         ("Smiley.", "smiley => 🙂", False),
         ("Punkt", "punkt => .", False),
+        ("New line.", "new line => <newline>", True),
+        ("Milk. New line.", "new line => <newline>", False),
         ("Thank you punkt", "thank you =>\npunkt => .", False),
         ("Thank you, Anna.", "thank you =>", False),
         ("...", "thank you =>", False),  # not the rules' doing
@@ -4543,7 +4561,7 @@ def _assistant_rewrite_keeps_the_original():
             cfg = Config(path=Path(tmp) / "config.json")
             cfg["assistant"]["enabled"] = True
             cfg["assistant"]["system_audio"]["enabled"] = True
-            cfg["replacements"] = "Kubernetes => K8s"
+            cfg["replacements"] = "Kubernetes => K8s\nnew line => <newline>"
             app = _App(cfg)
             app.take("Deploy Kubernetes today")
             assert app.inserted == ["Dear team, deploy K8s today"], app.inserted
@@ -4552,6 +4570,11 @@ def _assistant_rewrite_keeps_the_original():
             ), app.assistant_original
             app._copy_original_transcript()
             assert app.copied == ["Deploy K8s today"], app.copied
+
+            # The history stores a transcript without the line break at its end.
+            app.take("Deploy. New line.")
+            assert app.inserted[-1] == "Dear team, deploy.\n"
+            assert app.assistant_original[0] == "Dear team, deploy."
 
             # A system-audio take turned into a summary keeps the transcript.
             app.take("We discussed the budget", source=SOURCE_SYSTEM)
@@ -8617,6 +8640,8 @@ def _append_space_spaces_consecutive_takes():
 
     _Injector(_cfg(True)).insert("First take.")
     assert pasted == ["First take. "], pasted
+    _Injector(_cfg(True)).insert("First take.\n")
+    assert pasted.pop() == "First take.\n", "the next line would start with the space"
     _Injector(_cfg(True, "type", "always")).insert("First take.")
     assert typed == [("First take.", " ")], typed
     assert copied == ["First take."], "the clipboard copy must stay the plain transcript"
@@ -30672,7 +30697,7 @@ def _a_key_cancels_a_dictation():
 
         app = _App()
         send("+esc", "-esc")
-        assert app_module._guarded_hotkeys(app) == ("<ctrl>+<alt>+<space>", "", "", "")
+        assert app_module._guarded_hotkeys(app) == ("<ctrl>+<alt>+<space>", "", "", "", "")
         app.go("recording")
         assert len(send.started) == 1
         assert app_module._guarded_hotkeys(app)[3] == "<esc>", "own controls act on the key"
@@ -31893,7 +31918,7 @@ def _tested_hotkey_operates_no_control():
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
         stub._settings_window = None
-        assert _guarded_hotkeys(stub) == ("<ctrl>+<alt>+<space>", "", "", "")
+        assert _guarded_hotkeys(stub) == ("<ctrl>+<alt>+<space>", "", "", "", "")
         window = stub._settings_window = settings_ui.SettingsWindow(stub)
         guard = HotkeyGuard(app, lambda: _guarded_hotkeys(stub))
         try:
@@ -33546,6 +33571,8 @@ _LIGHT_CHECKS = [
     ("drop final period reaches only the cursor", _drop_final_period_reaches_only_the_cursor),
     ("a key cancels a dictation", _a_key_cancels_a_dictation),
     ("settings pick the cancel hotkey", cancel_key_row),
+    ("a key inserts the last transcript again", insert_last_key),
+    ("settings pick the re-insert hotkey", insert_last_row),
     ("a file is transcribed like a take", _a_file_is_transcribed_like_a_take),
     ("history word becomes a replacement rule", _history_word_becomes_replacement_rule),
     ("clipboard copy is announced", _clipboard_copy_is_announced),
