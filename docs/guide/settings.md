@@ -563,6 +563,23 @@ tee ess => TypeScript
   the punctuation left over either), a notification says so, and the recording
   is listed in Settings → History with that reason. Punctuation or an emoji a
   rule writes itself (`smiley => 🙂`) is inserted.
+- **`<newline>` in a replacement starts a new line**, so a spoken command can lay
+  the text out without the assistant:
+
+  ```text
+  new line => <newline>
+  new paragraph => <newline><newline>
+  next item => <newline>-
+  my address => Main Street 1,<newline>12345 Springfield
+  ```
+
+  "Milk. New line. Bread." becomes "Milk." and "Bread." on two lines: the
+  punctuation Whisper puts behind the command goes with it, the one before it
+  stays. With **Simulate typing** the line break becomes a space, since typing
+  one would press Enter and could send a message. Mind a command line:
+  there a pasted line break can run what stands before it. A recording with
+  nothing but the command in it inserts nothing.
+
 - Rules are applied **in the order they are written**, after the assistant, so
   your rules are the final word. Lines starting with `#` are comments; a line
   without `=>` is ignored instead of breaking the rest.

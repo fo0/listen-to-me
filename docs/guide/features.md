@@ -55,6 +55,10 @@ Everything Listen To Me does, in detail. The short version is in the
   end, such as "usw.", loses its period too), and again the history and the
   clipboard keep the transcript as it was recognised. With live typing, a
   period that already went out during the recording stays.
+- **Dictate line breaks** — a text replacement such as
+  `new paragraph => <newline><newline>` turns the spoken words into a line
+  break, so an e-mail or a list needs neither the keyboard nor the assistant
+  ([rules](settings.md#text-replacements)). Needs the paste mode.
 - **Clipboard safety net** — when the text cannot be inserted into the focused
   window, it is put on the clipboard so one Ctrl+V recovers it. Optionally
   **always** (every transcript stays on the clipboard) or **never**

@@ -2186,10 +2186,13 @@ class SettingsWindow(QDialog):
             "One rule per line: what was heard, “=>”, what should be written "
             "(e.g. “cuber netes => Kubernetes”). Upper/lower case is ignored "
             "and whole words are matched; the replacement is inserted exactly "
-            "as written. Lines starting with # are comments."
+            "as written, with a new line for each <newline>. Lines starting with # are "
+            "comments."
         )
         self.replacements_edit.setAccessibleName("Text replacements")
-        self.replacements_edit.setPlaceholderText("cuber netes => Kubernetes\nposgres => PostgreSQL")
+        self.replacements_edit.setPlaceholderText(
+            "cuber netes => Kubernetes\nposgres => PostgreSQL\nnew paragraph => <newline><newline>"
+        )
         self.replacements_edit.setFixedHeight(text_rows_height(self.replacements_edit, 4))
         rv.addWidget(self.replacements_edit)
         # A mistyped rule (“->” instead of “=>”, an empty left-hand side) was
@@ -2234,7 +2237,9 @@ class SettingsWindow(QDialog):
             self._with_info(
                 self._hint("Applied in order after Assistant; skipped during live typing."),
                 "One rule per line: heard => written. Case-insensitive on whole words; "
-                "an empty right-hand side deletes the word. Lines starting with # are comments.",
+                "an empty right-hand side deletes the word. “<newline>” starts a new line, so "
+                "“new paragraph => <newline><newline>” lets you dictate one; with “Simulate "
+                "typing” it stays a space. Lines starting with # are comments.",
                 accessible_name="About text replacements",
             )
         )

@@ -2542,8 +2542,9 @@ class App:
                 # Same replacement rules as the rewrite, so the two differ
                 # only by what the assistant did.
                 original = _apply_rules(original, rules)
+            stored = full_text.strip()  # as the history keeps it, for the comparison later
             self.assistant_original = (
-                (full_text, original) if kept and original and original != full_text else None
+                (stored, original) if kept and original and original.strip() != stored else None
             )
             note_stored(self, take, kept)
             held = False
