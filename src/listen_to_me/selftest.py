@@ -29,6 +29,7 @@ from .selftest_cloud_live_guard import LIGHT_CHECKS as _CLOUD_LIVE_GUARD_CHECKS
 from .selftest_cloud_live_phrases import LIGHT_CHECKS as _CLOUD_LIVE_PHRASES_CHECKS
 from .selftest_cloud_ui import LIGHT_CHECKS as _CLOUD_UI_CHECKS
 from .selftest_cloud_ui_live import LIGHT_CHECKS as _CLOUD_UI_LIVE_CHECKS
+from .selftest_cloud_ui_voiced import LIGHT_CHECKS as _CLOUD_UI_VOICED_CHECKS
 from .selftest_elided_combo import closed_dropdown_says_when_text_is_cut
 from .selftest_icon_shapes import LIGHT_CHECKS as _ICON_SHAPE_CHECKS
 from .selftest_icon_shapes_text import LIGHT_CHECKS as _ICON_SHAPE_TEXT_CHECKS
@@ -26597,16 +26598,32 @@ def _gui_construction():
         window._show_page("Home")
 
         # Every page's scroll area is a Tab stop, so none may be an unnamed pane.
-        from PySide6.QtWidgets import QScrollArea
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLabel, QScrollArea, QSlider
 
         unnamed = [a for a in window.findChildren(QScrollArea) if not a.accessibleName()]
         assert not unnamed, f"{len(unnamed)} scroll area(s) without an accessible name"
+        # Nor a field: on Windows Qt takes the name of one without its own from a
+        # label only where both have the same parent. Elsewhere it falls back to
+        # the value, which is why this does not ask the interface.
+        fields = (QComboBox, QAbstractSpinBox, QSlider)
+        silent = [
+            f"{type(field).__name__}: {field.toolTip()[:40]}"
+            for kind in fields
+            for field in window.findChildren(kind)
+            if not field.accessibleName()
+            and not any(
+                label.buddy() is field
+                for label in field.parentWidget().findChildren(
+                    QLabel, options=Qt.FindChildOption.FindDirectChildrenOnly
+                )
+            )
+        ]
+        assert not silent, silent
 
         # Home hub: the hotkey renders as key caps, the stored transcript is
         # listed, and the hero mirrors every app state (posted by App via
         # set_app_state). isHidden() not isVisible(): the window isn't shown.
-        from PySide6.QtWidgets import QLabel
-
         from listen_to_me.keymap import pretty_keys
 
         assert pretty_keys("<ctrl>+<alt>+<space>") == ["Ctrl", "Alt", "Space"]
@@ -27476,11 +27493,16 @@ def _gui_construction():
         # explain itself in the tooltip only.
         assert not window._live_typing_hint.isHidden()
         assert "Parakeet" in window._live_typing_hint.text(), window._live_typing_hint.text()
+        # A screen reader hears it with the box, which the line is not part of.
+        heard = window.chk_live_typing.accessibleDescription()
+        assert heard.startswith("Not available with the Parakeet backend"), heard
+        assert heard.endswith(window.chk_live_typing.toolTip()), heard
         _pick_backend(window, "faster-whisper")
         assert window.language_combo.isEnabled() and window.initial_prompt_edit.isEnabled()
         assert window.model_combo.isEnabled() and window.chk_live_typing.isEnabled()
         assert "Parakeet" not in window._speech_hint.text()
         assert window._live_typing_hint.isHidden()
+        assert window.chk_live_typing.accessibleDescription() == ""  # the tooltip again
 
         # The Text replacements field reports what its rules actually do, live
         # while they are typed. An untouched field stays silent, a working rule
@@ -33829,6 +33851,7 @@ _LIGHT_CHECKS = [
     *_CLOUD_LIVE_PHRASES_CHECKS,
     *_CLOUD_UI_CHECKS,
     *_CLOUD_UI_LIVE_CHECKS,
+    *_CLOUD_UI_VOICED_CHECKS,
     *_ICON_STYLE_ROW_CHECKS,
     *_ICON_TEXT_CHECKS,
 ]

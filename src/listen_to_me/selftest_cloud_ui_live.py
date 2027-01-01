@@ -51,6 +51,7 @@ def live_text_is_one_switch() -> None:
         other.click()
         assert not hint.isHidden() and "Each phrase" in hint.text(), hint.text()
         assert "doubles" not in hint.text(), hint.text()
+        assert other.accessibleDescription() == f"{hint.text()} {other.toolTip()}"
         combo = fields.model_combo
         combo.setCurrentIndex(combo.findText("gemini-transcribe-live-1"))
         assert "Google Gemini while you speak" in hint.text(), hint.text()
@@ -61,7 +62,7 @@ def live_text_is_one_switch() -> None:
         window.cloud_fields.test_button.click()
         assert "LiteLLM" in hint.text() and not hint.isHidden(), hint.text()
         box.click()
-        assert hint.isHidden()
+        assert hint.isHidden() and other.accessibleDescription() == ""
         box.click()
         pick_backend(window, "faster-whisper")
         assert hint.isHidden() and not form.isRowVisible(fields.live_row)

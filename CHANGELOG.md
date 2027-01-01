@@ -754,6 +754,21 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **A screen reader hears the stars, the cost and the note of the selected cloud
+  model** without opening the list. They are drawn beside its name.
+- **A screen reader hears where a cloud engine sends your recordings,** on the
+  field for the API key, and that they travel unencrypted or unchecked when they
+  do. It stood only in a line below the other fields.
+- **Screen readers hear the lines under the two live text boxes:** why "Type
+  while you speak" is greyed out or would stay off, and what the live transcript
+  preview sends to a cloud engine.
+- **The "Icon size" dropdown has a name for a screen reader on Windows.** It was
+  read out as a dropdown with a value only.
+- **"Test connection" of a cloud engine keeps the keyboard where it was.** The
+  button is greyed out while it asks the provider, and the focus then stayed on
+  the button behind it. It comes back now, and a screen reader hears the answer
+  on it, or on the field that is still empty. With a cloud engine on both cards
+  of Settings → Engine, **Show** and **Test connection** say whose they are.
 - **Ignore SSL certificate errors reaches every model download.** Behind a proxy
   with its own certificate the download could still fail with the option on,
   because Hugging Face's fast download client checks certificates whatever the

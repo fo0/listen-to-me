@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import cloud_providers, netutil
+from .busy_button import BusyButton
 from .cloud_connections import CONNECTED, FAILED, TESTING, CloudConnections
 from .cloud_model_combo import CloudModelCombo
 from .cloud_providers import LITELLM, RATING_TIP
@@ -144,6 +145,9 @@ class CloudEngineFields:
             "Ask the provider for its models with the values above. Sends no recording "
             "and costs nothing."
         )
+        if prefix:  # the main card has the same button
+            self.test_button.setAccessibleName("Test connection of the fallback engine")
+        self._test_busy = BusyButton(self.test_button)
         row.addWidget(self.test_button)
         self.status = StatusLabel()
         self.model_combo = CloudModelCombo()
@@ -265,7 +269,8 @@ class CloudEngineFields:
         mode = QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password
         self.key_edit.setEchoMode(mode)
         self.show_button.setText("Hide" if shown else "Show")
-        self.show_button.setAccessibleName(f"{'Hide' if shown else 'Show'} the API key")
+        whose = f"{self._prefix.lower()} " if self._prefix else ""
+        self.show_button.setAccessibleName(f"{self.show_button.text()} the {whose}API key")
 
     def _edit(self, key: str, text: str) -> None:
         self._connections.set(self._provider, key, text)
@@ -274,10 +279,19 @@ class CloudEngineFields:
         missing = self._connections.problem(self._provider)
         if missing is not None:
             field, reason = missing
-            set_status_feedback(self.status, f"Cannot test: {reason}.", error=True)
-            (self.server_edit if field == "base_url" else self.key_edit).setFocus()
+            edit = self.server_edit if field == "base_url" else self.key_edit
+            self._say(f"Cannot test: {reason}.", error=True)
+            # The focus goes there, so the reason has to be heard there.
+            edit.setAccessibleDescription(f"Cannot test: {reason}. {edit.toolTip()}")
+            edit.setFocus()
             return
         self._connections.test(self._provider)
+
+    def _say(self, text: str, **style: bool) -> None:
+        """Show what came of the test, and voice it on the button that started
+        it: the line below is never read out. "" leaves the button its tooltip."""
+        set_status_feedback(self.status, text, **style)
+        self.test_button.setAccessibleDescription(text)
 
     def _on_model_changed(self, _index: int) -> None:
         if self._provider and not self._loading:
@@ -324,11 +338,10 @@ class CloudEngineFields:
             value = conn.get(key, "")
             if edit.text().strip() != value:
                 edit.setText(value)
+        self.server_edit.setAccessibleDescription("")  # why a test was refused
         state = self._connections.state(provider)
-        set_status_feedback(
-            self.status, state.text, error=state.kind == FAILED, success=state.kind == CONNECTED
-        )
-        self.test_button.setEnabled(state.kind != TESTING)
+        self._say(state.text, error=state.kind == FAILED, success=state.kind == CONNECTED)
+        self._test_busy.set_busy(state.kind == TESTING)
         self.model_combo.set_state_text("Loading…" if state.kind == TESTING else "")
         self._list_models()
         self._show_destination()
@@ -346,6 +359,9 @@ class CloudEngineFields:
         elif not (netutil.verify() or cloud_providers.on_this_pc(provider, conn)):
             text += " without checking its certificate (Settings → General)"
         self.destination.set_text(text)
+        # Never read out where it stands. On the key and not on the server, or it
+        # would be said again with every letter of an address.
+        self.key_edit.setAccessibleDescription(f"{text}. {self.key_edit.toolTip()}")
 
     def _list_models(self) -> None:
         """Fill the dropdown anew, best first, and leave the model that is

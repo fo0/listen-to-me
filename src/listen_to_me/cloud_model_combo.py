@@ -44,13 +44,14 @@ _MIN_POPUP_WIDTH = 680  # a name as long as Voxtral's, with its note and the bad
 
 
 def _spoken(model: CloudModel) -> str:
-    """A row for a screen reader: stars and cost are painted, not text."""
+    """What a row says beside the name, for a screen reader: stars and cost are
+    painted, not text."""
     stars = f"{model.stars} of 3 stars" if model.stars else ""
     if not stars and model.kind != OTHER:
         stars = "not rated"
     cost = f"cost {model.cost} of 3" if model.cost else ""
     recommended = _BADGE.lower() if model.recommended else ""
-    return ", ".join(filter(None, (model.id, recommended, stars, cost, model.note)))
+    return ", ".join(filter(None, (recommended, stars, cost, model.note)))
 
 
 def _bold(font):
@@ -291,6 +292,7 @@ class CloudModelCombo(QComboBox):
         self.state_text = ""  # instead of the count: "Loading…"
         self._popup: _Popup | None = None
         self.setPlaceholderText("Choose a model")
+        self.currentIndexChanged.connect(self._describe_closed)
 
     # ------------------------------------------------------------- the models
 
@@ -319,6 +321,7 @@ class CloudModelCombo(QComboBox):
             self.blockSignals(blocked)
         if self.model_id() != before:
             self.currentIndexChanged.emit(self.currentIndex())
+        self._describe_closed()  # the same model may have another rating now
         self.update()
         self._refresh_popup()
 
@@ -330,11 +333,19 @@ class CloudModelCombo(QComboBox):
             model = by_id.get(self.itemText(row))
             if model is not None:
                 self._describe_row(row, model)
+        self._describe_closed()
         self.update()
 
     def _describe_row(self, row: int, model: CloudModel) -> None:
         self.setItemData(row, model, _MODEL_ROLE)
-        self.setItemData(row, _spoken(model), Qt.ItemDataRole.AccessibleTextRole)
+        spoken = f"{model.id}, {_spoken(model)}".removesuffix(", ")
+        self.setItemData(row, spoken, Qt.ItemDataRole.AccessibleTextRole)
+
+    def _describe_closed(self, *_args) -> None:
+        """Closed, the value is the bare name: what is painted beside it, and the
+        note of the open list, go into the description."""
+        model = self._current()
+        self.setAccessibleDescription(_spoken(model) if model is not None else "")
 
     def set_state_text(self, text: str) -> None:
         """Say `text` where the open list has its count; "" for the count."""
