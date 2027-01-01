@@ -754,6 +754,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **Screen readers hear the lines under the two live text boxes:** why "Type
+  while you speak" is greyed out or would stay off, and what the live transcript
+  preview sends to a cloud engine.
 - **The "Icon size" dropdown has a name for a screen reader on Windows.** It was
   read out as a dropdown with a value only.
 - **"Test connection" of a cloud engine keeps the keyboard where it was.** The

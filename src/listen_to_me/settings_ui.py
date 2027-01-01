@@ -8565,8 +8565,15 @@ class SettingsWindow(QDialog):
         if getattr(self, "_live_preview_hint", None) is None:
             return  # Engine is built before Overlay
         text = self.cloud_fields.live_text_hint()
-        self._live_preview_hint.setText(text)
-        self._live_preview_hint.setVisible(bool(text))
+        self._show_box_hint(self.chk_o_live, self._live_preview_hint, text)
+
+    @staticmethod
+    def _show_box_hint(box: QCheckBox, hint: QLabel, text: str) -> None:
+        """Show `text` in the line under `box`, and voice it with the box: the
+        line is never read out. The tooltip goes along, which it replaces."""
+        hint.setText(text)
+        hint.setVisible(bool(text))
+        box.setAccessibleDescription(f"{text} {box.toolTip()}" if text else "")
 
     def _update_live_typing_hint(self, *_args) -> None:
         """Say under the live-typing box why it is greyed out or would stay
@@ -8605,8 +8612,7 @@ class SettingsWindow(QDialog):
                 problem = target and self._live_typing_mute_problem(target)
             if problem is not None:
                 text = f"Live typing would stay off: {problem} Save refuses this combination."
-        self._live_typing_hint.setText(text)
-        self._live_typing_hint.setVisible(bool(text))
+        self._show_box_hint(self.chk_live_typing, self._live_typing_hint, text)
 
     def _fill_model_combo(self, backend: str, model: str) -> None:
         """(Re)list the model dropdown for `backend` and select `model`.

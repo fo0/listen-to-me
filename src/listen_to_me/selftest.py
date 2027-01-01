@@ -27493,11 +27493,16 @@ def _gui_construction():
         # explain itself in the tooltip only.
         assert not window._live_typing_hint.isHidden()
         assert "Parakeet" in window._live_typing_hint.text(), window._live_typing_hint.text()
+        # A screen reader hears it with the box, which the line is not part of.
+        heard = window.chk_live_typing.accessibleDescription()
+        assert heard.startswith("Not available with the Parakeet backend"), heard
+        assert heard.endswith(window.chk_live_typing.toolTip()), heard
         _pick_backend(window, "faster-whisper")
         assert window.language_combo.isEnabled() and window.initial_prompt_edit.isEnabled()
         assert window.model_combo.isEnabled() and window.chk_live_typing.isEnabled()
         assert "Parakeet" not in window._speech_hint.text()
         assert window._live_typing_hint.isHidden()
+        assert window.chk_live_typing.accessibleDescription() == ""  # the tooltip again
 
         # The Text replacements field reports what its rules actually do, live
         # while they are typed. An untouched field stays silent, a working rule
