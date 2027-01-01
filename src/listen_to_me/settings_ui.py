@@ -110,7 +110,6 @@ from .choices import (
     microphone_in_combo,
     model_from_label,
     model_label,
-    models_for_backend,
     openvino_alternative,
     openvino_supports_model,
     stop_cue_time,
@@ -149,6 +148,7 @@ from .icon_style_row import IconStyleRow
 from .icon_text_row import IconTextRow
 from .integrations import modifier_hold_target, own_hotkey_fired
 from .keymap import readable_keys
+from .local_model_combo import list_models
 from .mic_test_widget import APP_BUSY_TEXT, CANCELLED, MicTestWidget, StatusLabel, app_busy
 from .mute_target_row import MuteTargetRow
 # The transcript-bubble anchor's vocabulary lives with the placement that
@@ -8615,26 +8615,8 @@ class SettingsWindow(QDialog):
         self._show_box_hint(self.chk_live_typing, self._live_typing_hint, text)
 
     def _fill_model_combo(self, backend: str, model: str) -> None:
-        """(Re)list the model dropdown for `backend` and select `model`.
-
-        Signals stay blocked while the items are swapped, so no half-built list
-        reaches the status card; the closing setCurrentIndex emits once."""
-        presets = [preset for preset, _ in models_for_backend(backend)]
-        labels = [model_label(preset) for preset in presets]
-        if model not in presets:
-            # An unlisted id (custom dialog, hand-edited file) or a preset this
-            # backend cannot run: keep it selectable verbatim instead of
-            # silently resetting the user's model to item 0.
-            labels.append(model)
-        labels.append(CUSTOM_MODEL_LABEL)
-        blocked = self.model_combo.blockSignals(True)
-        try:
-            self.model_combo.clear()
-            self.model_combo.addItems(labels)
-        finally:
-            self.model_combo.blockSignals(blocked)
-        row = self.model_combo.findText(model_label(model) if model in presets else model)
-        self.model_combo.setCurrentIndex(max(0, row))
+        """(Re)list the model dropdown for `backend` and select `model`."""
+        list_models(self.model_combo, backend, model, CUSTOM_MODEL_LABEL)
 
     def _reload_model_combo(self, backend: str) -> str | None:
         """Re-list the model dropdown for `backend`, returning the preset that
