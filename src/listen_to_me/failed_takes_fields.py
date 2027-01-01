@@ -11,11 +11,11 @@ Qt-free and stdlib-only like it.
 from __future__ import annotations
 
 import math
-import os
 import re
 from pathlib import Path
 
 from . import failed_takes_wav as wav
+from .private_dir import keep_private
 
 # fullmatch, never `^…$`: `$` also matches before a trailing newline.
 _TAKE_ID = re.compile(r"[0-9a-f]{32}")
@@ -32,24 +32,14 @@ def _own_dir(path: Path, *, create: bool) -> bool:
     """Make sure `path` is a directory only this user can reach; False when it
     does not exist and `create` is off.
 
-    Mirrors `theme._own_dir`, which cannot be imported without Qt:
-    ``mkdir(exist_ok=True)`` accepts a directory — or a symlink to one —
-    another account created first. Checked on every access, not only on
-    creation, so a directory swapped for a symlink later is refused as well.
-    POSIX only: Windows keeps the restriction in the profile's ACL.
+    Checked on every access, not only on creation, so a directory swapped for
+    a symlink later is refused as well.
     """
     if create:
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
     elif not path.exists() and not path.is_symlink():
         return False
-    if os.name != "posix":
-        return True
-    if path.is_symlink():  # before stat/chmod, which both follow symlinks
-        raise OSError(f"{path} is a symlink — refusing to keep recordings there")
-    owner = os.stat(path).st_uid
-    if owner != os.getuid():
-        raise OSError(f"{path} is owned by uid {owner}, not {os.getuid()}")
-    os.chmod(path, 0o700)
+    keep_private(path, "refusing to keep recordings there")
     return True
 
 

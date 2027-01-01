@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QImageReader, QPalette
 from PySide6.QtWidgets import QApplication
 
 from .config import config_dir
+from .private_dir import keep_private
 
 log = logging.getLogger(__name__)
 
@@ -214,20 +215,9 @@ def _own_dir(path: Path) -> Path:
     detail: every file written here is read back through a QSS ``url()``,
     i.e. it styles the app's own windows. Raising leaves the caller with Qt's
     native arrows, which is a visible fallback rather than a hijack.
-
-    Windows carries the restriction in the profile's ACL, which ``os.chmod``
-    cannot express, so the ownership check and the mode are POSIX-only.
     """
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if os.name != "posix":
-        return path
-    # Before chmod/stat, which both follow symlinks.
-    if path.is_symlink():
-        raise OSError(f"{path} is a symlink — refusing to use it for theme assets")
-    owner = os.stat(path).st_uid
-    if owner != os.getuid():
-        raise OSError(f"{path} is owned by uid {owner}, not {os.getuid()}")
-    os.chmod(path, 0o700)
+    keep_private(path, "refusing to use it for theme assets")
     return path
 
 
