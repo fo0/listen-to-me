@@ -3,6 +3,7 @@ rows of a hosted engine on Settings → Engine, wired up in `selftest.py`."""
 
 from __future__ import annotations
 
+from .selftest_cloud import pick_backend
 from .selftest_cloud_ui import _LISTED, _litellm, _window
 from .selftest_icon_style_row import _voiced
 
@@ -75,7 +76,34 @@ def both_cards_name_their_buttons() -> None:
         assert _voiced(cards[1].show_button)[1] == "Hide the fallback API key"
 
 
+def key_field_says_where_recordings_go() -> None:
+    """The line with the server, and with what is wrong about the way there, is
+    heard on the field for the key; the server field does not repeat it with
+    every letter of the address."""
+    with _window(_litellm) as window:
+        fields = window.cloud_fields
+        edit, tip = fields.server_edit, fields.key_edit.toolTip()
+        heard = _voiced(fields.key_edit)[2]
+        assert heard == f"Recordings are sent to llm.example.com. {tip}", heard
+        edit.setText("http://llm.example.com")
+        edit.textEdited.emit(edit.text())
+        heard = _voiced(fields.key_edit)[2]
+        assert "the API key travel unencrypted" in heard and heard.endswith(tip), heard
+        assert _voiced(edit)[2] == edit.toolTip()
+
+        # A test that cannot start says why instead, until the next edit.
+        pick_backend(window, "openai")
+        fields.test_button.click()
+        heard = _voiced(fields.key_edit)[2]
+        assert heard.startswith("Cannot test: no API key is set."), heard
+        fields.key_edit.setText("sk-new")
+        fields.key_edit.textEdited.emit("sk-new")
+        heard = _voiced(fields.key_edit)[2]
+        assert heard.startswith("Recordings are sent to api.openai.com."), heard
+
+
 LIGHT_CHECKS = [
     ("connection test keeps the keyboard", connection_test_keeps_the_keyboard),
     ("both cards name their buttons", both_cards_name_their_buttons),
+    ("key field says where recordings go", key_field_says_where_recordings_go),
 ]

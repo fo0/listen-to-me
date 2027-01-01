@@ -338,7 +338,7 @@ class CloudEngineFields:
             value = conn.get(key, "")
             if edit.text().strip() != value:
                 edit.setText(value)
-            edit.setAccessibleDescription("")  # the reason it was refused for
+        self.server_edit.setAccessibleDescription("")  # why a test was refused
         state = self._connections.state(provider)
         self._say(state.text, error=state.kind == FAILED, success=state.kind == CONNECTED)
         self._test_busy.set_busy(state.kind == TESTING)
@@ -359,6 +359,9 @@ class CloudEngineFields:
         elif not (netutil.verify() or cloud_providers.on_this_pc(provider, conn)):
             text += " without checking its certificate (Settings → General)"
         self.destination.set_text(text)
+        # Never read out where it stands. On the key and not on the server, or it
+        # would be said again with every letter of an address.
+        self.key_edit.setAccessibleDescription(f"{text}. {self.key_edit.toolTip()}")
 
     def _list_models(self) -> None:
         """Fill the dropdown anew, best first, and leave the model that is

@@ -754,6 +754,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **A screen reader hears where a cloud engine sends your recordings,** on the
+  field for the API key, and that they travel unencrypted or unchecked when they
+  do. It stood only in a line below the other fields.
 - **Screen readers hear the lines under the two live text boxes:** why "Type
   while you speak" is greyed out or would stay off, and what the live transcript
   preview sends to a cloud engine.
