@@ -39,6 +39,7 @@ from .selftest_icon_wide import LIGHT_CHECKS as _ICON_WIDE_CHECKS
 from .selftest_icon_words import LIGHT_CHECKS as _ICON_WORDS_CHECKS
 from .selftest_icon_words_pace import LIGHT_CHECKS as _ICON_WORDS_PACE_CHECKS
 from .selftest_icon_words_read import LIGHT_CHECKS as _ICON_WORDS_READ_CHECKS
+from .selftest_insert_last import insert_last_key, insert_last_row
 from .selftest_plain_box import message_boxes_show_typed_text
 
 
@@ -30696,7 +30697,7 @@ def _a_key_cancels_a_dictation():
 
         app = _App()
         send("+esc", "-esc")
-        assert app_module._guarded_hotkeys(app) == ("<ctrl>+<alt>+<space>", "", "", "")
+        assert app_module._guarded_hotkeys(app) == ("<ctrl>+<alt>+<space>", "", "", "", "")
         app.go("recording")
         assert len(send.started) == 1
         assert app_module._guarded_hotkeys(app)[3] == "<esc>", "own controls act on the key"
@@ -31917,7 +31918,7 @@ def _tested_hotkey_operates_no_control():
     with tempfile.TemporaryDirectory() as tmp:
         stub = _StubApp(Path(tmp))
         stub._settings_window = None
-        assert _guarded_hotkeys(stub) == ("<ctrl>+<alt>+<space>", "", "", "")
+        assert _guarded_hotkeys(stub) == ("<ctrl>+<alt>+<space>", "", "", "", "")
         window = stub._settings_window = settings_ui.SettingsWindow(stub)
         guard = HotkeyGuard(app, lambda: _guarded_hotkeys(stub))
         try:
@@ -33570,6 +33571,8 @@ _LIGHT_CHECKS = [
     ("drop final period reaches only the cursor", _drop_final_period_reaches_only_the_cursor),
     ("a key cancels a dictation", _a_key_cancels_a_dictation),
     ("settings pick the cancel hotkey", cancel_key_row),
+    ("a key inserts the last transcript again", insert_last_key),
+    ("settings pick the re-insert hotkey", insert_last_row),
     ("a file is transcribed like a take", _a_file_is_transcribed_like_a_take),
     ("history word becomes a replacement rule", _history_word_becomes_replacement_rule),
     ("clipboard copy is announced", _clipboard_copy_is_announced),

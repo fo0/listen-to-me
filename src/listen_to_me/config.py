@@ -91,6 +91,9 @@ DEFAULTS: dict = {
     # Empty = off. Never a system-audio take: a meeting is recorded while the
     # user works in other windows, where the key has its uses.
     "cancel_hotkey": "",
+    # The key that inserts the newest transcript of the history once more, in the
+    # same format, e.g. "<f8>" (insert_last.InsertLast). Empty = off.
+    "insert_last_hotkey": "",
     # Whisper language code ("auto" = detect automatically).
     "language": "auto",
     # Whisper model: preset name (tiny/base/small/…) or any CTranslate2
