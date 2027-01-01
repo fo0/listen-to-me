@@ -4933,7 +4933,7 @@ class SettingsWindow(QDialog):
         if self._assistant_busy:
             return
         from . import assistant, netutil
-        from .app import _endpoint_host
+        from .app_messages import _endpoint_host
 
         source = self.a_test_source_combo.currentData() or SOURCE_MIC
         # Kept for the two result slots: they run after the combo may have been

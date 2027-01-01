@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, REPO_URL, device_picks, foreground
+from .app_messages import nothing_to_copy_message
 from .assistant import profile as assistant_profile
 from .audio_file import FileTake
 from .choices import (
@@ -291,8 +292,6 @@ def _sync_copy_entry(action, app) -> None:
             action.setEnabled(True)
             action.setToolTip(_COPY_TOOLTIP)
             return
-        from .app import nothing_to_copy_message  # app.py builds the tray
-
         action.setToolTip(
             nothing_to_copy_message(app.history, bool(app.cfg["history_enabled"]))
         )
