@@ -2805,6 +2805,9 @@ class SettingsWindow(QDialog):
         sr.setContentsMargins(0, 0, 0, 0)
         sr.setSpacing(8)
         self.icon_size_combo = QComboBox()
+        # Its label is not beside it in the row it shares with the button: on
+        # Windows a screen reader would get no name from there.
+        self.icon_size_combo.setAccessibleName("Icon size")
         for value, label in ICON_SIZES:
             self.icon_size_combo.addItem(label, value)
         # Selected by the size it resolves to, so a hand-edited value shows the

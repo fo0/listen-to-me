@@ -26598,16 +26598,32 @@ def _gui_construction():
         window._show_page("Home")
 
         # Every page's scroll area is a Tab stop, so none may be an unnamed pane.
-        from PySide6.QtWidgets import QScrollArea
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLabel, QScrollArea, QSlider
 
         unnamed = [a for a in window.findChildren(QScrollArea) if not a.accessibleName()]
         assert not unnamed, f"{len(unnamed)} scroll area(s) without an accessible name"
+        # Nor a field: on Windows Qt takes the name of one without its own from a
+        # label only where both have the same parent. Elsewhere it falls back to
+        # the value, which is why this does not ask the interface.
+        fields = (QComboBox, QAbstractSpinBox, QSlider)
+        silent = [
+            f"{type(field).__name__}: {field.toolTip()[:40]}"
+            for kind in fields
+            for field in window.findChildren(kind)
+            if not field.accessibleName()
+            and not any(
+                label.buddy() is field
+                for label in field.parentWidget().findChildren(
+                    QLabel, options=Qt.FindChildOption.FindDirectChildrenOnly
+                )
+            )
+        ]
+        assert not silent, silent
 
         # Home hub: the hotkey renders as key caps, the stored transcript is
         # listed, and the hero mirrors every app state (posted by App via
         # set_app_state). isHidden() not isVisible(): the window isn't shown.
-        from PySide6.QtWidgets import QLabel
-
         from listen_to_me.keymap import pretty_keys
 
         assert pretty_keys("<ctrl>+<alt>+<space>") == ["Ctrl", "Alt", "Space"]

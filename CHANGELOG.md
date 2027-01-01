@@ -754,6 +754,8 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **The "Icon size" dropdown has a name for a screen reader on Windows.** It was
+  read out as a dropdown with a value only.
 - **"Test connection" of a cloud engine keeps the keyboard where it was.** The
   button is greyed out while it asks the provider, and the focus then stayed on
   the button behind it. It comes back now, and a screen reader hears the answer
