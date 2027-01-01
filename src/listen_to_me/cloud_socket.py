@@ -207,6 +207,7 @@ class Line:
         server says, until `_judge` lets it."""
         self._held = True
         self._tcp.blockSignals(True)
+        self._loop.quit()  # from here on `work` looks for the answer itself
 
     def _judge(self) -> None:
         from PySide6.QtNetwork import QAbstractSocket
