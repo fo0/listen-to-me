@@ -102,8 +102,33 @@ def key_field_says_where_recordings_go() -> None:
         assert heard.startswith("Recordings are sent to api.openai.com."), heard
 
 
+def closed_model_dropdown_says_its_rating() -> None:
+    """Stars, cost and note of the selected model are heard without opening the
+    list, and follow the arrow keys and a new price. With models that have no
+    day on which they retire, or the check would fail from then on."""
+
+    def google(cfg) -> None:
+        cfg["backend"] = "google"
+        cfg["cloud"]["google"]["api_key"] = "AIza-secret"
+
+    with _window(google) as window:
+        combo = window.cloud_fields.model_combo
+        heard = _voiced(combo)[2]
+        assert heard.startswith("recommended, 3 of 3 stars, cost 1 of 3, "), heard
+        combo.setCurrentIndex(combo.findText("gemini-3.5-transcribe"))
+        heard = _voiced(combo)[2]
+        assert heard.startswith("2 of 3 stars, cost 1 of 3, About $0.30 / h"), heard
+        window.cloud.set_live_text(True)
+        window.cloud.set_final_pass(True)  # everything is sent twice
+        heard = _voiced(combo)[2]
+        assert "cost 2 of 3" in heard, heard
+        combo.setCurrentIndex(-1)
+        assert _voiced(combo)[2] == "", "nothing is selected"
+
+
 LIGHT_CHECKS = [
     ("connection test keeps the keyboard", connection_test_keeps_the_keyboard),
     ("both cards name their buttons", both_cards_name_their_buttons),
     ("key field says where recordings go", key_field_says_where_recordings_go),
+    ("closed model dropdown says its rating", closed_model_dropdown_says_its_rating),
 ]

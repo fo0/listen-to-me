@@ -754,6 +754,8 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Fixed
 
+- **A screen reader hears the stars, the cost and the note of the selected cloud
+  model** without opening the list. They are drawn beside its name.
 - **A screen reader hears where a cloud engine sends your recordings,** on the
   field for the API key, and that they travel unencrypted or unchecked when they
   do. It stood only in a line below the other fields.
