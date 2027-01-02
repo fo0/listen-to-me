@@ -27519,6 +27519,26 @@ def _gui_construction():
         assert "1 rule active" in status and "line 2 has no “=>”" in status, status
         # Announced with the field, not only as a label beside it.
         assert window.replacements_edit.accessibleDescription() == status
+
+        # A line break is typed as a space, which the Try field cannot show: said
+        # here, as soon as both are true and for as long.
+        typed = window.rb_type
+        for spec, said in (
+            ("new line => <newline>", True),
+            ("new line => <NEWLINE>- ", True),
+            ("posgres => PostgreSQL", False),
+            ("# new line => <newline>", False),
+            ("=> <newline>", False),
+            ("<newline> => x", False),
+        ):
+            window.replacements_edit.setPlainText(spec)
+            for typing in (True, False):
+                (typed if typing else window.rb_paste).setChecked(True)
+                status = window.replacements_status.text()
+                assert ("typed as a space" in status) == (typing and said), (spec, status)
+                assert window.replacements_edit.accessibleDescription() == status
+        # It names “<newline>”, which would vanish in a label that guesses markup.
+        assert window.replacements_status.textFormat() == Qt.TextFormat.PlainText
         window.replacements_edit.setPlainText("")
 
         # The Try field runs those rules — as typed, before Save — over a

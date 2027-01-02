@@ -506,6 +506,9 @@ unknown` — byte for byte what the old bundled one reports — so the log line
   recording** in both menus and **Cancel** on the Home page name the key in
   their tooltip; **Copy last transcript** names the key that inserts the text
   again. Only a key that works at that moment is named.
+- **Settings → Engine → Text replacements says when a line break is lost.** With
+  **Simulate typing** a `<newline>` is typed as a space. The line under the
+  rules now says so, and where to change it, as soon as both are set.
 - **The text no longer waits for the drive.** Every recording was written to
   disk before its transcription started, which cost slower computers time and
   took seconds while the drive was busy. It is now saved during the

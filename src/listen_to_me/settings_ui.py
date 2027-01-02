@@ -2206,8 +2206,10 @@ class SettingsWindow(QDialog):
         # force and names the lines that were thrown away, while they are being
         # typed. `elastic` because it is composed at runtime.
         self.replacements_status = self._hint("", elastic=True)
+        self.replacements_status.setTextFormat(Qt.TextFormat.PlainText)  # it names <newline>
         rv.addWidget(self.replacements_status)
         self.replacements_edit.textChanged.connect(self._refresh_replacements_status)
+        self.rb_type.toggled.connect(self._refresh_replacements_status)
         self._refresh_replacements_status()
         # The status says which rules were accepted, not what they do: whether
         # a rule also rewrites a longer word, or catches the word at the start
@@ -2378,8 +2380,10 @@ class SettingsWindow(QDialog):
         the typed rules actually took.
         """
         from .replacements import describe_replacements
+        from .typed_line_breaks import with_typing_note
 
-        status = describe_replacements(self.replacements_edit.toPlainText())
+        spec = self.replacements_edit.toPlainText()
+        status = with_typing_note(describe_replacements(spec), spec, self.rb_type.isChecked())
         self.replacements_status.setText(status)
         # Hidden rather than left empty, so the card does not keep a blank
         # line's worth of space for a field nobody has written in yet.

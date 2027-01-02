@@ -577,9 +577,10 @@ tee ess => TypeScript
   "Milk. New line. Bread." becomes "Milk." and "Bread." on two lines: the
   punctuation Whisper puts behind the command goes with it, the one before it
   stays. With **Simulate typing** the line break becomes a space, since typing
-  one would press Enter and could send a message. Mind a command line:
-  there a pasted line break can run what stands before it. A recording with
-  nothing but the command in it inserts nothing.
+  one would press Enter and could send a message; the line under the field says
+  so while both are set. Mind a command line: there a pasted line break can run
+  what stands before it. A recording with nothing but the command in it inserts
+  nothing.
 
 - Rules are applied **in the order they are written**, after the assistant, so
   your rules are the final word. Lines starting with `#` are comments; a line
