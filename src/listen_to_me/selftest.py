@@ -41,6 +41,7 @@ from .selftest_icon_words import LIGHT_CHECKS as _ICON_WORDS_CHECKS
 from .selftest_icon_words_pace import LIGHT_CHECKS as _ICON_WORDS_PACE_CHECKS
 from .selftest_icon_words_read import LIGHT_CHECKS as _ICON_WORDS_READ_CHECKS
 from .selftest_insert_last import insert_last_key, insert_last_row
+from .selftest_key_hints import controls_name_the_optional_keys
 from .selftest_plain_box import message_boxes_show_typed_text
 
 
@@ -30681,7 +30682,10 @@ def _a_key_cancels_a_dictation():
             self.hotkey_down, self._settings_window = mode == "hold", None
             self.events, self.cancelled, self.messages = queue.Queue(), 0, []
             self.hotkeys, self.overlay = _StubHotkeys(), None
-            self.tray = types.SimpleNamespace(set_state=nothing)
+            self.named = []  # the key the icons find when they are told a state
+            self.tray = types.SimpleNamespace(
+                set_state=lambda _state: self.named.append(self.cancel_key.combo)
+            )
             self.integrations = types.SimpleNamespace(
                 on_recording_start=nothing, on_recording_stop=nothing
             )
@@ -30726,6 +30730,7 @@ def _a_key_cancels_a_dictation():
         send("+esc", "+esc", "-esc")  # a held key repeats
         assert app.drain() == 1 and not send.started, "the listener outlived the take"
         assert app_module._guarded_hotkeys(app)[3] == "", "guarded with nothing to cancel"
+        assert app.named == ["<esc>", ""], "an icon named a key that was not armed yet"
 
         for setup in ({"key": ""}, {"hotkey": "<ctrl>+<esc>"}, {"system": "<shift>+<esc>"}):
             app = recording(**setup)
@@ -33595,6 +33600,7 @@ _LIGHT_CHECKS = [
     ("settings pick the cancel hotkey", cancel_key_row),
     ("a key inserts the last transcript again", insert_last_key),
     ("settings pick the re-insert hotkey", insert_last_row),
+    ("controls name the cancel and the re-insert hotkey", controls_name_the_optional_keys),
     ("a file is transcribed like a take", _a_file_is_transcribed_like_a_take),
     ("history word becomes a replacement rule", _history_word_becomes_replacement_rule),
     ("clipboard copy is announced", _clipboard_copy_is_announced),

@@ -22,7 +22,10 @@ Everything Listen To Me does, in detail. The short version is in the
   hold it back; in hold mode prefer an F-key, as Windows switches windows on
   `Ctrl+Alt+Esc`. It cancels nothing with a further modifier or while the hotkey
   is paused, `Esc` in a window or menu of this app closes that instead, and a
-  system-audio recording is never ended by it.
+  system-audio recording is never ended by it. So that the key is not forgotten,
+  the floating icon's hover text names it while you dictate ("Recording 1:12…
+  click again to stop · Esc discards it"), and so do the tooltips of **Cancel
+  recording** in both menus and of **Cancel** on the Home page.
 - **A second hotkey records what the computer plays** — a call, a meeting, a
   video: the playback is transcribed by the same engine and inserted at
   the cursor just like a dictation — or, with _Insert the transcript at the
@@ -61,7 +64,8 @@ Everything Listen To Me does, in detail. The short version is in the
   the wrong window, or for the same text in a second place. It inserts like a
   fresh dictation, when you let go of the key, but not while you record or while
   the hotkey is paused. It needs the transcript history, which is on by default.
-  The app in front gets the key too, so pick one it does not use.
+  The app in front gets the key too, so pick one it does not use. The tooltip of
+  **Copy last transcript** in both menus names the key.
 - **Dictate line breaks** — a text replacement such as
   `new paragraph => <newline><newline>` turns the spoken words into a line
   break, so an e-mail or a list needs neither the keyboard nor the assistant

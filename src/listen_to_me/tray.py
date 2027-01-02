@@ -29,6 +29,7 @@ from .choices import (
 from .config import inserts_system_audio
 from .engine_fallback import running_config
 from .history import entry_timestamp
+from .key_hints import with_cancel_key, with_insert_last_key
 from .keymap import hotkey_label
 from .menu_keys import menu_text
 from .qtutil import busy_cursor, tray_icon
@@ -131,7 +132,7 @@ def _apply_cancel_entry(action, state: str, app) -> None:
     action.setVisible(entry is not None)
     if entry is not None:
         action.setText(menu_text("cancel", entry[0]))
-        action.setToolTip(entry[1])
+        action.setToolTip(with_cancel_key(app, entry[1]) if state == "recording" else entry[1])
 
 
 # Why the entries that would start or pause something are greyed out while App
@@ -290,7 +291,7 @@ def _sync_copy_entry(action, app) -> None:
     try:
         if app.history.latest():
             action.setEnabled(True)
-            action.setToolTip(_COPY_TOOLTIP)
+            action.setToolTip(with_insert_last_key(app, _COPY_TOOLTIP))
             return
         action.setToolTip(
             nothing_to_copy_message(app.history, bool(app.cfg["history_enabled"]))

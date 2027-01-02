@@ -501,6 +501,11 @@ unknown` — byte for byte what the old bundled one reports — so the log line
 
 ### Changed
 
+- **The controls name the cancel and the re-insert hotkey.** While you dictate,
+  the floating icon's hover text ends in "· Esc discards it", and **Cancel
+  recording** in both menus and **Cancel** on the Home page name the key in
+  their tooltip; **Copy last transcript** names the key that inserts the text
+  again. Only a key that works at that moment is named.
 - **The text no longer waits for the drive.** Every recording was written to
   disk before its transcription started, which cost slower computers time and
   took seconds while the drive was busy. It is now saved during the

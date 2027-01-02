@@ -52,6 +52,7 @@ from .config import DEFAULTS, inserts_system_audio
 from .engine_fallback import running_config
 from .glyphs import glyph_icon
 from .history import entry_timestamp, friendly_time, next_midnight, preview_text
+from .key_hints import with_cancel_key
 from .keymap import pretty_keys
 from .qtutil import (
     COPY_OUTCOMES,
@@ -1183,7 +1184,11 @@ class HomePage(QWidget):
             )
             self.record_button.setEnabled(True)
             self.cancel_button.setText("Cancel")
-            self.cancel_button.setToolTip("Discard the running recording — nothing is inserted.")
+            self.cancel_button.setToolTip(
+                with_cancel_key(
+                    self._app, "Discard the running recording — nothing is inserted."
+                )
+            )
             self.cancel_button.setVisible(True)
         elif state == "processing":
             self.state_label.setText(transcribing_label())
