@@ -43,6 +43,7 @@ from .engine_fallback_config import live_preview
 from .history import preview_text
 from .icon_shapes import ROUND, icon_shape
 from .icon_text import icon_text
+from .key_hints import with_cancel_key_short
 from .keymap import hotkey_label
 from .menu_keys import menu_text
 from .overlay_place import IconPlace
@@ -1097,9 +1098,10 @@ class Overlay:
         if state == "idle":
             return _idle_label(self.app.cfg, paused=self._paused())
         if state == "recording":
-            return _recording_label(
+            label = _recording_label(
                 self._elapsed, self._source(), self.app.cfg, paused=self._paused()
             )
+            return with_cancel_key_short(self.app, label)
         if state == "processing":
             return transcribing_label(self._elapsed)
         return _STATE_LABELS.get(state, state)
